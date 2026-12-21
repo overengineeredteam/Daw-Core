@@ -22,6 +22,12 @@ function(daw_set_warnings target)
     endif()
 endfunction()
 
+add_library(nlohmann_json INTERFACE)
+target_include_directories(nlohmann_json SYSTEM INTERFACE ${CMAKE_SOURCE_DIR}/third_party)
+
 enable_testing()
 
-# Module subdirectories are added in stage 3 as issues are implemented.
+add_subdirectory(core)
+add_subdirectory(io)
+add_subdirectory(cli)
+add_subdirectory(tests)

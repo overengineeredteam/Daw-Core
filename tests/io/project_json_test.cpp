@@ -32,8 +32,8 @@ Project makeProject() {
     track.name = "Piano";
     track.notes = {
         Note{60, 100, 0, 0, 960},
-        Note{64, 80, 2, 960, 480},
         Note{62, 90, 1, 960, 480},
+        Note{64, 80, 2, 960, 480},
     };
     track.controlEvents = {
         ControlEvent{0, ControlEventType::ProgramChange, 2, 0, 0, 5},

@@ -91,9 +91,10 @@ Project makeRichProject() {
         Note{64, 70, 2, 960, 0},  // zero-duration note must survive as a pair
     };
     piano.controlEvents = {
-        ControlEvent{0, ControlEventType::ProgramChange, 0, 0, 0, 1},
+        // Canonical order: tick, type, channel, number, value, program.
         ControlEvent{0, ControlEventType::ControlChange, 0, 7, 100, 0},
         ControlEvent{0, ControlEventType::ControlChange, 0, 64, 127, 0},
+        ControlEvent{0, ControlEventType::ProgramChange, 0, 0, 0, 1},
         ControlEvent{0, ControlEventType::PitchBend, 0, 0, 8192, 0},
         ControlEvent{0, ControlEventType::PolyPressure, 0, 60, 30, 0},
         ControlEvent{0, ControlEventType::ChannelPressure, 0, 0, 20, 0},
@@ -275,7 +276,7 @@ TEST_CASE(exportOrdersSameTickEventsForCorrectPairing) {
     const SmfFile smfFile = SmfReader::parse(exportSmf(project, report));
     const auto& ce = smfFile.tracks[0].channelEvents;
 
-    // Filter to events at tick 100, in file order: CC, NoteOn(100), NoteOff(100), NoteOn(90).
+    // Filter to events at tick 100, in file order: CC, all NoteOns, then NoteOff.
     std::vector<ChannelEvent> atTick;
     for (const auto& event : ce) {
         if (event.tick == 100) atTick.push_back(event);
@@ -284,9 +285,9 @@ TEST_CASE(exportOrdersSameTickEventsForCorrectPairing) {
     CHECK(atTick[0].kind == ChannelEventKind::ControlChange);
     CHECK(atTick[1].kind == ChannelEventKind::NoteOn);
     CHECK(atTick[1].data2 == 100);
-    CHECK(atTick[2].kind == ChannelEventKind::NoteOff);
-    CHECK(atTick[3].kind == ChannelEventKind::NoteOn);
-    CHECK(atTick[3].data2 == 90);
+    CHECK(atTick[2].kind == ChannelEventKind::NoteOn);
+    CHECK(atTick[2].data2 == 90);
+    CHECK(atTick[3].kind == ChannelEventKind::NoteOff);
 
     const ImportResult imported = importSmf(smfFile);
     CHECK(imported.report.unmatchedNoteOns == 0);

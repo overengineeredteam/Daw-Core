@@ -122,8 +122,8 @@ TEST_CASE(importerPairsNotesPerChannelAndPitchWithFifo) {
     CHECK(notes.size() == 3U);
     // Norm: startTick, pitch, channel, duration, velocity
     CHECK((notes[0] == Note{60, 100, 0, 0, 384}));
-    CHECK((notes[1] == Note{60, 80, 0, 192, 192}));
-    CHECK((notes[2] == Note{60, 90, 1, 192, 384}));
+    CHECK((notes[1] == Note{60, 80, 0, 192, 384}));
+    CHECK((notes[2] == Note{60, 90, 1, 576, 384}));
     CHECK(result.report.unmatchedNoteOffs == 0);
     CHECK(result.report.unmatchedNoteOns == 0);
 }
@@ -197,9 +197,10 @@ TEST_CASE(importerCombinesPitchBendBytes) {
     const ImportResult result = importBytes(smf(0, 480, {events}));
     const auto& controls = result.project.tracks[0].controlEvents;
     CHECK(controls.size() == 3U);
-    CHECK(controls[0].value == 16383);
-    CHECK(controls[1].value == 0);
-    CHECK(controls[2].value == 8193);
+    // Canonical order sorts same-tick pitch bends by value ascending.
+    CHECK(controls[0].value == 0);
+    CHECK(controls[1].value == 8193);
+    CHECK(controls[2].value == 16383);
 }
 
 TEST_CASE(importerKeepsChannelsWithinSingleTrack) {
@@ -216,8 +217,11 @@ TEST_CASE(importerKeepsChannelsWithinSingleTrack) {
     const Track& track = result.project.tracks[0];
     CHECK(track.name == "Band");
     CHECK(track.notes.size() == 2U);
-    CHECK(track.notes[0].channel == 0);
-    CHECK(track.notes[1].channel == 1);
+    // Canonical order sorts by pitch first, so the channel-1 note (48) comes first.
+    CHECK(track.notes[0].pitch == 48);
+    CHECK(track.notes[0].channel == 1);
+    CHECK(track.notes[1].pitch == 60);
+    CHECK(track.notes[1].channel == 0);
     CHECK(result.report.dawTracks == 1);
     CHECK(result.report.skippedTracks == 0);
 }
@@ -240,22 +244,23 @@ TEST_CASE(importerSkipsEmptyTracksAndDefaultsNames) {
 }
 
 TEST_CASE(importerMergesTimelineAcrossTracks) {
+    // Deltas are cumulative, so events are written in absolute tick order.
     Bytes trackA;
     addMeta(trackA, 0, 0x51, onsetData(500000));
-    addMeta(trackA, 480, 0x51, onsetData(400000));
     addMeta(trackA, 0, 0x58, bytes({4, 2, 24, 8}));
-    addMeta(trackA, 960, 0x58, bytes({3, 2, 24, 8}));
     addMeta(trackA, 0, 0x59, bytes({0xFE, 0}));  // -2, major
     addEvent(trackA, 0, channelMessage(0x90, 60, 100));
-    addEvent(trackA, 1920, channelMessage(0x80, 60, 0));
+    addMeta(trackA, 480, 0x51, onsetData(400000));
+    addMeta(trackA, 480, 0x58, bytes({3, 2, 24, 8}));
+    addEvent(trackA, 960, channelMessage(0x80, 60, 0));
     addMeta(trackA, 0, 0x2F, {});
 
     Bytes trackB;
-    addMeta(trackB, 0, 0x51, onsetData(600000));
-    addMeta(trackB, 480, 0x51, onsetData(300000));  // same tick as trackA's 400000; later wins
-    addMeta(trackB, 0, 0x59, bytes({0x02, 1}));      // +2, minor, same tick as trackA; later wins
+    addMeta(trackB, 0, 0x51, onsetData(600000));  // same tick as trackA's tick-0 tempo; later wins
+    addMeta(trackB, 0, 0x59, bytes({0x02, 1}));   // +2, minor, same tick as trackA; later wins
     addEvent(trackB, 0, channelMessage(0x90, 62, 100));
-    addEvent(trackB, 1920, channelMessage(0x80, 62, 0));
+    addMeta(trackB, 480, 0x51, onsetData(300000));  // same tick as trackA's 400000; later wins
+    addEvent(trackB, 1440, channelMessage(0x80, 62, 0));
     addMeta(trackB, 0, 0x2F, {});
 
     const ImportResult result = importBytes(smf(1, 480, {trackA, trackB}));
@@ -301,9 +306,9 @@ TEST_CASE(importerInsertsDefaultTempoAndTimeSignature) {
 
 TEST_CASE(importerInsertsDefaultWhenFirstEventAfterTickZero) {
     Bytes events;
-    addMeta(events, 480, 0x51, onsetData(600000));
     addMeta(events, 0, 0x58, bytes({3, 2, 24, 8}));
     addEvent(events, 0, channelMessage(0x90, 60, 100));
+    addMeta(events, 480, 0x51, onsetData(600000));
     addEvent(events, 480, channelMessage(0x80, 60, 0));
     addMeta(events, 0, 0x2F, {});
 
@@ -348,9 +353,9 @@ TEST_CASE(importerProducesCanonicalEventOrder) {
     addEvent(events, 0, channelMessage(0xA0, 60, 30));
     addEvent(events, 0, channelMessage(0xD0, 20));
     addEvent(events, 0, channelMessage(0x90, 64, 80));
-    addEvent(events, 96, channelMessage(0x80, 64, 0));
     addEvent(events, 0, channelMessage(0x90, 60, 100));
-    addEvent(events, 96, channelMessage(0x80, 60, 0));
+    addEvent(events, 96, channelMessage(0x80, 64, 0));
+    addEvent(events, 0, channelMessage(0x80, 60, 0));
     addMeta(events, 0, 0x2F, {});
 
     const ImportResult result = importBytes(smf(0, 480, {events}));

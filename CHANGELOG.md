@@ -1,0 +1,20 @@
+# Changelog
+
+## v0.1.0 - 2026-12-21
+
+### Added
+
+- SMF 解析：format 0/1、PPQ、VLQ delta time、running status、7 种通道事件、meta 事件、SysEx 跳过计数、告警与错误处理。
+- MIDI → Project 转换：tick 换算到工程 PPQ 960、按通道和音高 FIFO 配对音符、5 种控制事件映射、跨轨时间线合并、默认 tempo/拍号、规范排序、`ImportReport`。
+- Project → SMF 导出：format 1、时间线 meta 写入首轨、音符成对、同 tick 事件优先级、`ExportReport`。
+- `daw.project` v1 JSON 读写：固定文本格式、严格字段校验、原子写文件。
+- CLI：`daw_cli midi2json <in.mid> <out.json>` 与 `daw_cli json2midi <in.json> <out.mid>`；Windows 下 UTF-8 参数路径支持。
+- 测试：53 个规格测试（core / SMF 解析 / 导入 / JSON / 导出 / CLI / 往返）；独立黑盒验收套件 295 项检查。
+- 文档：`docs/requirements.md`、`docs/data-models.md`、`docs/backlog.md`、`README.md`、`CLAUDE.md` 当前状态。
+
+### Known limitations
+
+- SMF format 2、SMPTE division 不支持，按需求明确报错。
+- SysEx 与歌词/版权/标记等文本元事件丢弃，仅在报告中计数并告警。
+- 往返只保证语义一致，不保证源文件字节一致。
+- 工程模型不含 Clip、对象 ID、`nextId`、渲染/混音字段。

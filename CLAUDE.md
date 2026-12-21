@@ -79,5 +79,9 @@ Definition of Done：验收标准满足、测试覆盖、构建与测试全过�
 
 ## 当前状态
 
-- 阶段 0（立项）：仓库初始化、规则与目录骨架。尚无业务代码。
-- 尚未实现（按阶段推进）：需求、架构设计、全部功能模块、Android/Oboe、UI。
+- 2026-12-21：v0.1.0 MIDI ↔ JSON 双向转换完成。
+  - `daw_core`：Project / Track / Note / ControlEvent / 时间线模型与规范排序
+  - `daw_io`：SMF 解析、MIDI → Project 导入（含 ImportReport）、Project → SMF 导出（含 ExportReport）、project.json 读写
+  - `daw_cli`：`midi2json`、`json2midi`
+  - `daw_tests`：53 个测试覆盖 core / smf reader / importer / json / exporter / cli / 往返
+- 尚未实现：编辑命令与 undo、Clip、离线渲染/WAV、实时播放、Android/Oboe、UI。

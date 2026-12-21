@@ -2,25 +2,16 @@
 
 平台无关的 DAW 核心，C++20。长期目标是 Android 优先的完整 DAW；当前只做核心库，UI 与平台壳延后。
 
-本项目按完整软件开发流程（立项 → 需求 → 设计 → 迭代实现 → 发布 → 复盘）推进，每个阶段有明确的产物与确认点。详细规则见 [CLAUDE.md](CLAUDE.md)。
+## 当前版本
 
-## 当前阶段
+**v0.1.0：MIDI ↔ JSON 双向转换**
 
-- 阶段 0（立项）：仓库初始化与开发约束 —— 进行中
-
-## 目录
-
-```
-docs/            需求、架构、ADR、接口文档
-core/            daw_core：时间/速度、文档模型、编辑器、查询
-engine/          daw_engine：快照、调度、乐器、混音、渲染、播放
-io/              daw_io：SMF、工程 JSON、WAV
-platform/        daw_platform：音频设备、平台生命周期
-cli/             daw_cli：开发期命令行驱动
-tests/           与模块镜像的测试
-testdata/        MIDI 语料与 golden 结果
-third_party/     固定版本第三方源码
-```
+- SMF（`.mid`，format 0/1）解析为 SMF 原始模型
+- MIDI → `Project`（`ImportReport` 记录转换结果与告警）
+- `Project` ↔ `daw.project` v1 JSON
+- `Project` → SMF format 1 导出（`ExportReport`）
+- CLI：`daw_cli midi2json <in.mid> <out.json>`、`daw_cli json2midi <in.json> <out.mid>`
+- 往返一致性：`MIDI → JSON → MIDI → JSON`、`JSON → MIDI → JSON` 语义逐字段相等
 
 ## 构建与测试
 
@@ -30,8 +21,20 @@ cmake --build --preset dev
 ctest --preset dev
 ```
 
+## 用法
+
+```bash
+build/dev/bin/daw_cli.exe midi2json input.mid project.json
+build/dev/bin/daw_cli.exe json2midi project.json output.mid
+```
+
 ## 文档
 
-- 需求：待阶段 1 编写
-- 架构：待阶段 2 编写
-- 开发约束：[CLAUDE.md](CLAUDE.md)
+- [需求](docs/requirements.md)
+- [数据模型](docs/data-models.md)
+- [Backlog](docs/backlog.md)
+- [开发约束](CLAUDE.md)
+
+## 技术方向
+
+C++20 · CMake · Ninja · GCC（开发期）· 后续 Android NDK / Oboe。核心不依赖 JUCE。

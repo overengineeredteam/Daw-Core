@@ -14,3 +14,7 @@ add_executable(daw_cli
 target_link_libraries(daw_cli PRIVATE daw_cli_lib)
 target_compile_features(daw_cli PRIVATE cxx_std_20)
 daw_set_warnings(daw_cli)
+
+if(WIN32)
+    target_link_libraries(daw_cli PRIVATE shell32)
+endif()

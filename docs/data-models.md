@@ -1,0 +1,590 @@
+# 数据模型说明
+
+- 状态：v0.1.0 草案（仅覆盖 MIDI ↔ JSON 双向转换）
+- 日期：2026-12-21
+
+> 阅读约定：本文中每个英文术语或字段名第一次出现前，都先用中文说明它是什么；后文再次出现时不再重复解释。代码块里的示例保持英文原样。
+
+本文介绍 v0.1.0 范围内的三种数据模型，以及它们之间怎么转换：
+
+```text
+.mid 字节
+  │  解析
+  ▼
+① SMF 原始模型（逐条原始事件）      —— 临时，只存在于解析阶段
+  │  语义转换
+  ▼
+② Project 工程模型（权威内存模型）  —— MIDI 与 JSON 都围绕它转换
+  │  序列化 / 反序列化
+  ▼
+③ project.json 文本格式             —— 持久化与交换格式
+
+反向：project.json → ② Project → ① SMF 原始模型 → .mid 字节
+```
+
+一句话区分三者：
+
+- **① SMF 原始模型**描述“MIDI 文件里逐条事件长什么样”，和文件字节几乎一一对应。
+- **② Project 工程模型**描述“音乐内容是什么”，把原始事件整理成了音符、控制事件、时间线。
+- **③ JSON**是 ② 的文本表示，字段名和含义与 ② 一一对应。
+
+---
+
+## 0. 先约定几个音乐概念
+
+理解字段之前，先记住这些基本单位，后面每个字段都会引用到：
+
+| 概念（英文） | 中文说明 | 例子 |
+|---|---|---|
+| **tick** | 音乐时间单位，不带绝对时间含义，需要配合 PPQ 和 tempo 才能算出秒 | 四分音符 = 960 tick（PPQ 960 时） |
+| **PPQ** | pulses per quarter note，每四分音符多少个 tick | 工程固定 960；真实 MIDI 常见 480 |
+| **tempo** | 速度，用“每四分音符多少微秒”表示 | `500000` 微秒 = 120 BPM；BPM 是 beats per minute，每分钟拍数 |
+| **time signature** | 拍号：每小节几拍、以几分音符为一拍 | `4/4` = 4 拍、四分音符一拍 |
+| **key signature** | 调号：几个升降号、大调还是小调 | `sharpsFlats = -2, minor = false` = 降 B 大调 |
+| **pitch** | 音高编号 0–127 | `60` = C4（中央 C）；`69` = A4（440 Hz） |
+| **velocity** | 力度 0–127 | `100` 偏强，`80` 中等 |
+| **channel** | MIDI 通道 0–15（人读的 1–16，内部统一从 0 数） | 0 = 人读的第 1 通道 |
+| **duration** | 音符时长，从按下到松开的 tick 差 | `durationTicks = 960` = 一个四分音符 |
+
+**时间坐标约定（重要）**：v0.1.0 的 Project 模型中，所有 tick 都是**绝对工程 tick**，从工程开头（tick 0）算起，没有片段局部坐标。
+
+**本文涉及的文件格式名称**：
+
+| 英文 | 中文说明 |
+|---|---|
+| **MIDI** | Musical Instrument Digital Interface，乐器数字接口，本文指 `.mid` 文件 |
+| **SMF** | Standard MIDI File，标准 MIDI 文件，就是 `.mid` 文件的标准格式名 |
+| **JSON** | JavaScript Object Notation，一种文本数据格式，用键值和大括号表示对象 |
+| **SysEx** | System Exclusive，系统专属消息，MIDI 里用于厂商自定义数据的事件 |
+| **meta event** | 元事件，MIDI 文件里以 `0xFF` 开头的非通道事件，用来记速度、拍号等 |
+| **channel event** | 通道事件，带通道号 0–15 的 MIDI 消息，如音符、控制器 |
+| **VLQ** | Variable Length Quantity，可变长整数，MIDI 用来压缩写 delta time 的编码 |
+
+---
+
+## 1. 模型 ①：SMF 原始模型（解析层）
+
+位置：`io/include/daw/io/smf_reader.hpp`
+
+这一层只做一件事：把 `.mid` 文件里的字节解析成事件列表。它不理解音符时长，也不做 PPQ 换算。
+
+### 1.1 结构图
+
+```text
+SmfFile
+├─ format          文件格式 0 或 1（format 2 不支持）
+├─ division        头部原样的 division 值
+├─ ppq             源文件的 PPQ
+├─ tracks[]
+│  └─ SmfTrack
+│     ├─ name          轨道名（来自 meta 0x03）
+│     ├─ channelEvents[]  通道事件（带通道的消息）
+│     ├─ metaEvents[]     元事件（0xFF 开头）
+│     ├─ lastTick         该轨最后一个事件的绝对 tick
+│     └─ sysexCount       跳过的 SysEx 数量
+└─ warnings[]      解析过程中的非致命提示
+```
+
+### 1.2 `SmfFile`（SMF 文件对象）
+
+| 字段（英文） | 中文说明 | 类型 | 例子 |
+|---|---|---|---|
+| `format` | SMF 格式：0 = 单轨，1 = 多轨同步播放 | 整数 | `1` |
+| `division` | 头部原样的 division 值（division 指时间除法字段） | 整数 | `480`（十六进制 `0x01E0`） |
+| `ppq` | 源 PPQ；只支持 PPQ 形式，SMPTE（基于帧的时间码）直接报错 | 整数 | `480` |
+| `tracks` | 每个 `MTrk` 块（MIDI 轨道数据块）对应一个 `SmfTrack` | `SmfTrack` 数组 | 2 个 |
+| `warnings` | 不中断解析的提示（如未知数据块） | 字符串数组 | `["header declares 2 track(s), file contains 3"]` |
+
+### 1.3 `SmfTrack`（SMF 轨道对象）
+
+| 字段（英文） | 中文说明 | 类型 | 例子 |
+|---|---|---|---|
+| `name` | `meta 0x03`（轨道名元事件）的文本，同一个轨道出现多次取最后一次 | 字符串 | `"Piano"` |
+| `channelEvents` | 通道事件，保持文件里的先后顺序 | `ChannelEvent` 数组 | 见 1.4 |
+| `metaEvents` | 元事件，保持文件里的先后顺序 | `MetaEvent` 数组 | 见 1.5 |
+| `lastTick` | 解析到该轨最后一个事件时的 tick（结束标记也算） | 64 位整数 | `960` |
+| `sysexCount` | 被跳过的 SysEx 数量（不保留内容） | 整数 | `0` |
+
+### 1.4 `ChannelEvent`（通道事件对象）
+
+| 字段（英文） | 中文说明 | 类型 | 范围 |
+|---|---|---|---|
+| `tick` | 源文件里的绝对 tick | 64 位整数 | ≥ 0 |
+| `kind` | 事件种类（kind 指类别） | 枚举 | 见下表 |
+| `channel` | MIDI 通道 | 整数 | 0..15 |
+| `data1` | 第一个数据字节 | 整数 | 0..127 |
+| `data2` | 第二个数据字节；单字节事件填 0 | 整数 | 0..127 |
+
+`kind` 与 MIDI 状态字节（status byte，事件类型的高 4 位决定消息种类）的对应关系：
+
+| `kind`（英文种类） | 中文含义 | 状态字节 | `data1` 含义 | `data2` 含义 |
+|---|---|---|---|---|
+| `NoteOff` | 松开音符 | `0x80` | 音高 | 力度（松开时通常 0） |
+| `NoteOn` | 按下音符 | `0x90` | 音高 | 力度（值为 0 等价于 `NoteOff`） |
+| `PolyPressure` | 复音触后：每个音单独的压力 | `0xA0` | 音高 | 压力 0–127 |
+| `ControlChange` | 控制器变化 | `0xB0` | 控制器编号（CC 号） | 值 0–127 |
+| `ProgramChange` | 切换音色 | `0xC0` | 音色编号（program） | 固定 0 |
+| `ChannelPressure` | 通道触后：整条通道一个压力 | `0xD0` | 压力 0–127 | 固定 0 |
+| `PitchBend` | 弯音 | `0xE0` | 低 7 位（LSB，最低有效位） | 高 7 位（MSB，最高有效位） |
+
+注意：解析层不做语义转换，所以弯音在这里还是两个 7 位字节，不是 0..16383 的整数；`NoteOn` 力度为 0 也原样保留。
+
+### 1.5 `MetaEvent`（元事件对象）
+
+| 字段（英文） | 中文说明 |
+|---|---|
+| `tick` | 源文件里的绝对 tick |
+| `type` | 元事件类型字节，如 `0x51` |
+| `data` | 原始数据字节数组，不在这一层解释含义 |
+
+会做语义处理的关键元事件（type 指类型）：
+
+| `type` | 英文名 | 中文含义 | `data` 结构 |
+|---|---|---|---|
+| `0x51` | Set Tempo | 设置速度 | 3 字节大端整数：每四分音符微秒数；`07 A1 20` = 500000 |
+| `0x58` | Time Signature | 拍号 | `[numerator 分子, denominatorExponent 分母指数, clocksPerClick, thirtySecondsPerQuarter]`；分母 = `1 << 指数`；`04 02 ...` → 4/4 |
+| `0x59` | Key Signature | 调号 | `[sharpsFlats 升降号数（有符号 8 位）, minor 是否小调（0/1）]`；`-2, 0` = 降 B 大调 |
+| `0x03` | Track Name | 轨道名 | 文本，放进 `SmfTrack.name` |
+| `0x2F` | End of Track | 轨道结束标记 | 空，结束该轨解析 |
+
+### 1.6 真实字节例子
+
+这是一个两轨、480 PPQ 的 format 1 文件（`demo.mid`），用 `xxd`（十六进制查看工具）看到的字节：
+
+```text
+4d 54 68 64 00 00 00 06 00 01 00 02 01 e0
+4d 54 72 6b 00 00 00 27
+  00 ff 03 09 43 6f 6e 64 75 63 74 6f 72
+  00 ff 51 03 07 a1 20
+  00 ff 58 04 04 02 18 08
+  00 ff 59 02 00 00
+  8f 00 ff 2f 00
+4d 54 72 6b 00 00 00 2a
+  00 ff 03 05 50 69 61 6e 6f
+  00 c0 00
+  00 90 3c 64
+  83 60 80 3c 00
+  00 b0 40 7f
+  00 90 3e 50
+  83 60 80 3e 00
+  00 b0 40 00
+  00 ff 2f 00
+```
+
+解析成模型 ① 的结果（节选）：
+
+```text
+SmfFile
+  format = 1
+  division = 0x01E0 = 480
+  ppq = 480
+  tracks = [Track0, Track1]
+
+Track0 = SmfTrack
+  name = "Conductor"
+  channelEvents = []
+  metaEvents = [
+    { tick=0,    type=0x03, data="Conductor" },
+    { tick=0,    type=0x51, data=[0x07,0xA1,0x20] },  // 500000 微秒/四分 = 120 BPM
+    { tick=0,    type=0x58, data=[4,2,24,8] },          // 4/4
+    { tick=0,    type=0x59, data=[0,0] },               // 0 个升降号，大调
+    { tick=1920, type=0x2F, data=[] },
+  ]
+  lastTick = 1920
+
+Track1 = SmfTrack
+  name = "Piano"
+  metaEvents = [
+    { tick=0,   type=0x03, data="Piano" },
+    { tick=960, type=0x2F, data=[] },
+  ]
+  channelEvents = [
+    { tick=0,   kind=ProgramChange, channel=0, data1=0,  data2=0  },
+    { tick=0,   kind=NoteOn,        channel=0, data1=60, data2=100 },
+    { tick=480, kind=NoteOff,       channel=0, data1=60, data2=0  },
+    { tick=480, kind=ControlChange, channel=0, data1=64, data2=127 },
+    { tick=480, kind=NoteOn,        channel=0, data1=62, data2=80 },
+    { tick=960, kind=NoteOff,       channel=0, data1=62, data2=0  },
+    { tick=960, kind=ControlChange, channel=0, data1=64, data2=0  },
+  ]
+  lastTick = 960
+```
+
+补充：`83 60` 是 VLQ 编码的 delta time（相邻事件之间的 tick 差），表示 480；它累加到绝对 tick 后得到上面的 `tick` 值。
+
+---
+
+## 2. 模型 ②：Project 工程模型（权威内存模型）
+
+位置：`core/include/daw/core/document.hpp`
+
+从这一步开始，“事件流”被整理成音乐对象：
+
+- 一条 `NoteOn` 加一条 `NoteOff` 配对成**一个 `Note`（音符）**：有音高、力度、起点、时长。
+- 其他通道事件统一变成 **`ControlEvent`（控制事件）**。
+- tempo、拍号、调号从任意轨道的元事件里提取成全局列表。
+- 一个 SMF 轨道变成一个 `Track`（轨道），轨道名保留。
+
+### 2.1 结构图
+
+```text
+Project
+├─ ppq = 960
+├─ tempoMap[]
+│  └─ TempoEvent { tick, microsecondsPerQuarter }
+├─ timeSignatures[]
+│  └─ TimeSignatureEvent { tick, numerator, denominator }
+├─ keySignatures[]
+│  └─ KeySignatureEvent { tick, sharpsFlats, minor }
+└─ tracks[]
+   └─ Track
+      ├─ name
+      ├─ notes[]
+      │  └─ Note { pitch, velocity, channel, startTick, durationTicks }
+      └─ controlEvents[]
+         └─ ControlEvent { tick, type, channel, number?/value?/program? }
+```
+
+所有字段都是值类型，容器用 `std::vector`（标准库动态数组），复制 `Project` 就是深拷贝整棵树。
+
+### 2.2 `Project`（工程对象）
+
+| 字段（英文） | 中文说明 | 类型 | 例子 |
+|---|---|---|---|
+| `ppq` | 工程 PPQ，v0.1.0 固定 960 | 整数 | `960` |
+| `tempoMap` | 全局速度变化列表，按 tick 升序，非空且必须含 tick 0 | `TempoEvent` 数组 | 见 2.3 |
+| `timeSignatures` | 全局拍号变化列表，按 tick 升序，非空且必须含 tick 0 | `TimeSignatureEvent` 数组 | 见 2.4 |
+| `keySignatures` | 全局调号变化列表，按 tick 升序，可为空 | `KeySignatureEvent` 数组 | 见 2.5 |
+| `tracks` | 轨道列表，顺序就是 MIDI 输出顺序（去掉空轨） | `Track` 数组 | 见 2.6 |
+
+### 2.3 `TempoEvent`（速度事件对象）
+
+| 字段（英文） | 中文说明 | 例子 |
+|---|---|---|
+| `tick` | 从哪个 tick 开始生效（绝对位置） | `0` |
+| `microsecondsPerQuarter` | 每四分音符多少微秒（microsecond，百万分之一秒）；BPM = 60,000,000 ÷ 该值 | `500000` → 120 BPM |
+
+### 2.4 `TimeSignatureEvent`（拍号事件对象）
+
+| 字段（英文） | 中文说明 | 例子 |
+|---|---|---|
+| `tick` | 生效位置（绝对位置） | `0` |
+| `numerator` | 分子：每小节几拍 | `3` |
+| `denominator` | 分母：以几分音符为一拍（已是实际分母，不是 2 的指数） | `4` 表示 4/4 |
+
+### 2.5 `KeySignatureEvent`（调号事件对象）
+
+| 字段（英文） | 中文说明 | 例子 |
+|---|---|---|
+| `tick` | 生效位置（绝对位置） | `0` |
+| `sharpsFlats` | 升降号数：升号为正值、降号为负值，范围 -7..7 | `-2` = 两个降号 |
+| `minor` | 是否小调：`false` 大调，`true` 小调 | `false` |
+
+### 2.6 `Track`（轨道对象）
+
+| 字段（英文） | 中文说明 | 例子 |
+|---|---|---|
+| `name` | 轨道名；源 MIDI 没有名字时用 `"Track 1"` 之类的默认名 | `"Piano"` |
+| `notes` | 该轨的音符列表，按固定顺序排列（见 2.9） | 见 2.7 |
+| `controlEvents` | 该轨的控制事件列表，按固定顺序排列（见 2.9） | 见 2.8 |
+
+### 2.7 `Note`（音符对象）
+
+| 字段（英文） | 中文说明 | 例子 |
+|---|---|---|
+| `pitch` | 音高 0..127 | `60` = C4 |
+| `velocity` | 力度 1..127（`NoteOn` 力度 0 视为 `NoteOff`，所以音符里不会出现 0） | `100` |
+| `channel` | 该音符的 MIDI 通道 0..15 | `0` |
+| `startTick` | 音符起点（绝对 tick） | `0` |
+| `durationTicks` | 音符持续时长，结束位置 = `startTick + durationTicks` | `960` = 一个四分音符 |
+
+### 2.8 `ControlEvent`（控制事件对象）
+
+所有非音符的通道消息统一用这一个结构，靠 `type`（类型）区分：
+
+| `type` 字符串 | 中文含义 | 来自的 MIDI 消息 | 用到的字段 | 语义 |
+|---|---|---|---|---|
+| `"control_change"` | 控制器变化 | `0xB0` | `number`（CC 号，controller change number），`value`（值） | 例如 CC64 延音踏板 |
+| `"program_change"` | 音色切换 | `0xC0` | `program`（音色编号） | 切换音色 |
+| `"pitch_bend"` | 弯音 | `0xE0` | `value`（0..16383，中心 8192） | 弯音 |
+| `"poly_pressure"` | 复音触后 | `0xA0` | `number`（音高 0..127），`value`（压力 0..127） | 单个音的压力 |
+| `"channel_pressure"` | 通道触后 | `0xD0` | `value`（压力 0..127） | 整条通道的压力 |
+
+公共字段：
+
+| 字段（英文） | 中文说明 | 例子 |
+|---|---|---|
+| `tick` | 事件发生位置（绝对 tick） | `960` |
+| `type` | 上表五种之一 | `"control_change"` |
+| `channel` | MIDI 通道 0..15 | `0` |
+| `number` | 控制器编号或音高，按 type 决定是否存在 | `64` |
+| `value` | 数值：CC 值、弯音值或压力值 | `127` |
+| `program` | 音色编号，仅 `program_change` 有 | `0` |
+
+举例：
+
+```text
+ControlEvent { tick=960, type="control_change", channel=0, number=64, value=127 }
+// 960 tick 处，第 0 通道，踩下延音踏板（CC64=127）
+
+ControlEvent { tick=0, type="program_change", channel=0, program=0 }
+// 0 tick 处，第 0 通道，换成 program 0 的音色
+```
+
+弯音的 14 位值就是 MIDI 两个 7 位字节的组合：`value = (data2 << 7) | data1`，中心 8192 表示不弯。
+
+### 2.9 排序规则（规范顺序）
+
+v0.1.0 不设对象编号（ID）和 `nextId`：MIDI 文件里没有 ID，如果工程模型里有，`JSON → MIDI → JSON` 后 ID 无法保持，往返一致性就无从比较。
+
+为了判断“两个 `Project` 是否语义相同”，数组顺序必须固定：
+
+- `tempoMap`、`timeSignatures`、`keySignatures`：按 `tick` 升序；同一个 tick 只保留一个事件。
+- `Track.notes`：按 `startTick` 升序 → `pitch` 升序 → `channel` 升序 → `durationTicks` 升序 → `velocity` 升序。
+- `Track.controlEvents`：按 `tick` 升序 → `type` 固定顺序（`control_change` → `program_change` → `pitch_bend` → `poly_pressure` → `channel_pressure`）→ `channel` 升序 → `number` 升序 → `value` 升序 → `program` 升序。
+- `tracks`：按源文件 `MTrk` 顺序（JSON 里按数组顺序）。
+
+### 2.10 Project 例子
+
+把 1.6 的 `SmfFile` 转换后（源 PPQ 480 → 工程 PPQ 960，所有 tick 乘 2；空的 Conductor 轨不保留，它的 tempo/拍号/调号进入全局列表）：
+
+```text
+Project
+  ppq = 960
+  tempoMap = [
+    { tick=0, microsecondsPerQuarter=500000 }       // 120 BPM
+  ]
+  timeSignatures = [
+    { tick=0, numerator=4, denominator=4 }
+  ]
+  keySignatures = [
+    { tick=0, sharpsFlats=0, minor=false }           // C 大调
+  ]
+  tracks = [
+    Track {
+      name="Piano",
+      notes = [
+        { pitch=60, velocity=100, channel=0, startTick=0,   durationTicks=960 },
+        { pitch=62, velocity=80,  channel=0, startTick=960, durationTicks=960 },
+      ],
+      controlEvents = [
+        { tick=0,    type="program_change", channel=0, program=0 },
+        { tick=960,  type="control_change", channel=0, number=64, value=127 },
+        { tick=1920, type="control_change", channel=0, number=64, value=0 },
+      ],
+    }
+  ]
+```
+
+对照关系：
+
+- 源文件 480 PPQ 的 tick 480 → 工程 tick 960。
+- `NoteOn` 60 加 `NoteOff` 60 配对成第一个音符（起点 0，时长 960）。
+- `NoteOn` 62 加 `NoteOff` 62 配对成第二个音符（起点 960，时长 960）。
+- `C0 00` → `ProgramChange` → program 0 的控制事件。
+- `B0 40 7F` / `B0 40 00` → CC64 的 127/0 → 两条 CC 控制事件。
+- `FF 51` → `tempoMap`；`FF 58` → `timeSignatures`；`FF 59` → `keySignatures`。
+- `Conductor` 轨没有音符和控制事件，不生成 `Track`，只贡献全局时间线。
+
+---
+
+## 3. 模型 ③：project.json
+
+`Project` 的文本序列化格式：`format`（格式名）固定 `"daw.project"`，`version`（版本号）固定 `1`。
+
+### 3.1 字段对照
+
+| Project 字段（英文） | JSON 字段（英文） | 中文说明 |
+|---|---|---|
+| — | `format` | 固定 `"daw.project"`，用于识别文件类型 |
+| — | `version` | 固定 `1`，未知版本读入时报错 |
+| `ppq` | `ppq` | 必须是 `960` |
+| `tempoMap` | `tempoMap` | 数组，元素 `{ tick, microsecondsPerQuarter }` |
+| `timeSignatures` | `timeSignatures` | 数组，元素 `{ tick, numerator, denominator }` |
+| `keySignatures` | `keySignatures` | 数组，元素 `{ tick, sharpsFlats, minor }` |
+| `tracks` | `tracks` | 数组 |
+| `Track.name` | `tracks[].name` | 轨道名 |
+| `Track.notes` | `tracks[].notes` | 音符数组，元素见下 |
+| `Track.controlEvents` | `tracks[].controlEvents` | 控制事件数组，元素见下 |
+
+`Note`（音符）的 JSON 元素：
+
+| 内存字段（英文） | JSON 字段（英文） | 中文说明 |
+|---|---|---|
+| `pitch` | `pitch` | 音高 |
+| `velocity` | `velocity` | 力度 |
+| `channel` | `channel` | 通道 |
+| `startTick` | `startTick` | 起点 tick |
+| `durationTicks` | `durationTicks` | 持续时长 tick |
+
+`ControlEvent`（控制事件）的 JSON 元素：公共四字段，加按 type（类型）变化的字段：
+
+| 内存字段（英文） | JSON 字段（英文） | 中文说明 |
+|---|---|---|
+| `tick` | `tick` | 发生位置 tick |
+| `type` | `type` | 类型字符串 |
+| `channel` | `channel` | 通道 |
+| `number` | `number` | 控制器编号或音高，仅 CC 与 `poly_pressure` 有 |
+| `value` | `value` | 数值，仅 CC、`pitch_bend`、压力事件有 |
+| `program` | `program` | 音色编号，仅 `program_change` 有 |
+
+### 3.2 完整 JSON 例子
+
+对应 2.10 的 `Project`：
+
+```json
+{
+  "format": "daw.project",
+  "version": 1,
+  "ppq": 960,
+  "tempoMap": [
+    { "tick": 0, "microsecondsPerQuarter": 500000 }
+  ],
+  "timeSignatures": [
+    { "tick": 0, "numerator": 4, "denominator": 4 }
+  ],
+  "keySignatures": [
+    { "tick": 0, "sharpsFlats": 0, "minor": false }
+  ],
+  "tracks": [
+    {
+      "name": "Piano",
+      "notes": [
+        { "pitch": 60, "velocity": 100, "channel": 0, "startTick": 0, "durationTicks": 960 },
+        { "pitch": 62, "velocity": 80, "channel": 0, "startTick": 960, "durationTicks": 960 }
+      ],
+      "controlEvents": [
+        { "tick": 0, "type": "program_change", "channel": 0, "program": 0 },
+        { "tick": 960, "type": "control_change", "channel": 0, "number": 64, "value": 127 },
+        { "tick": 1920, "type": "control_change", "channel": 0, "number": 64, "value": 0 }
+      ]
+    }
+  ]
+}
+```
+
+### 3.3 JSON 读写规则
+
+- 必填字段缺失或类型错误 → 抛 JSON 错误，不返回半成品。
+- 未知字段忽略（方便后续加字段）。
+- `tempoMap` / `timeSignatures` 不能为空；数组必须按 `tick` 升序。
+- `format` 不等于 `"daw.project"`、`version` 不是 `1`、`ppq` 不是 `960` → 报错。
+- 数值范围校验与内存模型一致（音高、力度、通道等）。
+- 写出时先写临时文件再原子替换，写到一半失败不会留下损坏的 JSON。
+
+---
+
+## 4. 转换规则与模型间的对应
+
+### 4.1 MIDI → Project（导入转换）
+
+| 源（SMF 模型） | 目标（Project 模型） | 转换规则 |
+|---|---|---|
+| `SmfFile.ppq` | `Project.ppq = 960` | 所有 tick 按 `llround(源 tick × 960 / 源 PPQ)` 换算；源 PPQ 不整除 960 时给 warning（警告）提示，可能有 1 tick 舍入 |
+| `FF 51`（tempo） | `TempoEvent` | 汇总所有轨道的 tempo，按 tick 排序，同 tick 后出现的覆盖先出现的 |
+| `FF 58`（拍号） | `TimeSignatureEvent` | 同上；分母用 `1 << 指数` 还原 |
+| `FF 59`（调号） | `KeySignatureEvent` | 同上 |
+| `FF 03`（轨道名） | `Track.name` | 空名用默认名 |
+| `NoteOn` + `NoteOff` | `Note` | 同一（channel，pitch）用 FIFO（先进先出）队列配对：`NoteOn`（力度 > 0）入队，`NoteOff` 或 `NoteOn`（力度 = 0）出队；时长 = 松开 tick − 按下 tick |
+| 未配对 `NoteOn` | `Note` | 在该轨 `lastTick` 处闭合，计入 warning |
+| 未配对 `NoteOff` | 丢弃 | 计入 warning |
+| CC / `ProgramChange` / `PitchBend` / `PolyPressure` / `ChannelPressure` | `ControlEvent` | 按 type 映射字段；弯音两字节合成 14 位 |
+| `FF 2F`（轨道结束） | — | 结束该轨解析，不进入 `Project` |
+| SysEx | 丢弃 | 只计 warning 数量，不进入 `Project` |
+| 其他元事件（歌词、文本等） | 丢弃 | 不进入 `Project`，计入 warning 数量 |
+| 没有 tick 0 的 tempo | 补 `{tick=0, 微秒=500000}` | 工程模型要求 tick 0 有 tempo |
+| 没有 tick 0 的拍号 | 补 `{tick=0, 4/4}` | 同上 |
+| 没有音符也没有控制事件的轨道 | 不生成 `Track` | 例如只含 tempo 的 Conductor 轨 |
+| 一条 `SmfTrack` 含多个通道 | 仍然只生成一条 `Track` | 每个 `Note`、`ControlEvent` 自带 `channel`，不拆轨 |
+
+### 4.2 Project → MIDI（导出转换）
+
+| 源（Project） | 目标（SMF 模型） | 转换规则 |
+|---|---|---|
+| `Project.ppq = 960` | `SmfFile.ppq = 960` | 固定按 960 写出 |
+| `tempoMap` / `timeSignatures` / `keySignatures` | 第一条轨道的 `MetaEvent` | 各事件写在对应 tick；时间线元事件放在同一轨（或单独时间线轨） |
+| `Track.name` | `FF 03` | 写在轨道 tick 0 |
+| `Note` | `NoteOn` + `NoteOff` | `NoteOn` 在 `startTick`，`NoteOff` 在 `startTick + durationTicks`，力度用 `Note.velocity` |
+| `ControlEvent` | 对应通道消息 | 按 type 转回状态字节与数据字节；弯音的 14 位值拆成 LSB / MSB |
+| `Tick` | `delta time`（相邻事件 tick 差） | 按事件 tick 排序后做相邻差值，再用 VLQ 编码 |
+| 轨道结束 | `FF 2F 00` | 每条轨道末尾写轨道结束标记 |
+| — | header（文件头） | format 1；轨道数 = Project 轨道数（如时间线单独成轨再加 1） |
+
+### 4.3 为什么要先经过 SMF 原始模型，再转 Project？
+
+因为 MIDI 的字节层语义（running status 状态压缩、VLQ、delta time、状态字节高 4 位、元事件长度）和音乐语义（音符、拍号、调号）是两套东西。拆成两层后：
+
+- 解析层只关心“字节 → 事件”，测试可以用构造器手工拼字节。
+- 语义层只关心“事件 → 音乐对象”，测试可以直接构造事件列表。
+- JSON 层只关心“音乐对象 ↔ 文本”，不需要理解 MIDI。
+- 每层都小、都能单独测试，哪一层错了一目了然。
+
+---
+
+## 5. 其他模型：导入/导出报告
+
+转换过程需要一个报告对象，把“丢了什么、修了什么”告诉调用者，不能悄悄吞掉：
+
+```text
+ImportReport（导入报告）
+  sourceFormat        源 SMF 格式
+  sourcePpq           源 PPQ
+  projectPpq          目标工程 PPQ（960）
+  smfTracks           源文件 MTrk 数量
+  dawTracks           生成的 Track 数量
+  notes               Note 数量
+  controlEvents       ControlEvent 数量
+  skippedTracks       未生成 Track 的轨道数
+  unmatchedNoteOffs   没有 NoteOn 的 NoteOff 数
+  unmatchedNoteOns    在 lastTick 闭合的 NoteOn 数
+  sysexEvents         丢弃的 SysEx 数
+  unknownMetaEvents   丢弃的其他元事件数
+  warnings[]          文字提示
+```
+
+`ImportReport` 字段逐项说明：
+
+| 字段（英文） | 中文说明 |
+|---|---|
+| `sourceFormat` | 源文件的 SMF 格式 |
+| `sourcePpq` | 源文件 PPQ |
+| `projectPpq` | 目标工程 PPQ，固定 960 |
+| `smfTracks` | 源文件轨道块数量 |
+| `dawTracks` | 生成的 DAW 轨道数量；DAW 是 Digital Audio Workstation，数字音频工作站 |
+| `notes` | 生成的音符数量 |
+| `controlEvents` | 生成的控制事件数量 |
+| `skippedTracks` | 被跳过的空轨道数量 |
+| `unmatchedNoteOffs` | 没有配对 `NoteOn` 的 `NoteOff` 数量 |
+| `unmatchedNoteOns` | 在轨道末尾被强行闭合的 `NoteOn` 数量 |
+| `sysexEvents` | 被丢弃的 SysEx 数量 |
+| `unknownMetaEvents` | 被丢弃的其他元事件数量 |
+| `warnings` | 文字提示列表 |
+
+导出报告类似，记录写出的轨道、音符、控制事件数量，以及被跳过的条目（具体字段实现时再细化）。报告不进入 `Project`，也不写进 JSON。
+
+---
+
+## 6. 明确不进入 v0.1.0 模型的东西
+
+| 东西 | 原因 |
+|---|---|
+| `Clip`（片段） | v0.1.0 只做往返转换，不做编曲和播放窗口；轨道里直接放绝对 tick 的事件 |
+| 轨道混音参数（`gain` 增益、`pan` 声像、`mute` 静音、`solo` 独奏）、`instrument`（乐器）、`automation`（自动化） | 属于引擎和编辑范围，v0.1.0 没有渲染 |
+| `defaultSampleRate`（默认采样率） | 采样率是渲染参数，不是 MIDI 语义 |
+| 歌词、版权、marker（标记）等文本元事件 | 明确丢弃（只计 warning），需求中已列为非目标 |
+| SysEx 内容 | 同上，只计数 |
+| SMPTE time division（基于帧的时间除法） | 不支持，直接解析报错 |
+| SMF format 2（多个独立序列） | 不支持，直接解析报错 |
+| 原 SMF 的字节级细节（running status、数据块顺序、VLQ 编码方式、原 PPQ） | 往返只保证语义一致，不保证字节相同 |
+
+---
+
+## 7. 需要确认的设计取舍
+
+1. **一个 SMF 轨道 → 一个 `Track`，不按通道拆轨**：MIDI 文件里一条轨道常包含多个 channel，拆轨会改变轨道结构；让 `Note.channel` / `ControlEvent.channel` 携带通道，MIDI → JSON → MIDI 更接近原样。
+2. **事件用绝对 tick，没有 `Clip`**：简化 v0.1.0；后续如果要引入片段局部坐标，属于模型迁移，应先写 ADR（Architecture Decision Record，架构决策记录）。
+3. **PPQ 统一为 960**：源文件 PPQ 不是 960 时换算并给出 warning；后续如果要无损保留源 PPQ，需要在 `Project` 里增加源 PPQ 字段。
+4. **空轨 / Conductor（指挥）轨不保留为 `Track`**：其时间线元事件进入全局列表，轨道名不再保留（通过 report 提示）。
+5. **不带对象编号（ID）与 `nextId`**：MIDI 没有 ID，保留它们会让 `JSON → MIDI → JSON` 无法逐字段相等；等后续引入编辑命令时再设计 ID 方案，并写 ADR。
+
+以上取舍已确认并写入 `docs/requirements.md` 与设计文档。

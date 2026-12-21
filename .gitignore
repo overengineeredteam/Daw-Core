@@ -1,0 +1,15 @@
+# 构建产物
+/build/
+/cmake-build-*/
+/out/
+
+# IDE
+/.vs/
+/.idea/
+/.vscode/
+*.user
+*.suo
+
+# CMake
+/compile_commands.json
+CMakeUserPresets.json

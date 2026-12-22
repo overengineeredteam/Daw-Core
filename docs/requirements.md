@@ -181,10 +181,10 @@
 ### 不做（v0.2.0 非目标）
 
 - 引擎、渲染、WAV、实时播放、平台层。
-- tempo 渐变、拍号/调号的编辑级联语义之外的高级功能。
+- tempo 渐变（线性/指数速度变化）；时间线事件之外的编辑级联。
 - 音频 Clip、采样器、插件。
 - 量化/吸附等编辑算法（命令只做直接修改）。
-- 交互式 session、undo 历史持久化。
+- 交互式命令行 shell（连续读取命令的会话）、undo 历史持久化。
 - SMF format 2、SMPTE 保留。
 
 ## 功能需求
@@ -204,9 +204,10 @@
 
 - `executeBatch(commands)`：一次 = 一个事务 = 一步 undo；任何命令校验失败则整批回滚，project 不变，不 push undo。
 - `undo()` / `redo()`；`version` 在每次成功事务、undo、redo 后加一；`canUndo()` / `canRedo()`。
-- 命令带 `baseVersion`，不等于当前 `version` 时拒绝且无副作用。
-- undo 栈上限 100（可配置）；`nextId` 不回退。
-- 走带/查询不进 undo。
+- `baseVersion` 是**事务级**参数：一个批次只能有一个 `baseVersion`，必须等于执行前的 `version`；不匹配则整批拒绝且无副作用。批内各条命令不再各带 `baseVersion`。
+- 新事务成功后清空 redo 栈；undo 栈满 100（可配置）时丢弃最旧的快照。
+- `nextId` 不回退：undo 恢复快照后，`nextId` 取恢复前后两者的较大值。
+- 走带、播放状态和查询不进 undo。
 
 验收：
 - 成功事务后 `version` +1；失败事务后 `version` 不变、内容不变。
@@ -216,53 +217,93 @@
 
 ### FR-3 命令集
 
-命令（`op` 名称）：
+所有命令的参数在 C++ 结构体与命令 JSON 的 `args` 中使用同一组字段名（下方列出）；返回 `CommandResult`（受影响的 Track/Clip/Note/ControlEvent/Lane/Point 计数，以及本次新建的 ID 列表 `createdIds`）。命令 `op` 名称与参数：
 
-- 轨道：`add_track`、`remove_track`、`set_track_name`、`set_track_channel`、`set_track_instrument`
-- 混音：`set_track_gain`、`set_track_pan`、`set_track_mute`、`set_track_solo`
-- Clip：`add_clip`、`remove_clip`、`move_clip`、`resize_clip`
-- 音符：`add_notes`、`remove_notes`、`move_notes`、`set_note_velocity`、`set_note_duration`
-- 控制事件：`add_control_events`、`remove_control_events`、`set_control_event`
-- 时间线：`set_tempo`、`remove_tempo`、`set_time_signature`、`remove_time_signature`、`set_key_signature`、`remove_key_signature`
-- automation：`add_automation_points`、`set_automation_point`、`remove_automation_points`、`remove_automation_lane`
+| `op` | `args` | 新建 ID | 失败条件（除字段缺失/类型错外） |
+|---|---|---|---|
+| `add_track` | `{name, channel?, gain?, pan?, mute?, solo?, instrument?}` | Track | name 为空；channel/pan/instrument 越界 |
+| `remove_track` | `{trackId}` | — | trackId 不存在 |
+| `set_track_name` | `{trackId, name}` | — | name 为空 |
+| `set_track_channel` | `{trackId, channel}` | — | channel 不在 0..15 |
+| `set_track_instrument` | `{trackId, instrument:{id, preset}}` | — | id/preset 为空 |
+| `set_track_gain` / `set_track_pan` | `{trackId, value}` | — | gain 非有限；pan 不在 -1..1 |
+| `set_track_mute` / `set_track_solo` | `{trackId, value}` | — | trackId 不存在 |
+| `add_clip` | `{trackId, startTick, lengthTicks}` | Clip | startTick/length 为负或和超过 0x0FFFFFFF |
+| `remove_clip` | `{clipId}` | — | clipId 不存在 |
+| `move_clip` | `{clipId, startTick}` | — | startTick 为负或 `startTick+length` 超过上限 |
+| `resize_clip` | `{clipId, lengthTicks}` | — | lengthTicks 为负或 `startTick+length` 超过上限；可缩短/扩展，不删除事件 |
+| `add_notes` | `{clipId, notes:[{pitch, velocity, channel?, startTick, durationTicks}]}` | 每个 Note | 任意字段越界；`clip.startTick + startTick + durationTicks` 超过上限 |
+| `remove_notes` | `{clipId, noteIds:[...]}` | — | 任一 noteId 不存在或不在该 clip |
+| `move_notes` | `{clipId, noteIds:[...], deltaTicks}` | — | 移动后任一时间 `< 0` 或绝对位置超过上限 |
+| `set_note_velocity` | `{clipId, noteIds:[...], value}` | — | value 不在 1..127 |
+| `set_note_duration` | `{clipId, noteIds:[...], durationTicks}` | — | 负值；绝对结束超上限 |
+| `add_control_events` | `{clipId, events:[{tick, type, channel, number?, value?, program?}]}` | 每个 ControlEvent | 任一字段越界 |
+| `remove_control_events` | `{clipId, eventIds:[...]}` | — | 任一 eventId 不存在或不在该 clip |
+| `set_control_event` | `{clipId, eventId, tick?, type?, channel?, number?, value?, program?}`（给出要改的字段，未给字段不变） | — | 越界或未知 eventId |
+| `set_tempo` | `{tick, microsecondsPerQuarter}` | — | tick < 0；值不在 1..0xFFFFFF |
+| `remove_tempo` | `{tick}` | — | tick == 0 或不存在 |
+| `set_time_signature` | `{tick, numerator, denominator}` | — | tick < 0；分子不在 1..255；分母不是 2 的幂或不在 1..32768 |
+| `remove_time_signature` | `{tick}` | — | tick == 0 或不存在 |
+| `set_key_signature` | `{tick, sharpsFlats, minor}` | — | tick < 0；sharpsFlats 不在 -7..7 |
+| `remove_key_signature` | `{tick}` | — | tick 不存在（调号无 tick 0 约束） |
+| `add_automation_points` | `{trackId, parameter, points:[{tick, value}]}` | 不存在 lane 时新建 AutomationLane | parameter 不是 `gain`/`pan`；tick/value 越界 |
+| `set_automation_point` | `{trackId, parameter, tick, value}` | 不存在 lane 时新建 | 同上 |
+| `remove_automation_points` | `{trackId, parameter, ticks:[...]}` | — | 任一 tick 不存在 |
+| `remove_automation_lane` | `{trackId, parameter}` | — | lane 不存在 |
+
+所有命令的公共规则：
+
+- ID 引用（`trackId`、`clipId`、`noteIds`、`eventIds`）必须存在且归属正确；否则整批失败。
+- 时间线列表（tempoMap、timeSignatures、keySignatures）保持按 tick 严格升序；同 tick 写入是覆盖（upsert）。
+- `add_automation_points`：lane 不存在时创建，ID 生成 `a` 前缀；点为 upsert，同 tick 后写入覆盖。
+- `move_notes` 的 `deltaTicks` 可负；`move_notes` 不跨 Clip。
+- 每次成功命令后把 `notes`、`controlEvents`、`clips`、`automation`、`points` 重新按规范顺序排序；数组顺序在命令结果里始终是规范顺序。
 
 验收：
-- 每个命令：正常路径修改正确；非法参数（未知 ID、越界值）被拒绝且不修改；返回 `CommandResult`（含受影响计数、新建 ID 列表）。
+- 上表每一行至少一个成功用例、一个失败用例（失败不改状态、`version` 不变）。
 - 删除级联：`remove_track` 删除其 clips/notes/controlEvents/automation；`remove_clip` 删除其内容。
 - 时间线命令：tick 0 约束（tempo、拍号必须保留 tick 0 的条目；不允许删除 tick 0）。
 - `resize_clip` 可缩短/扩展；内容保留在模型内、不在窗口内擦除。
+- 末尾数组顺序符合规范排序。
 - undo/redo 覆盖每类命令。
 
 ### FR-4 查询接口
 
-- 只读函数族：查询 Project、Track、Clip、音符、控制事件、automation、时间线；返回结构化结果（内存类型）。
+- C++ 只读函数族：查询 Project 概要、Track、Clip、音符、控制事件、automation、时间线，返回结构化内存类型（值拷贝或只读视图）。
 - 查询不修改任何状态，不受 `baseVersion` 影响。
+- 查询结果序列化为 JSON 输出时使用与命令 JSON 一致的字段命名；CLI 的查询命令（FR-5）就是这些序列化结果的文本形态。
 
 验收：
 - 查询结果与构造的 Project 一致；查询不改变 `version`。
-- 未知 ID 返回明确结果（空或错误）。
+- 未知 ID 返回空结果或明确错误（每个查询函数固定一种行为并在文档写明）。
 
 ### FR-5 命令 JSON 与 CLI
 
-- 命令文件：`{ "schema": 1, "commands": [ { "op": "...", "baseVersion": 42, "args": {...} }, ... ] }`；一个文件一次执行 = 一个事务。
-- CLI `edit <project.json> <commands.json> <output.json>`：加载（含 v1 迁移）→ 执行 → 保存 v2 → 打印摘要（受影响计数、新 ID）；失败则非 0 且不写输出。
-- CLI 查询：`show <project.json>`、`notes <project.json> <clipId>`、`controls <project.json> <clipId>`，输出 JSON；`show` 打印概要。
-- 错误：`stderr` 输出 `error: ...`，非 0 退出。
+- 命令文件：`{ "schema": 1, "baseVersion": 42, "commands": [ { "op": "add_track", "args": {...} }, ... ] }`；`baseVersion` 在顶层（事务级）；一个文件一次执行 = 一个事务。
+- CLI `edit <project.json> <commands.json> <output.json>`：加载（含 v1 迁移）→ 执行 → 保存 v2 → 在 stdout 打印摘要（`tracks=... notes=... controlEvents=... created=...`）；失败则非 0 且不写输出。
+- CLI 查询：
+  - `show <project.json>`：stdout 输出单行概要（`ppq=960 tracks=... clips=... notes=... controlEvents=...`）；
+  - `notes <project.json> <clipId>`：stdout 输出 JSON 数组，元素为 `{id, pitch, velocity, channel, startTick, durationTicks}`（按规范顺序）；
+  - `controls <project.json> <clipId>`：stdout 输出 JSON 数组，元素为 ControlEvent 的 JSON 形态（同 `daw.project` 的 controlEvents 元素）。
+- 错误：所有命令失败时 `stderr` 输出 `error: <message>`，退出码非 0（与 v0.1.0 CLI 现有写法一致）。
 - 保留 `midi2json` / `json2midi`，输出升级为 v2 JSON（不提供写 v1 的开关）。
 
 验收：
 - 命令 JSON 往返：v2 Project → 命令文件 → 执行 → 与直接 C++ 执行结果一致。
 - 非法 JSON / 未知 op / 非法参数：非 0、不写输出。
-- `show` / `notes` / `controls` 输出稳定可断言。
+- `show` / `notes` / `controls` 输出稳定可断言（逐字比较）。
 
 ### FR-6 TempoMap 换算
 
-- `TempoMap` 由 `Project.tempoMap` 构造；提供 `secondsForTick(tick)`、`tickForSeconds(seconds)`、`framesForTick(tick, sampleRate)`、`framesPerTick(tick, sampleRate)`。
-- 分段常量；越界 tick 向前/后取端点。
+- `TempoMap` 由 `Project.tempoMap` 构造；提供 `secondsForTick(Tick) -> double`、`tickForSeconds(double) -> Tick`、`framesForTick(Tick, int sampleRate) -> Frame`、`framesPerTick(Tick, int sampleRate) -> double`。
+- 分段常量（每个 `TempoEvent` 到下一个 `TempoEvent` 之间速度不变）。
+- 越界 tick 钳位：`tick < 0` 按 tick 0 计算；`tick > 最后一个 tempo 事件之后` 按最后一段 tempo 外推（不钳到最后一个事件的 tick）。
+- `tickForSeconds` 对负秒返回 0；超过最后一秒时按最后一段 tempo 外推。
 
 验收：
 - 120 BPM / PPQ 960：tick 1920 = 1 秒；48000 采样率下 1 秒 = 48000 帧。
-- 多段 tempo：跨段换算精确；负 tick、超末端 tick 行为明确并有测试。
+- 多段 tempo：跨段换算精确（例如 500000 到 tick 960、之后 1000000：tick 1920 对应 0.5 s + 1.0 s = 1.5 s）。
+- 负 tick 按 0 计算；超末端 tick 按最后一段外推。
 - 往返 `tick → seconds → tick` 误差在 1 tick 内。
 
 ### FR-7 JSON v2 读写与 v1 迁移
@@ -279,9 +320,9 @@
 
 ### FR-8 v0.1.0 适配
 
-- 现有测试（`tests/` 下 53 个）与 `tests/acceptance/` 的 295 项黑盒验收更新到 v2 模型语义；`midi2json`/`json2midi` 输出 v2 JSON。
-- 真实文件 `鸟之诗.mid` 往返仍通过（v2 文本稳定）。
-- `ImportReport` / `ExportReport` 保持；导入器生成单 Clip（startTick = 最早事件绝对 tick，clip 内相对 tick）。
+- 现有测试（`tests/` 下 53 个）更新到 v2 模型语义；`tests/acceptance/` 的 295 项黑盒验收由人工按 v2 更新并在 PR 里贴运行结果（该套件不在 CMake 中）；`midi2json`/`json2midi` 输出 v2 JSON。
+- 真实文件 `testdata/midi/鸟之诗.mid` 往返仍通过（v2 文本稳定）。
+- `ImportReport` / `ExportReport` 保持；导入器生成单 Clip（startTick = 最早事件绝对 tick，clip 内相对 tick；ID 分配顺序同 `docs/data-models.md` 8.5 节）。
 
 ## 非功能需求
 

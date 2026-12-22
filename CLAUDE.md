@@ -8,7 +8,7 @@
 
 1. 阶段 0 立项：仓库、规则、目录骨架、构建与 CI —— 产物：本文件、README、CMake 骨架、CI workflow
 2. 阶段 1 需求：需求文档、backlog（带优先级与验收标准） —— 产物：`docs/requirements.md`、issue 列表
-3. 阶段 2 设计：架构、接口、数据模型、关键取舍 —— 产物：`docs/architecture.md`、`docs/adr/*`
+3. 阶段 2 设计：架构、接口、数据模型、关键取舍 —— 产物：`docs/decisions/*`（架构决策记录）、`docs/data-models.md` 等设计文档
 4. 阶段 3 迭代实现：每个 issue 走一个完整闭环（分支 → 测试 → 实现 → PR → 评审 → 合并）
 5. 阶段 4 发布：版本 tag、CHANGELOG、release note
 6. 阶段 5 复盘：更新文档与流程，进入下一轮
@@ -76,7 +76,7 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 1. **唯一权威状态**：`Document` 是音乐数据的唯一权威来源。所有修改必须经过 `Editor` 的命令接口；禁止绕过命令直接改文档对象。
 2. **引擎只读**：`Engine` 只读取不可变的 `RenderSnapshot`，绝不写 `Document`。
 3. **实时线程纪律**：render 路径禁止内存分配、加锁、文件 I/O、异常、阻塞式日志和等待；使用固定容量结构。
-4. **时间单位**：文档内所有位置用整数 tick（PPQ 默认 960）。秒、样本只出现在 engine 的调度边界；不得在文档或命令中混用。
+4. **时间单位**：文档内所有位置用整数 tick（PPQ 默认 960）。秒、样本只出现在 engine 的调度边界和 `core` 的 `TempoMap` 换算工具中；文档字段和命令参数只用 tick，不得混用。
 5. **平台无关 core**：`core/` 不依赖 JUCE、Android、操作系统 API、UI 框架。
 6. **I/O 在边界**：文件解析与写出只允许出现在 `io/`；engine 不碰文件系统。
 7. **统一入口**：UI、脚本、agent 都必须走同一套命令/查询接口；禁止通过模拟鼠标、键盘或直接改文档来操作。
@@ -110,7 +110,7 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 
 ## 变更规则
 
-- 架构或边界变化：先改 `docs/architecture.md`，再改代码。
+- 架构或边界变化：先改 `docs/roadmap.md` 或 `docs/decisions/*` 中的对应文档，再改代码。
 - 命令/查询接口变化：先改接口文档，再改实现。
 - 大改动先给方案，确认后再动手。
 - 模块实施顺序由项目负责人决定；不得自行按某个顺序批量生成模块。
@@ -131,4 +131,5 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
   - `daw_cli`：`midi2json`、`json2midi`
   - `daw_tests`：53 个测试覆盖 core / smf reader / importer / json / exporter / cli / 往返
 - 2026-12-22：整体范围与路线已确定，见 `docs/roadmap.md`。`daw-core` 仅负责 C++ 核心库（不含 Android 壳、UI、语音前端）；下一版本 v0.2.0 为“模型地基”。
+- 2026-12-22：v0.2.0 模型地基设计文档（`docs/decisions/0001-model-v2-decisions.md`、`docs/data-models.md` 第 8 节、`docs/requirements.md` v0.2.0 节、`docs/backlog.md` M-1..M-9）已提交评审，尚未实现。
 - 尚未实现：Clip、稳定 ID、编辑器命令与 undo、离线引擎、实时播放、Android 后端、UI。

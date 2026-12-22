@@ -1,11 +1,11 @@
 # ADR-0001：模型 v2 的关键决策
 
-- 状态：已确认（2026-12-22）
+- 状态：提议（2026-12-22，待 PR 评审后确认）
 - 背景：`docs/roadmap.md` 第 0 阶段（v0.2.0“模型地基”）需要把 v0.1.0 的转换用模型升级为可编辑的权威文档。
 
 ## 决策 1：Clip 内事件使用相对 tick，automation 使用绝对 tick
 
-- `Note.startTick`、`Note.durationTicks`、`ControlEvent.tick` 相对所在 `Clip.startTick`。
+- `Note.startTick`、`ControlEvent.tick` 相对所在 `Clip.startTick`；`Note.durationTicks` 是时长，不随 Clip 平移。
 - `Clip.startTick`、`TempoEvent.tick`、`TimeSignatureEvent.tick`、`KeySignatureEvent.tick`、`AutomationPoint.tick` 是绝对工程 tick。
 
 理由：
@@ -26,7 +26,7 @@
 - 删除对象不回收序号；undo 恢复对象时保持原 ID。
 - 撤销不使 `nextId` 回退：`nextId` 单调递增，不随快照回退。
 
-理由：可读、JSON 稳定、命令/查询接口直观；全局递增使唯一性校验简单（加载时只需检查最大值）。
+理由：可读、JSON 稳定、命令/查询接口直观；全局序号使跨类型唯一性校验只需检查序号集合（仍需校验格式与类型前缀匹配）。
 
 被否方案：整数 ID（可读性差）、UUID（过长、单文件工程无收益）、每类型独立计数（校验更复杂）、无 ID 用索引（编辑后失效）。
 

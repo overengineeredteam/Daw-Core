@@ -1,4 +1,8 @@
-# 需求文档：MIDI ↔ JSON 双向转换（v0.1.0）
+# 需求文档
+
+本文档按版本分节：先 v0.1.0（已发布），后 v0.2.0（模型地基，草案）。
+
+# v0.1.0：MIDI ↔ JSON 双向转换
 
 - 状态：已实现并发布（v0.1.0）
 - 日期：2026-12-21
@@ -147,3 +151,143 @@
 - 工程模型不含 Clip、ID、`nextId`、渲染字段，详见 `docs/data-models.md`。
 - 源 MIDI 的 format 2、SMPTE 不支持，遇到直接报错。
 - 不保留事件（SysEx、歌词等元事件）在报告中计数并给 warning，不进入 `Project`。
+
+---
+
+# 需求文档：模型地基（v0.2.0）
+
+- 状态：草案（待评审确认后冻结）
+- 日期：2026-12-22
+- 设计依据：`docs/decisions/0001-model-v2-decisions.md`、`docs/data-models.md` 第 8 节。
+
+## 目标
+
+把 `Project` 从“MIDI ↔ JSON 转换用模型”升级为**可编辑的权威文档**：Clip 模型、稳定 ID、Editor 命令与事务 undo、查询接口、tick 换算、v1→v2 迁移、命令 JSON 与 CLI 编辑入口。不涉及渲染、实时播放、平台层。
+
+## 范围
+
+### 做（v0.2.0）
+
+- Project v2 数据结构：Clip、ID、混音字段、instrument、automation lane、`nextId`。
+- 稳定 ID 生成与加载校验。
+- `Editor`：事务、快照式 undo/redo、`baseVersion` 检查。
+- 命令集：轨道、Clip、音符、控制事件、时间线、混音、instrument、automation。
+- 查询接口与 CLI 查询命令。
+- 命令 JSON（schema 1）与 CLI `edit`。
+- `TempoMap` 换算（tick ↔ 秒 ↔ 样本）。
+- `daw.project` v2 读写与 v1 自动迁移。
+- 现有 v0.1.0 测试与 `鸟之诗.mid` 往返适配 v2。
+
+### 不做（v0.2.0 非目标）
+
+- 引擎、渲染、WAV、实时播放、平台层。
+- tempo 渐变、拍号/调号的编辑级联语义之外的高级功能。
+- 音频 Clip、采样器、插件。
+- 量化/吸附等编辑算法（命令只做直接修改）。
+- 交互式 session、undo 历史持久化。
+- SMF format 2、SMPTE 保留。
+
+## 功能需求
+
+### FR-1 Project v2 模型与 ID
+
+- 数据结构与 `docs/data-models.md` 第 8 节一致。
+- ID 格式 `<前缀><序号>`；全局 `nextId`；加载校验唯一且 `nextId` 大于最大序号，不满足报错。
+- `Track` 可为空 `clips`；`Clip` 可为空 `notes`/`controlEvents`。
+- 排序规范：`notes` 按 `startTick`、`pitch`、`channel`、`durationTicks`、`velocity` 升序；`controlEvents` 按 `tick`、类型固定顺序、`channel`、`number`、`value`、`program` 升序；`clips` 按 `startTick` 升序、同 `startTick` 按 `id` 字典序；`automation` 按 `parameter` 升序，`points` 按 `tick` 升序。
+
+验收：
+- 构造含多轨、多 Clip、混音字段、instrument、automation lane 的 Project，克隆后逐字段相等。
+- 非法字段（ID 重复、`nextId` 过小、pan 越界、route 非法、参数未知、排序违规等）在加载/校验时报错。
+
+### FR-2 `Editor` 事务与 undo/redo
+
+- `executeBatch(commands)`：一次 = 一个事务 = 一步 undo；任何命令校验失败则整批回滚，project 不变，不 push undo。
+- `undo()` / `redo()`；`version` 在每次成功事务、undo、redo 后加一；`canUndo()` / `canRedo()`。
+- 命令带 `baseVersion`，不等于当前 `version` 时拒绝且无副作用。
+- undo 栈上限 100（可配置）；`nextId` 不回退。
+- 走带/查询不进 undo。
+
+验收：
+- 成功事务后 `version` +1；失败事务后 `version` 不变、内容不变。
+- undo 恢复上一状态；redo 恢复；undo 后 `nextId` 不小于原值。
+- 批量命令中途失败完全回滚。
+- `baseVersion` 不匹配被拒绝。
+
+### FR-3 命令集
+
+命令（`op` 名称）：
+
+- 轨道：`add_track`、`remove_track`、`set_track_name`、`set_track_channel`、`set_track_instrument`
+- 混音：`set_track_gain`、`set_track_pan`、`set_track_mute`、`set_track_solo`
+- Clip：`add_clip`、`remove_clip`、`move_clip`、`resize_clip`
+- 音符：`add_notes`、`remove_notes`、`move_notes`、`set_note_velocity`、`set_note_duration`
+- 控制事件：`add_control_events`、`remove_control_events`、`set_control_event`
+- 时间线：`set_tempo`、`remove_tempo`、`set_time_signature`、`remove_time_signature`、`set_key_signature`、`remove_key_signature`
+- automation：`add_automation_points`、`set_automation_point`、`remove_automation_points`、`remove_automation_lane`
+
+验收：
+- 每个命令：正常路径修改正确；非法参数（未知 ID、越界值）被拒绝且不修改；返回 `CommandResult`（含受影响计数、新建 ID 列表）。
+- 删除级联：`remove_track` 删除其 clips/notes/controlEvents/automation；`remove_clip` 删除其内容。
+- 时间线命令：tick 0 约束（tempo、拍号必须保留 tick 0 的条目；不允许删除 tick 0）。
+- `resize_clip` 可缩短/扩展；内容保留在模型内、不在窗口内擦除。
+- undo/redo 覆盖每类命令。
+
+### FR-4 查询接口
+
+- 只读函数族：查询 Project、Track、Clip、音符、控制事件、automation、时间线；返回结构化结果（内存类型）。
+- 查询不修改任何状态，不受 `baseVersion` 影响。
+
+验收：
+- 查询结果与构造的 Project 一致；查询不改变 `version`。
+- 未知 ID 返回明确结果（空或错误）。
+
+### FR-5 命令 JSON 与 CLI
+
+- 命令文件：`{ "schema": 1, "commands": [ { "op": "...", "baseVersion": 42, "args": {...} }, ... ] }`；一个文件一次执行 = 一个事务。
+- CLI `edit <project.json> <commands.json> <output.json>`：加载（含 v1 迁移）→ 执行 → 保存 v2 → 打印摘要（受影响计数、新 ID）；失败则非 0 且不写输出。
+- CLI 查询：`show <project.json>`、`notes <project.json> <clipId>`、`controls <project.json> <clipId>`，输出 JSON；`show` 打印概要。
+- 错误：`stderr` 输出 `error: ...`，非 0 退出。
+- 保留 `midi2json` / `json2midi`，输出升级为 v2 JSON（不提供写 v1 的开关）。
+
+验收：
+- 命令 JSON 往返：v2 Project → 命令文件 → 执行 → 与直接 C++ 执行结果一致。
+- 非法 JSON / 未知 op / 非法参数：非 0、不写输出。
+- `show` / `notes` / `controls` 输出稳定可断言。
+
+### FR-6 TempoMap 换算
+
+- `TempoMap` 由 `Project.tempoMap` 构造；提供 `secondsForTick(tick)`、`tickForSeconds(seconds)`、`framesForTick(tick, sampleRate)`、`framesPerTick(tick, sampleRate)`。
+- 分段常量；越界 tick 向前/后取端点。
+
+验收：
+- 120 BPM / PPQ 960：tick 1920 = 1 秒；48000 采样率下 1 秒 = 48000 帧。
+- 多段 tempo：跨段换算精确；负 tick、超末端 tick 行为明确并有测试。
+- 往返 `tick → seconds → tick` 误差在 1 tick 内。
+
+### FR-7 JSON v2 读写与 v1 迁移
+
+- `daw.project` version 2 读写；v1 加载自动迁移为 v2 并标记。
+- 迁移规则：`docs/data-models.md` 8.5 节（每条 Track 生成一个 Clip，事件改为相对 tick，按轨道顺序分配 ID，补默认混音/instrument/automation 字段，时间线原样保留）。
+- 未知 version 报错；v2 校验规则见 `docs/data-models.md` 8.4 节。
+
+验收：
+- v1 文件迁移后：每轨一个 clip，事件相对 tick 正确，ID 连续，默认字段补齐；原时间线不变。
+- v2 往返：serialize → deserialize 逐字段相等；文本稳定。
+- v1 JSON 迁移后导出再导入，两次 v2 JSON 文本一致。
+- 非法 v2：所有范围/排序/ID 校验有对应拒绝测试。
+
+### FR-8 v0.1.0 适配
+
+- 现有测试（`tests/` 下 53 个）与 `tests/acceptance/` 的 295 项黑盒验收更新到 v2 模型语义；`midi2json`/`json2midi` 输出 v2 JSON。
+- 真实文件 `鸟之诗.mid` 往返仍通过（v2 文本稳定）。
+- `ImportReport` / `ExportReport` 保持；导入器生成单 Clip（startTick = 最早事件绝对 tick，clip 内相对 tick）。
+
+## 非功能需求
+
+- NFR-1 确定性：相同输入转换/迁移结果逐字节一致。
+- NFR-2 跨平台：Windows MinGW 与 Linux CI 均通过；新增代码遵守 `CLAUDE.md` 红线。
+- NFR-3 测试：每条 FR 验收有自动化测试；独立黑盒验收套件更新。
+- NFR-4 依赖：不新增第三方依赖。
+- NFR-5 性能：10000 音符工程的快照 undo 在合理时间内（目标 < 100ms/事务，测试可放宽）。
+- NFR-6 错误处理：非法输入明确报错，不产生半成品文件。

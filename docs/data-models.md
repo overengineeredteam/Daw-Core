@@ -1,7 +1,8 @@
 # 数据模型说明
 
-- 状态：v0.1.0 草案（仅覆盖 MIDI ↔ JSON 双向转换）
-- 日期：2026-12-21
+- 状态：v0.2.0 草案（Project 模型升级为可编辑权威模型）
+- 日期：2026-12-22
+- 说明：v0.2.0 的模型与 JSON 见第 8 节；第 2、3 节保留为 v0.1.0 的历史格式（`version 1`），并可由 8.5 节迁移。
 
 > 阅读约定：本文中每个英文术语或字段名第一次出现前，都先用中文说明它是什么；后文再次出现时不再重复解释。代码块里的示例保持英文原样。
 
@@ -214,7 +215,7 @@ Track1 = SmfTrack
 
 ---
 
-## 2. 模型 ②：Project 工程模型（权威内存模型）
+## 2. 模型 ②：Project 工程模型 v1（历史格式；v2 见第 8 节）
 
 位置：`core/include/daw/core/document.hpp`
 
@@ -388,7 +389,7 @@ Project
 
 ---
 
-## 3. 模型 ③：project.json
+## 3. 模型 ③：project.json v1（历史格式；v2 见第 8 节）
 
 `Project` 的文本序列化格式：`format`（格式名）固定 `"daw.project"`，`version`（版本号）固定 `1`。
 
@@ -564,7 +565,7 @@ ImportReport（导入报告）
 
 ---
 
-## 6. 明确不进入 v0.1.0 模型的东西
+## 6. 明确不进入 v1 模型的东西（v2 见第 8 节）
 
 | 东西 | 原因 |
 |---|---|
@@ -588,3 +589,131 @@ ImportReport（导入报告）
 5. **不带对象编号（ID）与 `nextId`**：MIDI 没有 ID，保留它们会让 `JSON → MIDI → JSON` 无法逐字段相等；等后续引入编辑命令时再设计 ID 方案，并写 ADR。
 
 以上取舍已确认并写入 `docs/requirements.md` 与设计文档。
+
+---
+
+## 8. v0.2.0：Project 模型 v2
+
+本节是 v0.2.0 的权威模型；第 2、3 节描述的是 v0.1.0 的 v1 格式（保留为历史格式并可从 v1 迁移）。决策依据见 `docs/decisions/0001-model-v2-decisions.md`。
+
+本节新增术语：`preset`（音色预设名）、`lane`（自动化轨道，即 `AutomationLane` 的简称）、`TempoMap`（由 tempo 事件列表构造的时间换算工具）、`Frame`（音频样本帧，`uint64` 计数）。
+
+### 8.1 结构图
+
+```text
+Project
+├─ ppq = 960
+├─ nextId
+├─ tempoMap[]              TempoEvent { tick, microsecondsPerQuarter }
+├─ timeSignatures[]        TimeSignatureEvent { tick, numerator, denominator }
+├─ keySignatures[]         KeySignatureEvent { tick, sharpsFlats, minor }
+└─ tracks[]
+   └─ Track
+      ├─ id / name / channel
+      ├─ gain / pan / mute / solo / route
+      ├─ instrument        Instrument { id, preset }
+      ├─ clips[]
+      │  └─ Clip
+      │     ├─ id / startTick / lengthTicks
+      │     ├─ notes[]         Note { id, pitch, velocity, channel, startTick, durationTicks }
+      │     └─ controlEvents[] ControlEvent { id, tick, type, channel, number?/value?/program? }
+      └─ automation[]
+         └─ AutomationLane
+            ├─ id / parameter
+            └─ points[]      AutomationPoint { tick, value }
+```
+
+### 8.2 坐标与排序（与 v1 的关键区别）
+
+- `Clip.startTick`：绝对工程 tick。
+- `Note.startTick`、`ControlEvent.tick`：**相对所在 Clip 的 `startTick`**。`Note.durationTicks` 是时长（tick 数），不随 Clip 平移。
+- `AutomationPoint.tick`、`TempoEvent.tick`、`TimeSignatureEvent.tick`、`KeySignatureEvent.tick`：绝对工程 tick。
+- 事件的绝对位置 = `clip.startTick + event.tick`。
+
+规范顺序：
+
+- `notes`：`startTick` → `pitch` → `channel` → `durationTicks` → `velocity` 升序。
+- `controlEvents`：`tick` → 类型固定顺序 → `channel` → `number` → `value` → `program` 升序。
+- `clips`：按 `startTick` 升序；同 `startTick` 时按 `id` 字符串字典序（如 `c10` 排在 `c9` 之前）。
+- `automation`：按 `parameter` 升序；`points` 按 `tick` 升序且同 tick 只保留一个（后写入者覆盖）。
+- `tracks`：保持数组顺序。
+
+### 8.3 新字段
+
+| 对象 | 字段（英文） | 中文说明 | 默认值 |
+|---|---|---|---|
+| `Project` | `nextId` | 下一个可用 ID 序号；单调递增，不随 undo 回退 | 1 |
+| `Track` | `id` | 轨道 ID，格式 `t` + 序号 | 必填 |
+| `Track` | `channel` | 轨道默认 MIDI 通道 0..15；新事件未指定通道时使用 | 0 |
+| `Track` | `gain` | 增益，有限数 | 1.0 |
+| `Track` | `pan` | 声像，`-1..1` | 0.0 |
+| `Track` | `mute` | 静音 | false |
+| `Track` | `solo` | 独奏 | false |
+| `Track` | `route` | 输出目标，v2 固定 `"master"` | `"master"` |
+| `Track` | `instrument` | 乐器引用 `{ id, preset }` | `{"builtin.synth", "default"}` |
+| `Clip` | `id` | 片段 ID，格式 `c` + 序号 | 必填 |
+| `Clip` | `startTick` | 绝对起点 | 必填 |
+| `Clip` | `lengthTicks` | 播放窗口长度（事件可在窗口外但隐藏）；`>= 0` | 必填 |
+| `Note` | `id` | 音符 ID，格式 `n` + 序号 | 必填 |
+| `ControlEvent` | `id` | 控制事件 ID，格式 `e` + 序号 | 必填 |
+| `AutomationLane` | `id` | 自动化 lane ID，格式 `a` + 序号 | 必填 |
+| `AutomationLane` | `parameter` | 参数名，v2 允许 `gain`、`pan` | 必填 |
+| `AutomationPoint` | `tick` | 绝对 tick | 必填 |
+| `AutomationPoint` | `value` | 数值，有限数 | 必填 |
+
+ID 规则：
+- 前缀 + 全局序号；加载时校验非空、全工程唯一、`nextId` 大于所有已有序号。
+- 删除不回收序号；undo 恢复对象保持原 ID。
+
+### 8.4 JSON v2
+
+`daw.project` 的 `version` 为 `2`。在 v1 结构基础上：
+
+- 顶层增加 `nextId`；
+- `tracks[].id`、`tracks[].channel`、`tracks[].gain`、`tracks[].pan`、`tracks[].mute`、`tracks[].solo`、`tracks[].route`、`tracks[].instrument`；
+- v1 的 Track 级 `notes`/`controlEvents` 在 v2 中已经不存在；v2 加载器忽略未知字段，但 `version: 2` 的轨道若带 `notes`/`controlEvents` 而不带 `clips` 会因缺少必填字段而报错；
+- `Track.name` 必须非空字符串（同 v1）；
+- `tracks[].clips[]`：每个 clip 有 `id`、`startTick`、`lengthTicks`、`notes`、`controlEvents`；
+- 事件 `id`；
+- `tracks[].automation[]`：`id`、`parameter`、`points[]`（`tick`、`value`）；
+- 轨道必须有 `id`；`clips` 可为空数组；`automation` 可为空数组。
+
+v2 校验规则：
+
+- 位置类 tick（`Clip.startTick`、`Note.startTick`、`ControlEvent.tick`、`AutomationPoint.tick`、时间线事件 tick）为整数，范围 0..`0x0FFFFFFF`；`Clip.lengthTicks >= 0`、`Note.durationTicks >= 0`，且“起点 + 长度”的绝对值不超过 `0x0FFFFFFF`；
+- `nextId >= 1`，且大于所有已分配 ID 的序号；
+- ID 格式必须为类型前缀 + 正整数：`t`（Track）、`c`（Clip）、`n`（Note）、`e`（ControlEvent）、`a`（AutomationLane），前缀必须与对象类型一致；全工程所有序号不重复；
+- `gain` 有限数；`pan` 在 `-1..1`；`mute`/`solo` 为布尔；`channel` 0..15；`name` 非空；
+- `route` 必须为 `"master"`；
+- `instrument.id` 与 `instrument.preset` 非空字符串；
+- `notes` 按 `startTick`、`pitch`、`channel`、`durationTicks`、`velocity` 升序；`controlEvents` 按 `tick`、类型固定顺序（`control_change` → `program_change` → `pitch_bend` → `poly_pressure` → `channel_pressure`）、`channel`、`number`、`value`、`program` 升序；`clips` 按 `startTick`、`id` 字符串字典序升序；`automation` 按 `parameter` 升序，`points` 按 `tick` 升序；
+- `Clip.startTick + Clip.lengthTicks <= 0x0FFFFFFF`；
+- `Note.pitch` 0..127、`Note.velocity` 1..127、`Note.channel` 0..15、`Note.durationTicks >= 0`、`Note.startTick >= 0`；`clip.startTick + note.startTick + note.durationTicks <= 0x0FFFFFFF`；
+- `ControlEvent` 的数值范围同 v0.1.0 需求 FR-3（`docs/requirements.md`）：CC `number`/`value` 0..127，`program` 0..127，`pitch_bend` `value` 0..16383，压力值 0..127，`channel` 0..15，`tick >= 0`；绝对 tick `clip.startTick + event.tick <= 0x0FFFFFFF`；
+- `AutomationLane.parameter` 只能是 `"gain"` 或 `"pan"`；`AutomationPoint.tick` 0..`0x0FFFFFFF`、`value` 有限数。
+
+JSON 字段顺序固定：
+
+- 顶层：`format`、`version`、`ppq`、`nextId`、`tempoMap`、`timeSignatures`、`keySignatures`、`tracks`；
+- Track：`id`、`name`、`channel`、`gain`、`pan`、`mute`、`solo`、`route`、`instrument`、`clips`、`automation`；
+- Clip：`id`、`startTick`、`lengthTicks`、`notes`、`controlEvents`；
+- 其余对象按本节 8.3 字段表顺序；数组元素按规范顺序。
+
+### 8.5 v1 → v2 迁移
+
+- 加载 `version == 1`：按本文第 2、3 节及 `docs/requirements.md` v0.1.0 FR-3 的 v1 校验规则读入，再：
+  1. 每条 Track 生成一个 Clip：
+     - `clip.startTick = min(该轨所有 Note.startTick、ControlEvent.tick)`（该轨至少有一个事件，由 v1 约束保证）；
+     - 事件改为相对：新 `event.tick = 旧 absolute - clip.startTick`；
+     - `clip.lengthTicks = max(max(note.startTick + durationTicks), max(control.tick)) - clip.startTick`，若为 0 则取 1，且不超过 `0x0FFFFFFF - clip.startTick`。
+  2. 分配 ID 的固定顺序：按 Track 数组顺序，每条轨道依次分配 `t`（轨道）、`c`（Clip），然后按 notes 的规范顺序逐个分配 `n`，再按 controlEvents 的规范顺序逐个分配 `e`；`automation` 为空不分配；`nextId` = 最大序号 + 1。例如两轨各带一个 Clip 和一个 Note：`t1`、`c2`、`n3`、`t4`、`c5`、`n6`，`nextId` = 7。
+  3. 补默认值：`gain=1.0, pan=0.0, mute=false, solo=false, route="master", instrument={builtin.synth, default}, automation=[]`。
+  4. 时间线、`keySignatures` 原样；按规范排序。
+- 加载结果标记 `migratedFromV1`（供 CLI 提示）。
+- 只写 v2；`version` 不是 1 或 2 报错。
+
+### 8.6 往返与导出
+
+- `midi → Project v2 → JSON v2 → Project v2 → MIDI` 语义一致（绝对 tick 角度）；导入器生成单 Clip，ID 分配顺序同 8.5 节：`t`、`c`、然后按 notes 规范序 `n`、再按 controlEvents 规范序 `e`。
+- 导出 SMF 时，`Note.startTick`、`ControlEvent.tick` 转回绝对 tick = `clip.startTick + event.tick`。
+- 同 tick 导出优先级：轨道名/时间线 meta → 控制事件 → `NoteOn` → `NoteOff`。

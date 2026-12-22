@@ -44,7 +44,7 @@
 
 ## 3. 整体功能范围
 
-详细调研结论见对话记录（Ardour、LMMS、Zrythm、Qtractor、Tracktion Engine 等开源 DAW 对照）。核心 P0 能力按类别归入下列阶段。
+核心 P0 能力按类别归入下列阶段。
 
 ## 4. 分阶段路线
 

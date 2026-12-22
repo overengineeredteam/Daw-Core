@@ -221,7 +221,7 @@
 
 | `op` | `args` | 新建 ID | 失败条件（除字段缺失/类型错外） |
 |---|---|---|---|
-| `add_track` | `{name, channel?, gain?, pan?, mute?, solo?, instrument?}` | Track | name 为空；channel/pan/instrument 越界 |
+| `add_track` | `{name, channel?, gain?, pan?, mute?, solo?, instrument?}`（省略的可选项取 `docs/data-models.md` 8.3 的默认值） | Track | name 为空；channel/pan/instrument 越界 |
 | `remove_track` | `{trackId}` | — | trackId 不存在 |
 | `set_track_name` | `{trackId, name}` | — | name 为空 |
 | `set_track_channel` | `{trackId, channel}` | — | channel 不在 0..15 |
@@ -232,21 +232,21 @@
 | `remove_clip` | `{clipId}` | — | clipId 不存在 |
 | `move_clip` | `{clipId, startTick}` | — | startTick 为负或 `startTick+length` 超过上限 |
 | `resize_clip` | `{clipId, lengthTicks}` | — | lengthTicks 为负或 `startTick+length` 超过上限；可缩短/扩展，不删除事件 |
-| `add_notes` | `{clipId, notes:[{pitch, velocity, channel?, startTick, durationTicks}]}` | 每个 Note | 任意字段越界；`clip.startTick + startTick + durationTicks` 超过上限 |
+| `add_notes` | `{clipId, notes:[{pitch, velocity, channel?, startTick, durationTicks}]}`；`channel` 省略时取所属 Track 的 `channel` | 每个 Note | pitch 不在 0..127；velocity 不在 1..127；channel 不在 0..15；startTick/durationTicks 为负；`clip.startTick + startTick + durationTicks` 超过 `0x0FFFFFFF` |
 | `remove_notes` | `{clipId, noteIds:[...]}` | — | 任一 noteId 不存在或不在该 clip |
-| `move_notes` | `{clipId, noteIds:[...], deltaTicks}` | — | 移动后任一时间 `< 0` 或绝对位置超过上限 |
+| `move_notes` | `{clipId, noteIds:[...], deltaTicks}`；`deltaTicks` 加到每个音符的 `Note.startTick`（相对 tick） | — | 任一 noteId 不属于该 clip；移动后任一 `startTick < 0`，或 `clip.startTick + 新 startTick + durationTicks > 0x0FFFFFFF` |
 | `set_note_velocity` | `{clipId, noteIds:[...], value}` | — | value 不在 1..127 |
 | `set_note_duration` | `{clipId, noteIds:[...], durationTicks}` | — | 负值；绝对结束超上限 |
-| `add_control_events` | `{clipId, events:[{tick, type, channel, number?, value?, program?}]}` | 每个 ControlEvent | 任一字段越界 |
+| `add_control_events` | `{clipId, events:[{tick, type, channel, number?, value?, program?}]}`；`channel` 必填 | 每个 ControlEvent | 未知 `type`；`channel` 不在 0..15；`tick < 0` 或绝对 tick 超上限；按 `type` 校验 `number`/`value`/`program` 范围（同 `docs/data-models.md` 8.4） |
 | `remove_control_events` | `{clipId, eventIds:[...]}` | — | 任一 eventId 不存在或不在该 clip |
-| `set_control_event` | `{clipId, eventId, tick?, type?, channel?, number?, value?, program?}`（给出要改的字段，未给字段不变） | — | 越界或未知 eventId |
-| `set_tempo` | `{tick, microsecondsPerQuarter}` | — | tick < 0；值不在 1..0xFFFFFF |
+| `set_control_event` | `{clipId, eventId, tick?, type?, channel?, number?, value?, program?}`（给出要改的字段，未给字段不变） | — | 未知 eventId 或不在该 clip；未知 `type`；`channel`/`tick`/`number`/`value`/`program` 按变更后的 `type` 校验（范围同 `docs/data-models.md` 8.4） |
+| `set_tempo` | `{tick, microsecondsPerQuarter}` | — | tick < 0 或 > 0x0FFFFFFF；值不在 1..0xFFFFFF |
 | `remove_tempo` | `{tick}` | — | tick == 0 或不存在 |
-| `set_time_signature` | `{tick, numerator, denominator}` | — | tick < 0；分子不在 1..255；分母不是 2 的幂或不在 1..32768 |
+| `set_time_signature` | `{tick, numerator, denominator}` | — | tick < 0 或 > 0x0FFFFFFF；分子不在 1..255；分母不是 2 的幂或不在 1..32768 |
 | `remove_time_signature` | `{tick}` | — | tick == 0 或不存在 |
-| `set_key_signature` | `{tick, sharpsFlats, minor}` | — | tick < 0；sharpsFlats 不在 -7..7 |
+| `set_key_signature` | `{tick, sharpsFlats, minor}` | — | tick < 0 或 > 0x0FFFFFFF；sharpsFlats 不在 -7..7 |
 | `remove_key_signature` | `{tick}` | — | tick 不存在（调号无 tick 0 约束） |
-| `add_automation_points` | `{trackId, parameter, points:[{tick, value}]}` | 不存在 lane 时新建 AutomationLane | parameter 不是 `gain`/`pan`；tick/value 越界 |
+| `add_automation_points` | `{trackId, parameter, points:[{tick, value}]}` | 不存在 lane 时新建 AutomationLane | parameter 不是 `gain`/`pan`；tick 不在 0..0x0FFFFFFF；value 非有限数 |
 | `set_automation_point` | `{trackId, parameter, tick, value}` | 不存在 lane 时新建 | 同上 |
 | `remove_automation_points` | `{trackId, parameter, ticks:[...]}` | — | 任一 tick 不存在 |
 | `remove_automation_lane` | `{trackId, parameter}` | — | lane 不存在 |
@@ -256,7 +256,8 @@
 - ID 引用（`trackId`、`clipId`、`noteIds`、`eventIds`）必须存在且归属正确；否则整批失败。
 - 时间线列表（tempoMap、timeSignatures、keySignatures）保持按 tick 严格升序；同 tick 写入是覆盖（upsert）。
 - `add_automation_points`：lane 不存在时创建，ID 生成 `a` 前缀；点为 upsert，同 tick 后写入覆盖。
-- `move_notes` 的 `deltaTicks` 可负；`move_notes` 不跨 Clip。
+- `move_notes` 的 `deltaTicks` 可负；不跨 Clip（`noteIds` 必须都属于 `clipId`）。
+- `set_control_event` 修改 `type` 时，旧类型专属字段中不属于新类型的字段被清除（新类型所需字段必须在本次 `args` 中给出，否则校验失败）。
 - 每次成功命令后把 `notes`、`controlEvents`、`clips`、`automation`、`points` 重新按规范顺序排序；数组顺序在命令结果里始终是规范顺序。
 
 验收：
@@ -279,8 +280,8 @@
 
 ### FR-5 命令 JSON 与 CLI
 
-- 命令文件：`{ "schema": 1, "baseVersion": 42, "commands": [ { "op": "add_track", "args": {...} }, ... ] }`；`baseVersion` 在顶层（事务级）；一个文件一次执行 = 一个事务。
-- CLI `edit <project.json> <commands.json> <output.json>`：加载（含 v1 迁移）→ 执行 → 保存 v2 → 在 stdout 打印摘要（`tracks=... notes=... controlEvents=... created=...`）；失败则非 0 且不写输出。
+- 命令文件：`{ "schema": 1, "baseVersion": 42, "commands": [ { "op": "add_track", "args": {...} }, ... ] }`；`baseVersion` 在顶层（事务级）；一个文件一次执行 = 一个事务。`schema` 不是 1，或 `baseVersion` 缺失/非整数：报错，不执行。
+- CLI `edit <project.json> <commands.json> <output.json>`：加载（含 v1 迁移）→ 执行 → 保存 v2 → 在 stdout 打印一行摘要：`tracks=<执行后全工程轨道数> notes=<执行后全工程音符数> controlEvents=<执行后全工程控制事件数> created=<本次 createdIds 逗号分隔>`；失败则非 0 且不写输出。
 - CLI 查询：
   - `show <project.json>`：stdout 输出单行概要（`ppq=960 tracks=... clips=... notes=... controlEvents=...`）；
   - `notes <project.json> <clipId>`：stdout 输出 JSON 数组，元素为 `{id, pitch, velocity, channel, startTick, durationTicks}`（按规范顺序）；
@@ -298,7 +299,7 @@
 - `TempoMap` 由 `Project.tempoMap` 构造；提供 `secondsForTick(Tick) -> double`、`tickForSeconds(double) -> Tick`、`framesForTick(Tick, int sampleRate) -> Frame`、`framesPerTick(Tick, int sampleRate) -> double`。
 - 分段常量（每个 `TempoEvent` 到下一个 `TempoEvent` 之间速度不变）。
 - 越界 tick 钳位：`tick < 0` 按 tick 0 计算；`tick > 最后一个 tempo 事件之后` 按最后一段 tempo 外推（不钳到最后一个事件的 tick）。
-- `tickForSeconds` 对负秒返回 0；超过最后一秒时按最后一段 tempo 外推。
+- `tickForSeconds` 对负秒返回 0；超过 `secondsForTick(最后一个 TempoEvent.tick)` 的时间按最后一段 tempo 外推。
 
 验收：
 - 120 BPM / PPQ 960：tick 1920 = 1 秒；48000 采样率下 1 秒 = 48000 帧。

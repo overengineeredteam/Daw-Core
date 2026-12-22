@@ -653,7 +653,7 @@ Project
 | `Track` | `instrument` | 乐器引用 `{ id, preset }` | `{"builtin.synth", "default"}` |
 | `Clip` | `id` | 片段 ID，格式 `c` + 序号 | 必填 |
 | `Clip` | `startTick` | 绝对起点 | 必填 |
-| `Clip` | `lengthTicks` | 播放窗口长度（事件可在窗口外但隐藏） | 必填 |
+| `Clip` | `lengthTicks` | 播放窗口长度（事件可在窗口外但隐藏）；`>= 0` | 必填 |
 | `Note` | `id` | 音符 ID，格式 `n` + 序号 | 必填 |
 | `ControlEvent` | `id` | 控制事件 ID，格式 `e` + 序号 | 必填 |
 | `AutomationLane` | `id` | 自动化 lane ID，格式 `a` + 序号 | 必填 |
@@ -680,7 +680,7 @@ ID 规则：
 
 v2 校验规则：
 
-- 所有 tick 为整数，范围 0..`0x0FFFFFFF`；
+- 位置类 tick（`Clip.startTick`、`Note.startTick`、`ControlEvent.tick`、`AutomationPoint.tick`、时间线事件 tick）为整数，范围 0..`0x0FFFFFFF`；`Clip.lengthTicks >= 0`、`Note.durationTicks >= 0`，且“起点 + 长度”的绝对值不超过 `0x0FFFFFFF`；
 - `nextId >= 1`，且大于所有已分配 ID 的序号；
 - ID 格式必须为类型前缀 + 正整数：`t`（Track）、`c`（Clip）、`n`（Note）、`e`（ControlEvent）、`a`（AutomationLane），前缀必须与对象类型一致；全工程所有序号不重复；
 - `gain` 有限数；`pan` 在 `-1..1`；`mute`/`solo` 为布尔；`channel` 0..15；`name` 非空；
@@ -692,7 +692,12 @@ v2 校验规则：
 - `ControlEvent` 的数值范围同 v0.1.0 需求 FR-3（`docs/requirements.md`）：CC `number`/`value` 0..127，`program` 0..127，`pitch_bend` `value` 0..16383，压力值 0..127，`channel` 0..15，`tick >= 0`；绝对 tick `clip.startTick + event.tick <= 0x0FFFFFFF`；
 - `AutomationLane.parameter` 只能是 `"gain"` 或 `"pan"`；`AutomationPoint.tick` 0..`0x0FFFFFFF`、`value` 有限数。
 
-JSON 字段顺序固定，与本节 8.4 的列举顺序一致；写出时数组元素按规范顺序。
+JSON 字段顺序固定：
+
+- 顶层：`format`、`version`、`ppq`、`nextId`、`tempoMap`、`timeSignatures`、`keySignatures`、`tracks`；
+- Track：`id`、`name`、`channel`、`gain`、`pan`、`mute`、`solo`、`route`、`instrument`、`clips`、`automation`；
+- Clip：`id`、`startTick`、`lengthTicks`、`notes`、`controlEvents`；
+- 其余对象按本节 8.3 字段表顺序；数组元素按规范顺序。
 
 ### 8.5 v1 → v2 迁移
 

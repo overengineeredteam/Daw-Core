@@ -35,8 +35,8 @@
 - `Editor` 持有 `Project`、`version`（`uint64`）、undo/redo 栈。
 - 一次 `executeBatch(commands)` = 一个事务 = 一步 undo。事务开始前拷贝整棵 `Project` 作为快照；任何命令校验失败则整批回滚，不 push undo。
 - undo = 恢复上一快照；redo = 恢复下一快照。每次成功事务、undo、redo 都使 `version` 加一。
-- 命令携带 `baseVersion`；不等于当前 `version` 时拒绝。
-- undo 栈默认上限 100 步（可配置）。
+- 事务级 `baseVersion`（命令文件顶层或 `executeBatch` 参数）：等于执行前的 `version` 才执行，否则整批拒绝。
+- undo 栈默认上限 100 步（可配置），满了丢弃最旧的快照；新事务成功后清空 redo 栈。
 - 走带/播放状态不进 undo 栈；查询只读。
 
 理由：正确性天然（任意命令组合都能撤销，不需为每个命令写逆操作）、实现简单、测试容易；v2 规模下整树拷贝成本可接受。
@@ -46,7 +46,7 @@
 ## 决策 4：tempo 只做分段常量，换算工具在 core
 
 - `TempoEvent = { tick, microsecondsPerQuarter }`，有效区间 `[tick_i, tick_{i+1})`，不做线性/指数渐变。
-- `core` 提供 `TempoMap` 工具：由 `Project.tempoMap` 构造，提供 `secondsForTick`、`tickForSeconds`、`framesForTick`、`framesPerTick` 等换算；用 `long double` 累加避免漂移。
+- `core` 提供 `TempoMap` 工具：由 `Project.tempoMap` 构造，提供 `secondsForTick`、`tickForSeconds`、`framesForTick`、`framesPerTick` 等换算（越界钳位语义见 `docs/requirements.md` FR-6）；用 `long double` 累加避免漂移。
 - 类型上用 `using Tick = std::int64_t; using Frame = std::uint64_t;` 别名，不做强类型包装。
 
 理由：与 MIDI `0x51` 语义一致；换算简单、调度简单；渐变 tempo 属于后续版本，需要时以 v2→v3 迁移加入（不加预留字段）。
@@ -57,12 +57,7 @@
   - `version == 2`：严格校验；
   - `version == 1`：迁移为 v2 后返回（并在加载结果中标记已迁移）；
   - 其他：报错。
-- 迁移规则（v1 → v2）：
-  - 每条 Track 生成一个 Clip：`clip.startTick = min(该轨所有 Note 的 startTick 与 ControlEvent 的 tick)`；事件改为相对 tick（`absolute - clip.startTick`）；`clip.lengthTicks = max(所有事件结束 tick) - clip.startTick`（若为 0 则取 1）。
-  - 分配 ID：按轨道顺序生成；`nextId` 设为最大序号 + 1。
-  - 补默认值：`gain=1.0, pan=0.0, mute=false, solo=false, route="master", instrument={id:"builtin.synth", preset:"default"}, automation=[]`。
-  - 时间线、`keySignatures` 原样保留。
-  - 迁移后 `notes`、`controlEvents` 按规范顺序排序。
+- 迁移规则（v1 → v2）详见 `docs/data-models.md` 8.5 节：每条 Track 生成一个 Clip（起点取最早事件 tick，事件改为相对 tick，`lengthTicks` 取内容范围且不超过上限），按固定顺序（t → c → 规范序 n → 规范序 e）分配 ID，补默认混音/instrument/automation 字段，时间线原样保留。
 - 只写 v2；CLI 在迁移时提示。
 - 导出 SMF 时把 Clip 相对 tick 还原为绝对 tick。
 
@@ -72,4 +67,4 @@
 
 - 文档：`docs/data-models.md` 增加 v2 模型与迁移规则；`docs/requirements.md` 增加 v0.2.0 需求；`docs/backlog.md` 更新任务。
 - 代码：`core` 的 `document.hpp` 扩展 v2 结构、ID、`TempoMap`、`Editor`；`io` 的 `project_json` 升级 v2 并实现迁移与写出；`cli` 新增编辑/查询入口。
-- 现有 v0.1.0 测试与 `鸟之诗.mid` 往返需要适配 v2（更新期望）。
+- 现有 v0.1.0 测试与 `testdata/midi/鸟之诗.mid` 往返需要适配 v2（更新期望）。

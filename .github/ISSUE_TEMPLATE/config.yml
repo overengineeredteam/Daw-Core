@@ -1,0 +1,14 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 需求与验收标准
+    url: https://github.com/overengineeredteam/Daw-Core/blob/main/docs/requirements.md
+    about: 提 issue 前先看需求文档，确认是否已在范围或非目标中。
+  - name: Backlog
+    url: https://github.com/overengineeredteam/Daw-Core/blob/main/docs/backlog.md
+    about: 查看已排期的任务，避免重复提。
+  - name: 开发约束与 PR 流程
+    url: https://github.com/overengineeredteam/Daw-Core/blob/main/CLAUDE.md
+    about: 分支、测试、文档同步、PR 中文描述等约定都在这里。
+  - name: 数据模型说明
+    url: https://github.com/overengineeredteam/Daw-Core/blob/main/docs/data-models.md
+    about: project.json 与 MIDI 转换的字段和规则。

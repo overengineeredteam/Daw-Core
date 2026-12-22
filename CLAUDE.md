@@ -121,4 +121,5 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
   - `daw_io`：SMF 解析、MIDI → Project 导入（含 ImportReport）、Project → SMF 导出（含 ExportReport）、project.json 读写
   - `daw_cli`：`midi2json`、`json2midi`
   - `daw_tests`：53 个测试覆盖 core / smf reader / importer / json / exporter / cli / 往返
-- 尚未实现：编辑命令与 undo、Clip、离线渲染/WAV、实时播放、Android/Oboe、UI。
+- 2026-12-22：整体范围与路线已确定，见 `docs/roadmap.md`。`daw-core` 仅负责 C++ 核心库（不含 Android 壳、UI、语音前端）；下一版本 v0.2.0 为“模型地基”。
+- 尚未实现：Clip、稳定 ID、编辑器命令与 undo、离线引擎、实时播放、Android 后端、UI。

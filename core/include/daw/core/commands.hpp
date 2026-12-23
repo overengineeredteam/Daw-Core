@@ -173,6 +173,83 @@ struct RemoveKeySignatureCommand {
     Tick tick = 0;
 };
 
+struct AddClipCommand {
+    std::string trackId;
+    Tick startTick = 0;
+    Tick lengthTicks = 0;
+};
+
+struct RemoveClipCommand {
+    std::string clipId;
+};
+
+struct MoveClipCommand {
+    std::string clipId;
+    Tick startTick = 0;
+};
+
+struct ResizeClipCommand {
+    std::string clipId;
+    Tick lengthTicks = 0;
+};
+
+struct SetTrackGainCommand {
+    std::string trackId;
+    double value = 0.0;
+};
+
+struct SetTrackPanCommand {
+    std::string trackId;
+    double value = 0.0;
+};
+
+struct SetTrackMuteCommand {
+    std::string trackId;
+    bool value = false;
+};
+
+struct SetTrackSoloCommand {
+    std::string trackId;
+    bool value = false;
+};
+
+struct SetTrackInstrumentCommand {
+    std::string trackId;
+    Instrument instrument;
+};
+
+struct NewAutomationPoint {
+    Tick tick = 0;
+    double value = 0.0;
+};
+
+// Points are upserted by tick; within one command later entries overwrite earlier ones at
+// the same tick and each distinct tick written counts once in CommandResult.
+struct AddAutomationPointsCommand {
+    std::string trackId;
+    std::string parameter;
+    std::vector<NewAutomationPoint> points;
+};
+
+struct SetAutomationPointCommand {
+    std::string trackId;
+    std::string parameter;
+    Tick tick = 0;
+    double value = 0.0;
+};
+
+// Duplicate ticks are tolerated and counted once, like the other ID/ticks lists.
+struct RemoveAutomationPointsCommand {
+    std::string trackId;
+    std::string parameter;
+    std::vector<Tick> ticks;
+};
+
+struct RemoveAutomationLaneCommand {
+    std::string trackId;
+    std::string parameter;
+};
+
 // Each command validates its arguments, then mutates the project or throws CommandError
 // (on a valid project, validation happens before any mutation). Editor restores the
 // pre-batch snapshot if any command throws, so a command never has to undo its own
@@ -198,6 +275,19 @@ void apply(const SetTimeSignatureCommand& command, Project& project, CommandResu
 void apply(const RemoveTimeSignatureCommand& command, Project& project, CommandResult& result);
 void apply(const SetKeySignatureCommand& command, Project& project, CommandResult& result);
 void apply(const RemoveKeySignatureCommand& command, Project& project, CommandResult& result);
+void apply(const AddClipCommand& command, Project& project, CommandResult& result);
+void apply(const RemoveClipCommand& command, Project& project, CommandResult& result);
+void apply(const MoveClipCommand& command, Project& project, CommandResult& result);
+void apply(const ResizeClipCommand& command, Project& project, CommandResult& result);
+void apply(const SetTrackGainCommand& command, Project& project, CommandResult& result);
+void apply(const SetTrackPanCommand& command, Project& project, CommandResult& result);
+void apply(const SetTrackMuteCommand& command, Project& project, CommandResult& result);
+void apply(const SetTrackSoloCommand& command, Project& project, CommandResult& result);
+void apply(const SetTrackInstrumentCommand& command, Project& project, CommandResult& result);
+void apply(const AddAutomationPointsCommand& command, Project& project, CommandResult& result);
+void apply(const SetAutomationPointCommand& command, Project& project, CommandResult& result);
+void apply(const RemoveAutomationPointsCommand& command, Project& project, CommandResult& result);
+void apply(const RemoveAutomationLaneCommand& command, Project& project, CommandResult& result);
 
 using EditCommand = std::variant<
     TestCommand,
@@ -218,6 +308,19 @@ using EditCommand = std::variant<
     SetTimeSignatureCommand,
     RemoveTimeSignatureCommand,
     SetKeySignatureCommand,
-    RemoveKeySignatureCommand>;
+    RemoveKeySignatureCommand,
+    AddClipCommand,
+    RemoveClipCommand,
+    MoveClipCommand,
+    ResizeClipCommand,
+    SetTrackGainCommand,
+    SetTrackPanCommand,
+    SetTrackMuteCommand,
+    SetTrackSoloCommand,
+    SetTrackInstrumentCommand,
+    AddAutomationPointsCommand,
+    SetAutomationPointCommand,
+    RemoveAutomationPointsCommand,
+    RemoveAutomationLaneCommand>;
 
 }  // namespace daw::core

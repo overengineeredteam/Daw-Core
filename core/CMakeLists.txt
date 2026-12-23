@@ -1,5 +1,6 @@
 add_library(daw_core STATIC
     src/document.cpp
+    src/tempo_map.cpp
 )
 
 target_include_directories(daw_core PUBLIC

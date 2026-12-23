@@ -12,6 +12,8 @@ namespace daw::core {
 // project ticks; note and control-event positions are relative to Clip.startTick
 // (docs/decisions/0001-model-v2-decisions.md, decision 1).
 using Tick = std::int64_t;
+// Audio sample frame count (docs/decisions/0001-model-v2-decisions.md, decision 4).
+using Frame = std::uint64_t;
 
 inline constexpr int kProjectPpq = 960;
 // Largest value a 4-byte SMF VLQ can carry; keeps exported delta times encodable.

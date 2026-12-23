@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `core`：`TempoMap`（由 `Project.tempoMap` 构造）提供 `secondsForTick`、`tickForSeconds`、`framesForTick`、`framesPerTick` 换算，分段常量 tempo，越界钳位/外推，`Frame` 类型别名。
+
 ### Changed
 
 - `Project` 升级为 v2 模型：Clip（事件相对 tick）、稳定 ID（`t`/`c`/`n`/`e`/`a` 前缀 + 全局 `nextId`）、轨道混音字段（gain/pan/mute/solo/route）、`instrument`、automation lane。

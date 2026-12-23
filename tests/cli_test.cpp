@@ -78,10 +78,19 @@ TEST_CASE(cliMidiToJsonToMidiRoundTrips) {
 
     const auto parsed = daw::io::ProjectJson::load(jsonPath);
     CHECK(parsed.tracks.size() == 1U);
+    CHECK(parsed.tracks[0].id == "t1");
     CHECK(parsed.tracks[0].name == "Piano");
-    CHECK(parsed.tracks[0].notes.size() == 1U);
-    CHECK(parsed.tracks[0].notes[0].pitch == 60);
-    CHECK(parsed.tracks[0].notes[0].durationTicks == 960);
+    CHECK(parsed.tracks[0].clips.size() == 1U);
+    CHECK(parsed.tracks[0].clips[0].id == "c2");
+    CHECK(parsed.tracks[0].clips[0].notes.size() == 1U);
+    CHECK(parsed.tracks[0].clips[0].notes[0].id == "n3");
+    CHECK(parsed.tracks[0].clips[0].notes[0].pitch == 60);
+    CHECK(parsed.tracks[0].clips[0].notes[0].durationTicks == 960);
+    CHECK(parsed.nextId == 4U);
+    // midi2json writes version 2.
+    const std::string jsonText = readText(jsonPath);
+    CHECK(jsonText.find("\"version\": 2,") != std::string::npos);
+    CHECK(jsonText.find("\"nextId\": 4,") != std::string::npos);
 
     CHECK(runCli({"daw_cli", "json2midi", jsonPath.string(), backPath.string()}) == 0);
     CHECK(std::filesystem::exists(backPath));
@@ -116,4 +125,32 @@ TEST_CASE(cliReportsErrorsAndLeavesNoPartialOutput) {
     std::filesystem::remove(missing);
     CHECK(runCli({"daw_cli", "midi2json", missing.string(), outPath.string()}) != 0);
     CHECK(!std::filesystem::exists(outPath));
+}
+
+TEST_CASE(cliJsonToMidiMigratesV1Input) {
+    const auto dir = tempDir();
+    const auto v1Path = dir / "v1.json";
+    const auto v2Path = dir / "v1_migrated.json";
+    const auto midiPath = dir / "v1_back.mid";
+    std::filesystem::remove(v2Path);
+    std::filesystem::remove(midiPath);
+    {
+        std::ofstream out(v1Path, std::ios::binary);
+        out << "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
+               "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+               "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],"
+               "\"tracks\":[{\"name\":\"Old\",\"notes\":["
+               "{\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":480,\"durationTicks\":480}"
+               "],\"controlEvents\":[]}]}";
+    }
+    CHECK(runCli({"daw_cli", "json2midi", v1Path.string(), midiPath.string()}) == 0);
+    CHECK(std::filesystem::exists(midiPath));
+    // Save that migrated project and check it is written as v2.
+    const daw::io::LoadResult migrated = daw::io::ProjectJson::loadFile(v1Path);
+    CHECK(migrated.migratedFromV1);
+    daw::io::ProjectJson::save(migrated.project, v2Path);
+    const std::string v2Text = readText(v2Path);
+    CHECK(v2Text.find("\"version\": 2,") != std::string::npos);
+    CHECK(v2Text.find("\"startTick\": 480,") != std::string::npos);
+    CHECK(v2Text.find("\"startTick\": 0,") != std::string::npos);
 }

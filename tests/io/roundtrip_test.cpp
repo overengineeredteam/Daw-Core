@@ -70,6 +70,7 @@ Bytes makeRichMidi() {
 
 Project makeRichProject() {
     Project project;
+    project.nextId = 16;
     project.tempoMap = {
         TempoEvent{0, 500000},
         TempoEvent{960, 400000},
@@ -84,28 +85,40 @@ Project makeRichProject() {
     };
 
     Track piano;
+    piano.id = "t1";
     piano.name = "Piano";
-    piano.notes = {
-        Note{60, 100, 0, 192, 384},
-        Note{48, 80, 1, 480, 384},
-        Note{64, 70, 2, 960, 0},  // zero-duration note must survive as a pair
+    Clip pianoClip;
+    pianoClip.id = "c2";
+    pianoClip.startTick = 0;
+    pianoClip.lengthTicks = 960;
+    pianoClip.notes = {
+        Note{"n3", 60, 100, 0, 192, 384},
+        Note{"n4", 48, 80, 1, 480, 384},
+        Note{"n5", 64, 70, 2, 960, 0},  // zero-duration note must survive as a pair
     };
-    piano.controlEvents = {
+    pianoClip.controlEvents = {
         // Canonical order: tick, type, channel, number, value, program.
-        ControlEvent{0, ControlEventType::ControlChange, 0, 7, 100, 0},
-        ControlEvent{0, ControlEventType::ControlChange, 0, 64, 127, 0},
-        ControlEvent{0, ControlEventType::ProgramChange, 0, 0, 0, 1},
-        ControlEvent{0, ControlEventType::PitchBend, 0, 0, 8192, 0},
-        ControlEvent{0, ControlEventType::PolyPressure, 0, 60, 30, 0},
-        ControlEvent{0, ControlEventType::ChannelPressure, 0, 0, 20, 0},
-        ControlEvent{960, ControlEventType::PitchBend, 2, 0, 16383, 0},
+        ControlEvent{"e6", 0, ControlEventType::ControlChange, 0, 7, 100, 0},
+        ControlEvent{"e7", 0, ControlEventType::ControlChange, 0, 64, 127, 0},
+        ControlEvent{"e8", 0, ControlEventType::ProgramChange, 0, 0, 0, 1},
+        ControlEvent{"e9", 0, ControlEventType::PitchBend, 0, 0, 8192, 0},
+        ControlEvent{"e10", 0, ControlEventType::PolyPressure, 0, 60, 30, 0},
+        ControlEvent{"e11", 0, ControlEventType::ChannelPressure, 0, 0, 20, 0},
+        ControlEvent{"e12", 960, ControlEventType::PitchBend, 2, 0, 16383, 0},
     };
+    piano.clips = {pianoClip};
 
     Track bass;
+    bass.id = "t13";
     bass.name = "Bass";
-    bass.notes = {
-        Note{36, 90, 2, 0, 960},
+    Clip bassClip;
+    bassClip.id = "c14";
+    bassClip.startTick = 0;
+    bassClip.lengthTicks = 960;
+    bassClip.notes = {
+        Note{"n15", 36, 90, 2, 0, 960},
     };
+    bass.clips = {bassClip};
 
     project.tracks = {piano, bass};
     return project;
@@ -213,14 +226,20 @@ TEST_CASE(exportSplitsPitchBendIntoTwoSevenBitBytes) {
     project.tempoMap = {TempoEvent{0, 500000}};
     project.timeSignatures = {TimeSignatureEvent{0, 4, 4}};
     Track track;
+    track.id = "t1";
     track.name = "T";
-    track.controlEvents = {
-        ControlEvent{0, ControlEventType::PitchBend, 3, 0, 0, 0},
-        ControlEvent{10, ControlEventType::PitchBend, 3, 0, 8192, 0},
-        ControlEvent{20, ControlEventType::PitchBend, 3, 0, 16383, 0},
-        ControlEvent{30, ControlEventType::ChannelPressure, 4, 0, 77, 0},
-        ControlEvent{40, ControlEventType::ProgramChange, 5, 0, 0, 99},
+    Clip clip;
+    clip.id = "c2";
+    clip.startTick = 0;
+    clip.lengthTicks = 40;
+    clip.controlEvents = {
+        ControlEvent{"e3", 0, ControlEventType::PitchBend, 3, 0, 0, 0},
+        ControlEvent{"e4", 10, ControlEventType::PitchBend, 3, 0, 8192, 0},
+        ControlEvent{"e5", 20, ControlEventType::PitchBend, 3, 0, 16383, 0},
+        ControlEvent{"e6", 30, ControlEventType::ChannelPressure, 4, 0, 77, 0},
+        ControlEvent{"e7", 40, ControlEventType::ProgramChange, 5, 0, 0, 99},
     };
+    track.clips = {clip};
     project.tracks = {track};
 
     ExportReport report;
@@ -260,16 +279,22 @@ TEST_CASE(exportOrdersSameTickEventsForCorrectPairing) {
     project.tempoMap = {TempoEvent{0, 500000}};
     project.timeSignatures = {TimeSignatureEvent{0, 4, 4}};
     Track track;
+    track.id = "t1";
     track.name = "T";
+    Clip clip;
+    clip.id = "c2";
+    clip.startTick = 0;
+    clip.lengthTicks = 200;
     // A zero-duration note and a second note at the same tick: NoteOff for the
     // first must not swallow the NoteOn of the second.
-    track.notes = {
-        Note{60, 100, 0, 100, 0},
-        Note{60, 90, 0, 100, 100},
+    clip.notes = {
+        Note{"n3", 60, 100, 0, 100, 0},
+        Note{"n4", 60, 90, 0, 100, 100},
     };
-    track.controlEvents = {
-        ControlEvent{100, ControlEventType::ControlChange, 0, 7, 100, 0},
+    clip.controlEvents = {
+        ControlEvent{"e5", 100, ControlEventType::ControlChange, 0, 7, 100, 0},
     };
+    track.clips = {clip};
     project.tracks = {track};
 
     ExportReport report;
@@ -292,7 +317,8 @@ TEST_CASE(exportOrdersSameTickEventsForCorrectPairing) {
     const ImportResult imported = importSmf(smfFile);
     CHECK(imported.report.unmatchedNoteOns == 0);
     CHECK(imported.report.unmatchedNoteOffs == 0);
-    CHECK(imported.project.tracks[0].notes.size() == 2U);
+    CHECK(imported.project.tracks[0].clips.size() == 1U);
+    CHECK(imported.project.tracks[0].clips[0].notes.size() == 2U);
 }
 
 TEST_CASE(roundTripMidiToJsonToMidiToJsonIsStable) {
@@ -331,4 +357,57 @@ TEST_CASE(roundTripJsonToMidiToJsonIsStable) {
 
     CHECK(imported.project == project);
     CHECK(secondJson == firstJson);
+}
+
+TEST_CASE(roundTripRichProjectKeepsV2Fields) {
+    const Project project = makeRichProject();
+    const std::string firstJson = ProjectJson::serialize(project);
+    CHECK(firstJson.find("\"version\": 2,") != std::string::npos);
+    CHECK(firstJson.find("\"nextId\": 16,") != std::string::npos);
+    CHECK(firstJson.find("\"id\": \"t1\"") != std::string::npos);
+    CHECK(firstJson.find("\"id\": \"t13\"") != std::string::npos);
+    CHECK(firstJson.find("\"id\": \"n15\"") != std::string::npos);
+
+    ExportReport report;
+    const Bytes midi = exportSmf(project, report);
+    CHECK(report.tracks == 2);
+    CHECK(report.notes == 4);
+    CHECK(report.controlEvents == 7);
+
+    const ImportResult imported = importSmf(SmfReader::parse(midi));
+    CHECK(imported.project == project);
+    const std::string secondJson = ProjectJson::serialize(imported.project);
+    CHECK(secondJson == firstJson);
+    // Export uses clip-relative coordinates plus clip.startTick; import restores them.
+    CHECK(imported.project.tracks[0].clips[0].notes[0].startTick == 192);
+    CHECK(imported.project.tracks[0].clips[0].notes[2].startTick == 960);
+}
+
+TEST_CASE(exportConvertsClipRelativeTicksToAbsolute) {
+    Project project;
+    project.nextId = 6;
+    project.tempoMap = {TempoEvent{0, 500000}};
+    project.timeSignatures = {TimeSignatureEvent{0, 4, 4}};
+    Track track;
+    track.id = "t1";
+    track.name = "T";
+    Clip clip;
+    clip.id = "c2";
+    clip.startTick = 1000;
+    clip.lengthTicks = 500;
+    clip.notes = {Note{"n3", 60, 100, 0, 100, 200}};  // absolute 1100..1300
+    clip.controlEvents = {ControlEvent{"e5", 150, ControlEventType::ControlChange, 0, 7, 100, 0}};  // absolute 1150
+    track.clips = {clip};
+    project.tracks = {track};
+
+    ExportReport report;
+    const SmfFile smfFile = SmfReader::parse(exportSmf(project, report));
+    const auto& events = smfFile.tracks[0].channelEvents;
+    CHECK(events.size() == 3U);
+    CHECK(events[0].kind == ChannelEventKind::NoteOn);
+    CHECK(events[0].tick == 1100);
+    CHECK(events[1].kind == ChannelEventKind::ControlChange);
+    CHECK(events[1].tick == 1150);
+    CHECK(events[2].kind == ChannelEventKind::NoteOff);
+    CHECK(events[2].tick == 1300);
 }

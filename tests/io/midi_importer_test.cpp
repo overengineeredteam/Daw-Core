@@ -48,6 +48,10 @@ ImportResult importBytes(const Bytes& file) {
     return importSmf(SmfReader::parse(file));
 }
 
+const Clip& firstClip(const Track& track) {
+    return track.clips.at(0);
+}
+
 }  // namespace
 
 TEST_CASE(importerScalesTicksToProjectPpq) {
@@ -58,12 +62,24 @@ TEST_CASE(importerScalesTicksToProjectPpq) {
     CHECK(result.project.tracks.size() == 1U);
     const Track& track = result.project.tracks[0];
     CHECK(track.name == "Piano");
-    CHECK(track.notes.size() == 1U);
-    CHECK(track.notes[0].pitch == 60);
-    CHECK(track.notes[0].velocity == 100);
-    CHECK(track.notes[0].channel == 0);
-    CHECK(track.notes[0].startTick == 0);
-    CHECK(track.notes[0].durationTicks == 960);
+    CHECK(track.id == "t1");
+    CHECK(track.clips.size() == 1U);
+    const Clip& clip = track.clips[0];
+    CHECK(clip.id == "c2");
+    CHECK(clip.startTick == 0);
+    CHECK(clip.lengthTicks == 960);
+    CHECK(clip.notes.size() == 1U);
+    CHECK(clip.notes[0].id == "n3");
+    CHECK(clip.notes[0].pitch == 60);
+    CHECK(clip.notes[0].velocity == 100);
+    CHECK(clip.notes[0].channel == 0);
+    CHECK(clip.notes[0].startTick == 0);
+    CHECK(clip.notes[0].durationTicks == 960);
+    CHECK(result.project.nextId == 4U);
+    CHECK(result.project.tracks[0].gain == 1.0);
+    CHECK(result.project.tracks[0].pan == 0.0);
+    CHECK(result.project.tracks[0].route == "master");
+    CHECK(result.project.tracks[0].instrument == (Instrument{"builtin.synth", "default"}));
 
     CHECK(result.report.sourceFormat == 1);
     CHECK(result.report.sourcePpq == 480);
@@ -80,8 +96,14 @@ TEST_CASE(importerConvertsAbsoluteTicksOnNonZeroStart) {
     addEvent(events, 48, channelMessage(0x80, 60, 0));
     addMeta(events, 0, 0x2F, {});
     const ImportResult result = importBytes(smf(0, 480, {events}));
-    const Note& note = result.project.tracks[0].notes[0];
-    CHECK(note.startTick == 192);
+    const Track& track = result.project.tracks[0];
+    CHECK(track.clips.size() == 1U);
+    const Clip& clip = track.clips[0];
+    // The imported clip starts at the earliest event; its note is relative to the clip.
+    CHECK(clip.startTick == 192);
+    CHECK(clip.lengthTicks == 96);
+    const Note& note = clip.notes[0];
+    CHECK(note.startTick == 0);
     CHECK(note.durationTicks == 96);
 }
 
@@ -93,14 +115,14 @@ TEST_CASE(importerWarnsWhenSourcePpqDoesNotDivideProjectPpq) {
 
     // 960 divides by 96 exactly: no rounding warning.
     const ImportResult divisible = importBytes(smf(0, 96, {events}));
-    CHECK(divisible.project.tracks[0].notes[0].durationTicks == 1000);
+    CHECK(firstClip(divisible.project.tracks[0]).notes[0].durationTicks == 1000);
     for (const auto& warning : divisible.report.warnings) {
         CHECK(warning.find("PPQ") == std::string::npos);
     }
 
     // 960 does not divide by 100: scaled tick 100 * 960 / 100 = 960, warned.
     const ImportResult notDivisible = importBytes(smf(0, 100, {events}));
-    CHECK(notDivisible.project.tracks[0].notes[0].durationTicks == 960);
+    CHECK(firstClip(notDivisible.project.tracks[0]).notes[0].durationTicks == 960);
     CHECK(!notDivisible.report.warnings.empty());
 }
 
@@ -118,12 +140,13 @@ TEST_CASE(importerPairsNotesPerChannelAndPitchWithFifo) {
 
     const ImportResult result = importBytes(smf(0, 480, {events}));
     CHECK(result.project.tracks.size() == 1U);
-    const auto& notes = result.project.tracks[0].notes;
+    const auto& notes = firstClip(result.project.tracks[0]).notes;
     CHECK(notes.size() == 3U);
-    // Norm: startTick, pitch, channel, duration, velocity
-    CHECK((notes[0] == Note{60, 100, 0, 0, 384}));
-    CHECK((notes[1] == Note{60, 80, 0, 192, 384}));
-    CHECK((notes[2] == Note{60, 90, 1, 576, 384}));
+    // Norm: startTick, pitch, channel, duration, velocity; IDs follow canonical order.
+    CHECK((notes[0] == Note{"n3", 60, 100, 0, 0, 384}));
+    CHECK((notes[1] == Note{"n4", 60, 80, 0, 192, 384}));
+    CHECK((notes[2] == Note{"n5", 60, 90, 1, 576, 384}));
+    CHECK(result.project.nextId == 6U);
     CHECK(result.report.unmatchedNoteOffs == 0);
     CHECK(result.report.unmatchedNoteOns == 0);
 }
@@ -134,8 +157,8 @@ TEST_CASE(importerTreatsNoteOnZeroVelocityAsNoteOff) {
     addEvent(events, 240, channelMessage(0x90, 60, 0));
     addMeta(events, 0, 0x2F, {});
     const ImportResult result = importBytes(smf(0, 480, {events}));
-    CHECK(result.project.tracks[0].notes.size() == 1U);
-    CHECK(result.project.tracks[0].notes[0].durationTicks == 480);
+    CHECK(firstClip(result.project.tracks[0]).notes.size() == 1U);
+    CHECK(firstClip(result.project.tracks[0]).notes[0].durationTicks == 480);
     CHECK(result.report.unmatchedNoteOffs == 0);
     CHECK(result.report.unmatchedNoteOns == 0);
 }
@@ -147,7 +170,7 @@ TEST_CASE(importerReportsUnmatchedNoteOff) {
     addEvent(events, 480, channelMessage(0x80, 60, 0));
     addMeta(events, 0, 0x2F, {});
     const ImportResult result = importBytes(smf(0, 480, {events}));
-    CHECK(result.project.tracks[0].notes.size() == 1U);
+    CHECK(firstClip(result.project.tracks[0]).notes.size() == 1U);
     CHECK(result.report.unmatchedNoteOffs == 1);
     CHECK(!result.report.warnings.empty());
 }
@@ -158,7 +181,7 @@ TEST_CASE(importerClosesUnmatchedNoteOnAtTrackEnd) {
     addEvent(events, 0, channelMessage(0x90, 60, 100));
     addMeta(events, 480, 0x2F, {});
     const ImportResult result = importBytes(smf(0, 480, {events}));
-    const auto& notes = result.project.tracks[0].notes;
+    const auto& notes = firstClip(result.project.tracks[0]).notes;
     CHECK(notes.size() == 1U);
     CHECK(notes[0].startTick == 0);
     CHECK(notes[0].durationTicks == 960);
@@ -178,14 +201,16 @@ TEST_CASE(importerMapsAllControlEventTypes) {
     addMeta(events, 0, 0x2F, {});
 
     const ImportResult result = importBytes(smf(0, 480, {events}));
-    const auto& controls = result.project.tracks[0].controlEvents;
+    const auto& controls = firstClip(result.project.tracks[0]).controlEvents;
     CHECK(controls.size() == 5U);
-    CHECK((controls[0] == ControlEvent{0, ControlEventType::ControlChange, 0, 64, 127, 0}));
-    CHECK((controls[1] == ControlEvent{0, ControlEventType::ProgramChange, 2, 0, 0, 5}));
-    CHECK((controls[2] == ControlEvent{0, ControlEventType::PitchBend, 3, 0, 8192, 0}));
-    CHECK((controls[3] == ControlEvent{0, ControlEventType::PolyPressure, 4, 60, 40, 0}));
-    CHECK((controls[4] == ControlEvent{0, ControlEventType::ChannelPressure, 5, 0, 50, 0}));
+    // IDs are allocated after the track (t1), clip (c2) and note (n3), in canonical order.
+    CHECK((controls[0] == ControlEvent{"e4", 0, ControlEventType::ControlChange, 0, 64, 127, 0}));
+    CHECK((controls[1] == ControlEvent{"e5", 0, ControlEventType::ProgramChange, 2, 0, 0, 5}));
+    CHECK((controls[2] == ControlEvent{"e6", 0, ControlEventType::PitchBend, 3, 0, 8192, 0}));
+    CHECK((controls[3] == ControlEvent{"e7", 0, ControlEventType::PolyPressure, 4, 60, 40, 0}));
+    CHECK((controls[4] == ControlEvent{"e8", 0, ControlEventType::ChannelPressure, 5, 0, 50, 0}));
     CHECK(result.report.controlEvents == 5);
+    CHECK(result.project.nextId == 9U);
 }
 
 TEST_CASE(importerCombinesPitchBendBytes) {
@@ -195,7 +220,7 @@ TEST_CASE(importerCombinesPitchBendBytes) {
     addEvent(events, 0, channelMessage(0xE0, 0x01, 0x40));
     addMeta(events, 0, 0x2F, {});
     const ImportResult result = importBytes(smf(0, 480, {events}));
-    const auto& controls = result.project.tracks[0].controlEvents;
+    const auto& controls = firstClip(result.project.tracks[0]).controlEvents;
     CHECK(controls.size() == 3U);
     // Canonical order sorts same-tick pitch bends by value ascending.
     CHECK(controls[0].value == 0);
@@ -216,12 +241,13 @@ TEST_CASE(importerKeepsChannelsWithinSingleTrack) {
     CHECK(result.project.tracks.size() == 1U);
     const Track& track = result.project.tracks[0];
     CHECK(track.name == "Band");
-    CHECK(track.notes.size() == 2U);
+    const auto& notes = firstClip(track).notes;
+    CHECK(notes.size() == 2U);
     // Canonical order sorts by pitch first, so the channel-1 note (48) comes first.
-    CHECK(track.notes[0].pitch == 48);
-    CHECK(track.notes[0].channel == 1);
-    CHECK(track.notes[1].pitch == 60);
-    CHECK(track.notes[1].channel == 0);
+    CHECK(notes[0].pitch == 48);
+    CHECK(notes[0].channel == 1);
+    CHECK(notes[1].pitch == 60);
+    CHECK(notes[1].channel == 0);
     CHECK(result.report.dawTracks == 1);
     CHECK(result.report.skippedTracks == 0);
 }
@@ -339,7 +365,7 @@ TEST_CASE(importerCountsDroppedSysExAndUnknownMeta) {
 
     const ImportResult result = importBytes(smf(0, 480, {events}));
     CHECK(result.project.tracks.size() == 1U);
-    CHECK(result.project.tracks[0].notes.size() == 1U);
+    CHECK(firstClip(result.project.tracks[0]).notes.size() == 1U);
     CHECK(result.report.unknownMetaEvents == 4);
     CHECK(result.report.sysexEvents == 1);
     CHECK(result.report.warnings.size() >= 2U);
@@ -359,16 +385,70 @@ TEST_CASE(importerProducesCanonicalEventOrder) {
     addMeta(events, 0, 0x2F, {});
 
     const ImportResult result = importBytes(smf(0, 480, {events}));
-    const auto& notes = result.project.tracks[0].notes;
+    const auto& notes = firstClip(result.project.tracks[0]).notes;
     CHECK(notes.size() == 2U);
     CHECK(notes[0].pitch == 60);
     CHECK(notes[1].pitch == 64);
 
-    const auto& controls = result.project.tracks[0].controlEvents;
+    const auto& controls = firstClip(result.project.tracks[0]).controlEvents;
     CHECK(controls.size() == 5U);
     CHECK(controls[0].type == ControlEventType::ControlChange);
     CHECK(controls[1].type == ControlEventType::ProgramChange);
     CHECK(controls[2].type == ControlEventType::PitchBend);
     CHECK(controls[3].type == ControlEventType::PolyPressure);
     CHECK(controls[4].type == ControlEventType::ChannelPressure);
+}
+
+TEST_CASE(importerCreatesSingleClipStartingAtEarliestEvent) {
+    Bytes events;
+    addMeta(events, 0, 0x03, ascii("Lead"));
+    addEvent(events, 0, channelMessage(0x90, 60, 100));
+    addEvent(events, 480, channelMessage(0xB0, 7, 100));
+    addEvent(events, 480, channelMessage(0x80, 60, 0));
+    addMeta(events, 0, 0x2F, {});
+    const ImportResult result = importBytes(smf(0, 480, {events}));
+    const Track& track = result.project.tracks[0];
+    CHECK(track.id == "t1");
+    CHECK(track.clips.size() == 1U);
+    const Clip& clip = track.clips[0];
+    CHECK(clip.id == "c2");
+    CHECK(clip.startTick == 0);
+    // Source ticks 0..960 at 480 PPQ become 0..1920 at 960 PPQ.
+    CHECK(clip.lengthTicks == 1920);
+    CHECK((clip.notes[0] == Note{"n3", 60, 100, 0, 0, 1920}));
+    CHECK((clip.controlEvents[0] == ControlEvent{"e4", 960, ControlEventType::ControlChange, 0, 7, 100, 0}));
+}
+
+TEST_CASE(importerClipStartsAtEarliestControlEvent) {
+    Bytes events;
+    addEvent(events, 480, channelMessage(0xB0, 7, 100));
+    addEvent(events, 480, channelMessage(0x90, 60, 100));
+    addEvent(events, 480, channelMessage(0x80, 60, 0));
+    addMeta(events, 0, 0x2F, {});
+    const ImportResult result = importBytes(smf(0, 480, {events}));
+    const Clip& clip = result.project.tracks[0].clips[0];
+    // Source 480..1440 at 480 PPQ becomes 960..2880 at 960 PPQ.
+    CHECK(clip.startTick == 960);
+    CHECK(clip.lengthTicks == 1920);
+    CHECK(clip.controlEvents[0].tick == 0);
+    CHECK(clip.notes[0].startTick == 960);
+    CHECK(clip.notes[0].durationTicks == 960);
+    CHECK(clip.notes[0].id == "n3");
+    CHECK(clip.controlEvents[0].id == "e4");
+}
+
+TEST_CASE(importerAssignsGlobalIdsAcrossTracks) {
+    const Bytes file = smf(1, 480, {
+        noteTrack("A", 0, 60, 100, 480),
+        noteTrack("B", 1, 62, 100, 480),
+    });
+    const ImportResult result = importBytes(file);
+    CHECK(result.project.tracks.size() == 2U);
+    CHECK(result.project.tracks[0].id == "t1");
+    CHECK(result.project.tracks[0].clips[0].id == "c2");
+    CHECK(result.project.tracks[0].clips[0].notes[0].id == "n3");
+    CHECK(result.project.tracks[1].id == "t4");
+    CHECK(result.project.tracks[1].clips[0].id == "c5");
+    CHECK(result.project.tracks[1].clips[0].notes[0].id == "n6");
+    CHECK(result.project.nextId == 7U);
 }

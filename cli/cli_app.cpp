@@ -1,13 +1,18 @@
 #include "cli_app.hpp"
 
+#include "daw/core/editor.hpp"
+#include "daw/core/query.hpp"
+#include "daw/io/command_json.hpp"
 #include "daw/io/midi_importer.hpp"
 #include "daw/io/project_json.hpp"
+#include "daw/io/query_json.hpp"
 #include "daw/io/smf_reader.hpp"
 
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -28,7 +33,21 @@ std::filesystem::path pathFromUtf8(std::string_view text) {
 void printUsage(std::ostream& out) {
     out << "usage:\n"
         << "  daw_cli midi2json <in.mid> <out.json>\n"
-        << "  daw_cli json2midi <in.json> <out.mid>\n";
+        << "  daw_cli json2midi <in.json> <out.mid>\n"
+        << "  daw_cli edit <project.json> <commands.json> <output.json>\n"
+        << "  daw_cli show <project.json>\n"
+        << "  daw_cli notes <project.json> <clipId>\n"
+        << "  daw_cli controls <project.json> <clipId>\n";
+}
+
+// Every command that reads a project goes through loadProject so the v1 migration notice
+// (docs/decisions/0001-model-v2-decisions.md decision 5) is printed consistently.
+daw::core::Project loadProject(const std::filesystem::path& path) {
+    daw::io::LoadResult loaded = daw::io::ProjectJson::loadFile(path);
+    if (loaded.migratedFromV1) {
+        std::cerr << "note: migrated project from version 1 to version 2\n";
+    }
+    return std::move(loaded.project);
 }
 
 // Paths are constructed from UTF-8 so non-ASCII names survive on any code page.
@@ -80,18 +99,63 @@ void writeBytesAtomically(const std::filesystem::path& path, const std::vector<s
 }
 
 int jsonToMidi(const std::filesystem::path& inPath, const std::filesystem::path& outPath) {
-    const daw::io::LoadResult loaded = daw::io::ProjectJson::loadFile(inPath);
-    if (loaded.migratedFromV1) {
-        std::cerr << "note: migrated project from version 1 to version 2\n";
-    }
+    const daw::core::Project project = loadProject(inPath);
     daw::io::ExportReport report;
-    const std::vector<std::uint8_t> bytes = daw::io::exportSmf(loaded.project, report);
+    const std::vector<std::uint8_t> bytes = daw::io::exportSmf(project, report);
     writeBytesAtomically(outPath, bytes);
 
     std::cout << "tracks=" << report.tracks
               << " notes=" << report.notes
               << " controlEvents=" << report.controlEvents << '\n';
     std::cout << "saved: " << pathToUtf8(outPath) << '\n';
+    return 0;
+}
+
+// The project JSON format has no version field, so one `edit` invocation is one editing
+// session starting at Editor version 0: the command file's top-level baseVersion must be
+// 0 unless a future format persists the version.
+int editProject(const std::filesystem::path& inPath, const std::filesystem::path& commandsPath,
+                const std::filesystem::path& outPath) {
+    daw::core::Editor editor(loadProject(inPath));
+    const daw::io::CommandBatch batch = daw::io::CommandJson::loadFile(commandsPath);
+    const daw::core::CommandResult result =
+        editor.executeBatch(batch.commands, batch.baseVersion);
+    daw::io::ProjectJson::save(editor.project(), outPath);
+
+    const daw::core::ProjectSummary summary = daw::core::summarizeProject(editor.project());
+    std::cout << "tracks=" << summary.tracks
+              << " notes=" << summary.notes
+              << " controlEvents=" << summary.controlEvents
+              << " created=";
+    for (std::size_t i = 0; i < result.createdIds.size(); ++i) {
+        if (i > 0) std::cout << ',';
+        std::cout << result.createdIds[i];
+    }
+    std::cout << '\n';
+    return 0;
+}
+
+int showProject(const std::filesystem::path& inPath) {
+    const daw::core::Project project = loadProject(inPath);
+    std::cout << daw::io::QueryJson::showLine(daw::core::summarizeProject(project)) << '\n';
+    return 0;
+}
+
+// Unknown clipId is an explicit error (exit code non-zero), matching the query API's
+// std::nullopt result (core/include/daw/core/query.hpp).
+int printNotes(const std::filesystem::path& inPath, const std::string& clipId) {
+    const daw::core::Project project = loadProject(inPath);
+    const auto notes = daw::core::notesOfClip(project, clipId);
+    if (!notes) throw std::runtime_error("clip '" + clipId + "' does not exist");
+    std::cout << daw::io::QueryJson::notes(*notes) << '\n';
+    return 0;
+}
+
+int printControls(const std::filesystem::path& inPath, const std::string& clipId) {
+    const daw::core::Project project = loadProject(inPath);
+    const auto events = daw::core::controlEventsOfClip(project, clipId);
+    if (!events) throw std::runtime_error("clip '" + clipId + "' does not exist");
+    std::cout << daw::io::QueryJson::controlEvents(*events) << '\n';
     return 0;
 }
 
@@ -102,25 +166,46 @@ int run(int argc, char** argv) {
     args.reserve(static_cast<std::size_t>(argc));
     for (int i = 0; i < argc; ++i) args.emplace_back(argv[i]);
 
-    if (args.size() != 4) {
+    if (args.size() < 2) {
+        printUsage(std::cerr);
+        return 2;
+    }
+    const std::string& command = args[1];
+    std::size_t expectedArgs = 4;
+    if (command == "edit") {
+        expectedArgs = 5;
+    } else if (command == "show") {
+        expectedArgs = 3;
+    }
+    const bool known = command == "midi2json" || command == "json2midi" || command == "edit" ||
+                       command == "show" || command == "notes" || command == "controls";
+    if (!known) {
+        std::cerr << "unknown command: " << command << '\n';
+        printUsage(std::cerr);
+        return 2;
+    }
+    if (args.size() != expectedArgs) {
         printUsage(std::cerr);
         return 2;
     }
 
-    const std::filesystem::path inPath = pathFromUtf8(args[2]);
-    const std::filesystem::path outPath = pathFromUtf8(args[3]);
-
-    const std::string& command = args[1];
     try {
         if (command == "midi2json") {
-            return midiToJson(inPath, outPath);
+            return midiToJson(pathFromUtf8(args[2]), pathFromUtf8(args[3]));
         }
         if (command == "json2midi") {
-            return jsonToMidi(inPath, outPath);
+            return jsonToMidi(pathFromUtf8(args[2]), pathFromUtf8(args[3]));
         }
-        std::cerr << "unknown command: " << command << '\n';
-        printUsage(std::cerr);
-        return 2;
+        if (command == "edit") {
+            return editProject(pathFromUtf8(args[2]), pathFromUtf8(args[3]), pathFromUtf8(args[4]));
+        }
+        if (command == "show") {
+            return showProject(pathFromUtf8(args[2]));
+        }
+        if (command == "notes") {
+            return printNotes(pathFromUtf8(args[2]), args[3]);
+        }
+        return printControls(pathFromUtf8(args[2]), args[3]);
     } catch (const std::exception& error) {
         std::cerr << "error: " << error.what() << '\n';
         return 1;

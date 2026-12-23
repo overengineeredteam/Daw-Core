@@ -3,6 +3,7 @@
 #include "daw/core/document.hpp"
 #include "daw/io/project_json.hpp"
 
+#include <chrono>
 #include <filesystem>
 #include <limits>
 #include <string>
@@ -278,12 +279,10 @@ TEST_CASE(v2IdFormatAndParse) {
     CHECK(formatId(IdKind::ControlEvent, 4) == "e4");
     CHECK(formatId(IdKind::AutomationLane, 5) == "a5");
 
-    // Wrong prefix for the object kind.
     CHECK(!parseId("c1", IdKind::Track).has_value());
     CHECK(!parseId("t1", IdKind::Clip).has_value());
     CHECK(!parseId("t1", IdKind::Note).has_value());
     CHECK(!parseId("a1", IdKind::ControlEvent).has_value());
-    // Empty, zero, leading zero, non-digits, missing prefix, extra characters.
     CHECK(!parseId("", IdKind::Track).has_value());
     CHECK(!parseId("t", IdKind::Track).has_value());
     CHECK(!parseId("t0", IdKind::Track).has_value());
@@ -632,7 +631,6 @@ TEST_CASE(v2ValidationRejectsUnsortedArrays) {
     {
         Project project = base;
         // "c10" sorts before "c9": c2, c10, c9 is canonical; swapping c10 and c9 breaks it.
-        // Remove the pre-existing c2 clip and lane sequence that would collide with the fixture.
         project.tracks[0].clips = {
             Clip{"c10", 100, 0, {}, {}},
             Clip{"c9", 100, 0, {}, {}},
@@ -771,6 +769,13 @@ TEST_CASE(v2ValidationChecksIdsAndNextId) {
         project.nextId = 15;
         CHECK(hasAnyIssue(project, "nextId"));
     }
+    {
+        Project project = makeProject();
+        project.nextId = kMaxIdSequence;
+        CHECK(validateProject(project).empty());
+        project.nextId = kMaxIdSequence + 1;
+        CHECK(hasAnyIssue(project, "nextId"));
+    }
 }
 
 // ---- JSON v2 serialization ----
@@ -798,7 +803,6 @@ TEST_CASE(v2JsonFieldOrderIsFixed) {
         "  \"tracks\": [\n";
     CHECK(text.rfind(prefix, 0) == 0);
 
-    // Top-level field order.
     const auto pos = [&](const std::string& needle) { return text.find(needle); };
     CHECK(pos("\"format\"") < pos("\"version\""));
     CHECK(pos("\"version\"") < pos("\"ppq\""));
@@ -808,7 +812,6 @@ TEST_CASE(v2JsonFieldOrderIsFixed) {
     CHECK(pos("\"timeSignatures\"") < pos("\"keySignatures\""));
     CHECK(pos("\"keySignatures\"") < pos("\"tracks\""));
 
-    // Track field order.
     const auto trackPos = text.find("\"id\": \"t1\"");
     CHECK(trackPos != std::string::npos);
     CHECK(pos("\"id\": \"t1\"") < pos("\"name\": \"Piano\""));
@@ -823,7 +826,6 @@ TEST_CASE(v2JsonFieldOrderIsFixed) {
           text.find("\"clips\": [", trackPos));
     CHECK(text.find("\"clips\": [", trackPos) < text.find("\"automation\": [", trackPos));
 
-    // Clip field order.
     const auto clipPos = text.find("\"id\": \"c2\"");
     CHECK(clipPos != std::string::npos);
     CHECK(clipPos < text.find("\"startTick\": 0", clipPos));
@@ -831,7 +833,6 @@ TEST_CASE(v2JsonFieldOrderIsFixed) {
     CHECK(text.find("\"lengthTicks\": 4096", clipPos) < text.find("\"notes\": [", clipPos));
     CHECK(text.find("\"notes\": [", clipPos) < text.find("\"controlEvents\": [", clipPos));
 
-    // Note and control event field order and content.
     CHECK(text.find("{ \"id\": \"n3\", \"pitch\": 60, \"velocity\": 100, \"channel\": 0, \"startTick\": 0, \"durationTicks\": 960 }") != std::string::npos);
     CHECK(text.find("{ \"id\": \"n4\", \"pitch\": 62, \"velocity\": 90, \"channel\": 1, \"startTick\": 960, \"durationTicks\": 480 }") != std::string::npos);
     CHECK(text.find("{ \"id\": \"e6\", \"tick\": 0, \"type\": \"program_change\", \"channel\": 2, \"program\": 5 }") != std::string::npos);
@@ -840,7 +841,6 @@ TEST_CASE(v2JsonFieldOrderIsFixed) {
     CHECK(text.find("{ \"id\": \"e9\", \"tick\": 840, \"type\": \"poly_pressure\", \"channel\": 2, \"number\": 60, \"value\": 40 }") != std::string::npos);
     CHECK(text.find("{ \"id\": \"e10\", \"tick\": 900, \"type\": \"channel_pressure\", \"channel\": 2, \"value\": 50 }") != std::string::npos);
 
-    // Automation lane fields and points.
     const auto lanePos = text.find("\"id\": \"a11\"");
     CHECK(lanePos != std::string::npos);
     CHECK(lanePos < text.find("\"parameter\": \"gain\"", lanePos));
@@ -889,7 +889,6 @@ TEST_CASE(v2JsonRoundTripsEmptyTracksAndClips) {
     CHECK(text.find("\"clips\": [],") != std::string::npos);
     CHECK(text.find("\"automation\": []") != std::string::npos);
 
-    // Clip with no notes/controlEvents.
     project.tracks[0].clips.push_back(Clip{"c2", 0, 0, {}, {}});
     project.nextId = 3;
     const std::string text2 = ProjectJson::serialize(project);
@@ -952,12 +951,10 @@ TEST_CASE(v2JsonAcceptsOmittedKeySignaturesAndUnknownFields) {
 // ---- JSON v2 rejections ----
 
 TEST_CASE(v2JsonRejectsEnvelopeErrors) {
-    // format wrong
     CHECK(loadFails(
         "{\"format\":\"other\",\"version\":2,\"ppq\":960,\"nextId\":1,"
         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"));
-    // unknown versions
     CHECK(loadFails(
         "{\"format\":\"daw.project\",\"version\":3,\"ppq\":960,\"nextId\":1,"
         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
@@ -966,45 +963,37 @@ TEST_CASE(v2JsonRejectsEnvelopeErrors) {
         "{\"format\":\"daw.project\",\"version\":0,\"ppq\":960,\"nextId\":1,"
         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"));
-    // version missing
     CHECK(loadFails(
         "{\"format\":\"daw.project\",\"ppq\":960,\"nextId\":1,"
         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"));
-    // format missing
     CHECK(loadFails(
         "{\"version\":2,\"ppq\":960,\"nextId\":1,"
         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"));
-    // ppq wrong
     CHECK(loadFails(
         "{\"format\":\"daw.project\",\"version\":2,\"ppq\":480,\"nextId\":1,"
         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"));
-    // root not object / invalid JSON / empty
     CHECK(loadFails("[]"));
     CHECK(loadFails("not json"));
     CHECK(loadFails(""));
-    // tracks missing
     CHECK(loadFails(
         "{\"format\":\"daw.project\",\"version\":2,\"ppq\":960,\"nextId\":1,"
         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}]}"));
-    // nextId missing
     CHECK(loadFails(
         "{\"format\":\"daw.project\",\"version\":2,\"ppq\":960,"
         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"));
-    // nextId zero / negative / wrong type
     CHECK(loadFails(v2Header("0")));
     CHECK(loadFails(v2Header("-1")));
     CHECK(loadFails(
         "{\"format\":\"daw.project\",\"version\":2,\"ppq\":960,\"nextId\":\"1\","
         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"));
-    // keySignatures not an array
     CHECK(loadFails(v2Header("1", "[]", "\"keySignatures\":{},")));
-    // nextId beyond the 32-bit ID sequence range
+    // nextId beyond the 32-bit ID sequence range.
     CHECK(loadFails(v2Header("4294967296")));
     CHECK(!loadFails(v2Header("4294967295")));
 }
@@ -1093,7 +1082,6 @@ TEST_CASE(v2JsonRejectsV1ShapeTrackInVersion2) {
         "\"controlEvents\":[]}]}"));
 
     CHECK(validTrackJson(v2Track("t1", "[]")));
-    // Missing automation, instrument or id fails.
     CHECK(loadFails(v2Header("2",
         "[{\"id\":\"t1\",\"name\":\"T\",\"channel\":0,\"gain\":1.0,\"pan\":0.0,"
         "\"mute\":false,\"solo\":false,\"route\":\"master\","
@@ -1105,7 +1093,6 @@ TEST_CASE(v2JsonRejectsV1ShapeTrackInVersion2) {
         "[{\"name\":\"T\",\"channel\":0,\"gain\":1.0,\"pan\":0.0,"
         "\"mute\":false,\"solo\":false,\"route\":\"master\","
         "\"instrument\":{\"id\":\"builtin.synth\",\"preset\":\"default\"},\"clips\":[],\"automation\":[]}]")));
-    // Missing name/channel/gain/pan/mute/solo/route also fails.
     CHECK(loadFails(v2Header("2",
         "[{\"id\":\"t1\",\"channel\":0,\"gain\":1.0,\"pan\":0.0,"
         "\"mute\":false,\"solo\":false,\"route\":\"master\","
@@ -1153,25 +1140,19 @@ TEST_CASE(v2JsonRejectsInvalidTrackValues) {
 }
 
 TEST_CASE(v2JsonRejectsIdErrors) {
-    // Track ID prefix mismatch.
     CHECK(loadFails(v2Header("2", "[" + v2Track("c1", "[]") + "]")));
-    // Empty, leading zero, zero, malformed, non-digit track IDs.
     CHECK(loadFails(v2Header("2", "[" + v2Track("", "[]") + "]")));
     CHECK(loadFails(v2Header("20", "[" + v2Track("t01", "[]") + "]")));
     CHECK(loadFails(v2Header("2", "[" + v2Track("t0", "[]") + "]")));
     CHECK(loadFails(v2Header("2", "[" + v2Track("t1x", "[]") + "]")));
     CHECK(loadFails(v2Header("2", "[" + v2Track("x1", "[]") + "]")));
-    // Duplicate track IDs.
     CHECK(loadFails(v2Header("2", "[" + v2Track("t1", "[]") + "," + v2Track("t1", "[]") + "]")));
     // Different types sharing a sequence: t1 and c1.
     CHECK(loadFails(v2Header("2", "[" + v2Track("t1", "[" + v2Clip("c1", "0", "0") + "]") + "]")));
-    // Clip ID prefix mismatch.
     CHECK(loadFails(v2Header("2", "[" + v2Track("t1", "[" + v2Clip("n2", "0", "0") + "]") + "]")));
-    // Duplicate clip sequence across two tracks.
     CHECK(loadFails(v2Header("3", "[" +
         v2Track("t1", "[" + v2Clip("c2", "0", "0") + "]") + "," +
         v2Track("t3", "[" + v2Clip("c2", "0", "0") + "]") + "]")));
-    // Duplicate clip sequence inside one track.
     CHECK(loadFails(v2Header("4", "[" + v2Track("t1", "[" + v2Clip("c2", "0", "0") + "," +
         v2Clip("c2", "10", "0") + "]") + "]")));
     // nextId must be strictly greater than the largest sequence, and >= 1.
@@ -1190,13 +1171,11 @@ TEST_CASE(v2JsonRejectsInvalidClipAndNoteValues) {
         return v2Header(nextId, "[" + v2Track("t1", "[" + clip + "]") + "]");
     };
     CHECK(!loadFails(singleClip(v2Clip("c2", "0", "4096", "[" + v2Note("n3") + "]"))));
-    // Clip tick ranges and startTick + lengthTicks.
     CHECK(loadFails(singleClip(v2Clip("c2", "-1", "0"))));
     CHECK(loadFails(singleClip(v2Clip("c2", "0", "-1"))));
     CHECK(loadFails(singleClip(v2Clip("c2", "268435450", "10"))));
     CHECK(loadFails(singleClip(v2Clip("c2", "268435456", "0"))));
     CHECK(!loadFails(singleClip(v2Clip("c2", "268435450", "5"))));
-    // Notes: range checks.
     const auto noteClip = [](const std::string& note) {
         return v2Header("20", "[" + v2Track("t1", "[" + v2Clip("c2", "0", "100", "[" + note + "]", "[]") + "]") + "]");
     };
@@ -1209,10 +1188,8 @@ TEST_CASE(v2JsonRejectsInvalidClipAndNoteValues) {
     CHECK(loadFails(noteClip("{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":-1,\"durationTicks\":0}")));
     CHECK(loadFails(noteClip("{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":-1}")));
     CHECK(loadFails(noteClip("{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":268435455,\"durationTicks\":1}")));
-    // Missing or wrongly typed fields.
     CHECK(loadFails(noteClip("{\"id\":\"n3\",\"pitch\":60,\"channel\":0,\"startTick\":0,\"durationTicks\":10}")));
     CHECK(loadFails(noteClip("{\"id\":\"n3\",\"pitch\":\"60\",\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":10}")));
-    // Note ID problems.
     CHECK(loadFails(noteClip("{\"id\":\"e3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":10}")));
     CHECK(loadFails(noteClip("{\"id\":\"n03\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":10}")));
     CHECK(loadFails(noteClip("{\"id\":\"\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":10}")));
@@ -1248,11 +1225,9 @@ TEST_CASE(v2JsonRejectsInvalidControlEventValues) {
     CHECK(loadFails(eventClip(v2Cc("e3", "0", "channel_pressure", "\"channel\":0"))));
     CHECK(loadFails(eventClip(v2Cc("e3", "0", "channel_pressure", "\"channel\":16,\"value\":10"))));
     CHECK(loadFails(eventClip(v2Cc("e3", "-1", "channel_pressure", "\"channel\":0,\"value\":10"))));
-    // ID problems.
     CHECK(loadFails(eventClip(v2Cc("n3", "0", "channel_pressure", "\"channel\":0,\"value\":10"))));
     CHECK(loadFails(eventClip(v2Cc("e03", "0", "channel_pressure", "\"channel\":0,\"value\":10"))));
     CHECK(loadFails(eventClip("{\"tick\":0,\"type\":\"channel_pressure\",\"channel\":0,\"value\":10}")));
-    // Boundary values accepted.
     CHECK(!loadFails(eventClip(v2Cc("e3", "0", "control_change", "\"channel\":0,\"number\":0,\"value\":127"))));
     CHECK(!loadFails(eventClip(v2Cc("e3", "0", "pitch_bend", "\"channel\":0,\"value\":16383"))));
     // clip.startTick + event.tick over max.
@@ -1287,10 +1262,8 @@ TEST_CASE(v2JsonRejectsInvalidAutomation) {
         "[{\"tick\":10,\"value\":0.5},{\"tick\":5,\"value\":0.5}]"))));
     CHECK(loadFails(trackWithLanes(v2Lane("a2", "gain",
         "[{\"tick\":5,\"value\":0.5},{\"tick\":5,\"value\":0.6}]"))));
-    // Lanes sorted by parameter: gain before pan.
     CHECK(loadFails(trackWithLanes(v2Lane("a2", "pan") + "," + v2Lane("a3", "gain"))));
     CHECK(!loadFails(trackWithLanes(v2Lane("a2", "gain") + "," + v2Lane("a3", "pan"))));
-    // Lane sequence collides with clip sequence.
     CHECK(loadFails(v2Header("20", "[" + v2Track("t1", "[" + v2Clip("c3", "0", "0") + "]",
         "[" + v2Lane("a3", "gain") + "]") + "]")));
 }
@@ -1357,13 +1330,11 @@ TEST_CASE(v1LoadMigratesSingleClipPerTrack) {
     CHECK(loaded.migratedFromV1);
     const Project& project = loaded.project;
 
-    // Timeline and key signatures preserved.
     CHECK(project.tempoMap == (std::vector<TempoEvent>{TempoEvent{0, 500000}, TempoEvent{3840, 400000}}));
     CHECK(project.timeSignatures == (std::vector<TimeSignatureEvent>{TimeSignatureEvent{0, 4, 4}}));
     CHECK(project.keySignatures == (std::vector<KeySignatureEvent>{KeySignatureEvent{0, -2, false}}));
     CHECK(project.ppq == 960);
 
-    // Two tracks, each exactly one clip; defaults filled.
     CHECK(project.tracks.size() == 2U);
     for (const auto& track : project.tracks) {
         CHECK(track.clips.size() == 1U);
@@ -1445,7 +1416,6 @@ TEST_CASE(v1MigrationShiftsRelativeTicksAndClampsLength) {
         "{\"tick\":5,\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":50}]}]}";
     const LoadResult loaded2 = ProjectJson::read(onlyControl);
     CHECK(loaded2.project.tracks[0].clips[0].startTick == 5);
-    // Zero content length becomes 1.
     CHECK(loaded2.project.tracks[0].clips[0].lengthTicks == 1);
 }
 
@@ -1482,8 +1452,7 @@ TEST_CASE(v1MigrationZeroLengthClipBecomesOneAndCapsAtMax) {
         CHECK(clip.notes[0].durationTicks == kMaxTick - start);
         CHECK(clip.lengthTicks == kMaxTick - start);
         CHECK(clip.startTick + clip.lengthTicks == kMaxTick);
-        // The migrated project is a valid v2 document.
-        CHECK(validateProject(loaded.project).empty());
+            CHECK(validateProject(loaded.project).empty());
     }
 }
 
@@ -1535,42 +1504,109 @@ TEST_CASE(v1InvalidStillRejectedByV1Rules) {
         "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],";
-    // Empty track content.
-    CHECK(loadFails(head + "\"tracks\":[{\"name\":\"T\",\"notes\":[],\"controlEvents\":[]}]}"));
-    // Empty name.
-    CHECK(loadFails(head + "\"tracks\":[{\"name\":\"\",\"notes\":[{\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":10}],\"controlEvents\":[]}]}"));
-    // Pitch out of range.
-    CHECK(loadFails(head + "\"tracks\":[{\"name\":\"T\",\"notes\":[{\"pitch\":128,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":10}],\"controlEvents\":[]}]}"));
-    // Velocity 0.
-    CHECK(loadFails(head + "\"tracks\":[{\"name\":\"T\",\"notes\":[{\"pitch\":60,\"velocity\":0,\"channel\":0,\"startTick\":0,\"durationTicks\":10}],\"controlEvents\":[]}]}"));
-    // Note end beyond max.
-    CHECK(loadFails(head + "\"tracks\":[{\"name\":\"T\",\"notes\":[{\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":268435455,\"durationTicks\":1}],\"controlEvents\":[]}]}"));
-    // Unknown control type.
-    CHECK(loadFails(head + "\"tracks\":[{\"name\":\"T\",\"notes\":[],\"controlEvents\":[{\"tick\":0,\"type\":\"bogus\",\"channel\":0,\"number\":1,\"value\":1}]}]}"));
-    // Control tick beyond max.
-    CHECK(loadFails(head + "\"tracks\":[{\"name\":\"T\",\"notes\":[],\"controlEvents\":[{\"tick\":268435456,\"type\":\"control_change\",\"channel\":0,\"number\":1,\"value\":1}]}]}"));
-    // Timeline errors.
+    const auto trackDoc = [&](const std::string& name, const std::string& notes, const std::string& controls) {
+        return head + "\"tracks\":[{\"name\":" + name + ",\"notes\":[" + notes +
+               "],\"controlEvents\":[" + controls + "]}]}";
+    };
+    const std::string validNote =
+        "{\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":10}";
+    const std::string validControl =
+        "{\"tick\":0,\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":100}";
+
+    CHECK(loadFails(trackDoc("\"T\"", "", "")));
+    CHECK(loadFails(trackDoc("\"\"", validNote, "")));
+
+    CHECK(!loadFails(trackDoc("\"T\"", validNote, "")));
+    CHECK(!loadFails(trackDoc("\"T\"", "", validControl)));
+    CHECK(!loadFails(trackDoc("\"T\"", "",
+        "{\"tick\":0,\"type\":\"pitch_bend\",\"channel\":0,\"value\":16383}")));
+    CHECK(!loadFails(trackDoc("\"T\"", "",
+        "{\"tick\":0,\"type\":\"control_change\",\"channel\":0,\"number\":0,\"value\":127}")));
+
+    CHECK(loadFails(trackDoc("\"T\"",
+        "{\"pitch\":128,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":10}", "")));
+    CHECK(loadFails(trackDoc("\"T\"",
+        "{\"pitch\":-1,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":10}", "")));
+    CHECK(loadFails(trackDoc("\"T\"",
+        "{\"pitch\":60,\"velocity\":0,\"channel\":0,\"startTick\":0,\"durationTicks\":10}", "")));
+    CHECK(loadFails(trackDoc("\"T\"",
+        "{\"pitch\":60,\"velocity\":128,\"channel\":0,\"startTick\":0,\"durationTicks\":10}", "")));
+    CHECK(loadFails(trackDoc("\"T\"",
+        "{\"pitch\":60,\"velocity\":100,\"channel\":16,\"startTick\":0,\"durationTicks\":10}", "")));
+    CHECK(loadFails(trackDoc("\"T\"",
+        "{\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":-1,\"durationTicks\":10}", "")));
+    CHECK(loadFails(trackDoc("\"T\"",
+        "{\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":-1}", "")));
+    CHECK(loadFails(trackDoc("\"T\"",
+        "{\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":268435455,\"durationTicks\":1}", "")));
+    CHECK(loadFails(trackDoc("\"T\"",
+        "{\"pitch\":60,\"channel\":0,\"startTick\":0,\"durationTicks\":10}", "")));
+    CHECK(loadFails(trackDoc("\"T\"",
+        "{\"pitch\":\"60\",\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":10}", "")));
+
+    CHECK(loadFails(trackDoc("\"T\"", "",
+        "{\"tick\":0,\"type\":\"bogus\",\"channel\":0,\"number\":7,\"value\":100}")));
+    CHECK(loadFails(trackDoc("\"T\"", "",
+        "{\"tick\":0,\"type\":\"control_change\",\"channel\":0,\"number\":128,\"value\":100}")));
+    CHECK(loadFails(trackDoc("\"T\"", "",
+        "{\"tick\":0,\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":128}")));
+    CHECK(loadFails(trackDoc("\"T\"", "",
+        "{\"tick\":0,\"type\":\"program_change\",\"channel\":0,\"program\":128}")));
+    CHECK(loadFails(trackDoc("\"T\"", "",
+        "{\"tick\":0,\"type\":\"program_change\",\"channel\":0}")));
+    CHECK(loadFails(trackDoc("\"T\"", "",
+        "{\"tick\":0,\"type\":\"pitch_bend\",\"channel\":0,\"value\":16384}")));
+    CHECK(loadFails(trackDoc("\"T\"", "",
+        "{\"tick\":0,\"type\":\"poly_pressure\",\"channel\":0,\"value\":50}")));
+    CHECK(loadFails(trackDoc("\"T\"", "",
+        "{\"tick\":0,\"type\":\"poly_pressure\",\"channel\":0,\"number\":60}")));
+    CHECK(loadFails(trackDoc("\"T\"", "",
+        "{\"tick\":0,\"type\":\"channel_pressure\",\"channel\":0}")));
+    CHECK(loadFails(trackDoc("\"T\"", "",
+        "{\"tick\":0,\"type\":\"channel_pressure\",\"channel\":16,\"value\":10}")));
+    CHECK(loadFails(trackDoc("\"T\"", "",
+        "{\"tick\":-1,\"type\":\"channel_pressure\",\"channel\":0,\"value\":10}")));
+    CHECK(loadFails(trackDoc("\"T\"", "",
+        "{\"tick\":268435456,\"type\":\"control_change\",\"channel\":0,\"number\":1,\"value\":1}")));
+
     CHECK(loadFails(
         "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
         "\"tempoMap\":[{\"tick\":1,\"microsecondsPerQuarter\":500000}],"
         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"));
     CHECK(loadFails(
+        "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
+        "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":0}],"
+        "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"));
+    CHECK(loadFails(
+        "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
+        "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+        "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":3}],\"tracks\":[]}"));
+    CHECK(loadFails(
+        "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
+        "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+        "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],"
+        "\"keySignatures\":[{\"tick\":0,\"sharpsFlats\":8,\"minor\":false}],\"tracks\":[]}"));
+    CHECK(loadFails(
         "{\"format\":\"daw.project\",\"version\":1,\"ppq\":480,"
         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"));
-    // Missing tracks / missing notes / missing controlEvents.
     CHECK(loadFails(
         "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}]}"));
     CHECK(loadFails(head + "\"tracks\":[{\"name\":\"T\",\"notes\":[{\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":10}]}]}"));
+    CHECK(loadFails(head + "\"tracks\":[{\"name\":\"T\",\"controlEvents\":[{\"tick\":0,\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":100}]}]}"));
 }
 
 TEST_CASE(v2ValidateFailsOnBadProjectStructurally) {
     // save() refuses invalid projects without touching the target file.
     Project project = makeProject();
     project.tracks[0].pan = 2.0;
-    const auto path = std::filesystem::temp_directory_path() / "daw_bad_save.json";
+    // Unique per process and call so parallel test runs never share the target file.
+    static int sequence = 0;
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("daw_bad_save_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                       "_" + std::to_string(++sequence) + ".json");
     std::filesystem::remove(path);
     bool threw = false;
     try {
@@ -1580,7 +1616,6 @@ TEST_CASE(v2ValidateFailsOnBadProjectStructurally) {
     }
     CHECK(threw);
     CHECK(!std::filesystem::exists(path));
-    // load of a missing file throws ProjectJsonError.
     bool loadThrew = false;
     try {
         (void)ProjectJson::load(path);

@@ -17,7 +17,13 @@ public:
         if (project_.ppq != kProjectPpq) {
             add("ppq must be " + std::to_string(kProjectPpq), "/ppq");
         }
-        if (project_.nextId < 1) add("nextId must be at least 1", "/nextId");
+        if (project_.nextId < 1) {
+            add("nextId must be at least 1", "/nextId");
+        } else if (project_.nextId > kMaxIdSequence) {
+            add("nextId must not exceed the maximum ID sequence (" +
+                    std::to_string(kMaxIdSequence) + ")",
+                "/nextId");
+        }
 
         checkTimeline();
         for (std::size_t ti = 0; ti < project_.tracks.size(); ++ti) {

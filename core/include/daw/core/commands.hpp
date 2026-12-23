@@ -22,7 +22,7 @@ public:
 
 // Objects affected by one transaction and IDs allocated during it
 // (docs/requirements.md v0.2.0 FR-3). Counts accumulate over the commands of a batch.
-// Timeline commands have no object kind in this set, so they only report createdIds.
+// Timeline commands allocate no IDs and add nothing to these counts.
 struct CommandResult {
     std::size_t affectedTracks = 0;
     std::size_t affectedClips = 0;
@@ -33,9 +33,8 @@ struct CommandResult {
     std::vector<std::string> createdIds;
 };
 
-// Stand-in command so the transaction/undo tests can run before the real command set
-// exists. M-4/M-5 replace it by adding concrete command structs and apply overloads as
-// further EditCommand alternatives; Editor's transaction logic does not change.
+// Test-only command used by Editor transaction/undo tests; Editor's transaction logic
+// depends on command structs and apply overloads, not on any specific command type.
 struct TestCommand {
     enum class Kind {
         AddTrack,
@@ -90,6 +89,8 @@ struct AddNotesCommand {
     std::vector<NewNote> notes;
 };
 
+// Commands that take an ID list (noteIds, eventIds) treat duplicate IDs as one
+// occurrence and count each distinct affected object once in CommandResult.
 struct RemoveNotesCommand {
     std::string clipId;
     std::vector<std::string> noteIds;
@@ -143,9 +144,6 @@ struct SetControlEventCommand {
     std::optional<int> program = std::nullopt;
 };
 
-// Commands that remove by ID list (noteIds, eventIds) treat duplicate IDs as one
-// occurrence and count each distinct affected object once in CommandResult.
-
 struct SetTempoCommand {
     Tick tick = 0;
     int microsecondsPerQuarter = 500000;
@@ -175,9 +173,10 @@ struct RemoveKeySignatureCommand {
     Tick tick = 0;
 };
 
-// Each command validates its arguments, then mutates the project or throws CommandError.
-// It may assume the project is in a valid state on entry; Editor restores the pre-batch
-// snapshot if any command throws, so a command never has to undo its own mutations.
+// Each command validates its arguments, then mutates the project or throws CommandError
+// (on a valid project, validation happens before any mutation). Editor restores the
+// pre-batch snapshot if any command throws, so a command never has to undo its own
+// mutations.
 // Every apply sorts the containers it touched into canonical order before returning
 // (docs/requirements.md v0.2.0 FR-3), so the project is canonical after each command.
 void apply(const TestCommand& command, Project& project, CommandResult& result);

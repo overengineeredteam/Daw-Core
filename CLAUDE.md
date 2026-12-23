@@ -136,5 +136,5 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 - 2026-12-23：v0.2.0 地基（#9）实现：`Project` v2 模型（Clip、稳定 ID、混音字段、instrument、automation、`nextId`）、校验、`daw.project` v2 读写与 v1→v2 迁移、io/cli 适配；测试 91 个。
 - 2026-12-23：v0.2.0 的 TempoMap 换算（#10）实现：`core` 新增 `TempoMap`（tick↔秒↔帧）与 `Frame` 别名；测试 100 个。
 - 2026-12-23：v0.2.0 的 Editor（#11）实现：`core` 新增 `Editor`（事务、快照 undo/redo、`baseVersion` 校验、`CommandResult`/`CommandError`）；测试 111 个。
-- 2026-12-23：v0.2.0 的命令集 A（#12）实现：`commands.hpp`/`commands.cpp` 的轨道、音符、控制事件、时间线共 18 个命令；测试 134 个。
+- 2026-12-23：v0.2.0 的命令集 A（#12）实现：`commands.hpp`/`commands.cpp` 的轨道、音符、控制事件、时间线共 18 个命令；测试 135 个。
 - 尚未实现：命令集 B（Clip/混音/instrument/automation）、查询与命令 JSON、离线引擎、实时播放、Android 后端、UI。

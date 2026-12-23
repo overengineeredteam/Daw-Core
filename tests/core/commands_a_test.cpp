@@ -828,3 +828,38 @@ TEST_CASE(commandsBatchAccumulatesResultAndRollsBack) {
     CHECK(!failing.canUndo());
     CHECK(!failing.canRedo());
 }
+
+TEST_CASE(commandsDuplicateIdsCountedOnce) {
+    Editor seed(makeProject());
+    const CommandResult added = seed.executeBatch(
+        std::vector<EditCommand>{
+            AddNotesCommand{"c2", {NewNote{60, 100, std::nullopt, 0, 10}}},
+            AddControlEventsCommand{"c2", {NewControlEvent{0, ControlEventType::ControlChange, 0, 7, 100,
+                                                           std::nullopt}}},
+        },
+        0);
+    CHECK(added.affectedNotes == 1U);
+    CHECK(added.affectedControlEvents == 1U);
+    const Project project = seed.project();
+    const std::string noteId = added.createdIds[0];
+    const std::string eventId = added.createdIds[1];
+    const Tick startBefore = project.tracks[0].clips[0].notes[0].startTick;
+
+    Editor moveEditor(project);
+    const CommandResult moved = moveEditor.executeBatch(
+        std::vector<EditCommand>{MoveNotesCommand{"c2", {noteId, noteId}, 10}}, 0);
+    CHECK(moved.affectedNotes == 1U);
+    CHECK(moveEditor.project().tracks[0].clips[0].notes[0].startTick == startBefore + 10);
+
+    Editor removeEditor(project);
+    const CommandResult removed = removeEditor.executeBatch(
+        std::vector<EditCommand>{RemoveNotesCommand{"c2", {noteId, noteId}}}, 0);
+    CHECK(removed.affectedNotes == 1U);
+    CHECK(removeEditor.project().tracks[0].clips[0].notes.empty());
+
+    Editor controlEditor(project);
+    const CommandResult controls = controlEditor.executeBatch(
+        std::vector<EditCommand>{RemoveControlEventsCommand{"c2", {eventId, eventId}}}, 0);
+    CHECK(controls.affectedControlEvents == 1U);
+    CHECK(controlEditor.project().tracks[0].clips[0].controlEvents.empty());
+}

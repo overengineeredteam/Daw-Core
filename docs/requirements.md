@@ -276,7 +276,7 @@
 
 验收：
 - 查询结果与构造的 Project 一致；查询不改变 `version`。
-- 未知 ID 返回空结果或明确错误（每个查询函数固定一种行为并在文档写明）。
+- 未知 ID 返回空结果或明确错误（每个查询函数固定一种行为并在文档写明）。实现约定（`core/include/daw/core/query.hpp`）：`find*` 返回 `std::nullopt`，列表函数在父 ID 不存在时返回 `std::nullopt`、父对象存在但为空时返回空；CLI `notes`/`controls` 对未知 `clipId` 输出 `error: clip '<id>' does not exist` 并以非 0 退出。
 
 ### FR-5 命令 JSON 与 CLI
 

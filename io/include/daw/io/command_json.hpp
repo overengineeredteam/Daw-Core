@@ -34,7 +34,7 @@ public:
     // the batch is executed, not here. The 31 ops of FR-3 are mapped; field names follow
     // the FR-3 table exactly. Required fields must be present and typed correctly at this
     // layer; value ranges and project-dependent checks stay in core::apply (CommandError).
-    // Unknown fields inside args are ignored, matching the v2 project loader.
+    // Unknown fields inside args are ignored, matching the v2 project loader (docs/requirements.md v0.1.0 FR-3 / docs/data-models.md 3.3: unknown fields are ignored).
     static CommandBatch parse(std::string_view json);
     static CommandBatch loadFile(const std::filesystem::path& path);
 };

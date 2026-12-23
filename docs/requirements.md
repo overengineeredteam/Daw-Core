@@ -276,11 +276,11 @@
 
 验收：
 - 查询结果与构造的 Project 一致；查询不改变 `version`。
-- 未知 ID 返回空结果或明确错误（每个查询函数固定一种行为并在文档写明）。实现约定（`core/include/daw/core/query.hpp`）：`find*` 返回 `std::nullopt`，列表函数在父 ID 不存在时返回 `std::nullopt`、父对象存在但为空时返回空；CLI `notes`/`controls` 对未知 `clipId` 输出 `error: clip '<id>' does not exist` 并以非 0 退出。
+- 未知 ID 返回空结果或明确错误（每个查询函数固定一种行为并在文档写明）。实现约定（`core/include/daw/core/query.hpp`）：`find*` 返回 `std::nullopt`；`notesOfClip`/`controlEventsOfClip`/`automationOfTrack`/`automationPoints` 在父 ID（或 lane 参数）不存在时返回 `std::nullopt`、父对象存在但为空时返回空 vector；`listClips` 对未知 `trackId` 返回空 vector；`listTracks`/`timelineOf` 不会失败；CLI `notes`/`controls` 对未知 `clipId` 输出 `error: clip '<id>' does not exist` 并以非 0 退出。
 
 ### FR-5 命令 JSON 与 CLI
 
-- 命令文件：`{ "schema": 1, "baseVersion": 42, "commands": [ { "op": "add_track", "args": {...} }, ... ] }`；`baseVersion` 在顶层（事务级）；一个文件一次执行 = 一个事务。`schema` 不是 1，或 `baseVersion` 缺失/非整数：报错，不执行。
+- 命令文件：`{ "schema": 1, "baseVersion": 0, "commands": [ { "op": "add_track", "args": {...} }, ... ] }`；`baseVersion` 在顶层（事务级）；一个文件一次执行 = 一个事务。`schema` 不是 1，或 `baseVersion` 缺失、非整数或负数：报错，不执行。工程 JSON 不保存 version，CLI 每次 `edit` 从 `Editor` version 0 开始，因此命令文件的 `baseVersion` 必须为 0。
 - CLI `edit <project.json> <commands.json> <output.json>`：加载（含 v1 迁移）→ 执行 → 保存 v2 → 在 stdout 打印一行摘要：`tracks=<执行后全工程轨道数> notes=<执行后全工程音符数> controlEvents=<执行后全工程控制事件数> created=<本次 createdIds 逗号分隔>`；失败则非 0 且不写输出。
 - CLI 查询：
   - `show <project.json>`：stdout 输出单行概要（`ppq=960 tracks=... clips=... notes=... controlEvents=...`）；

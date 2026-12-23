@@ -28,7 +28,7 @@ ctest --preset dev
 ```bash
 build/dev/bin/daw_cli.exe midi2json input.mid project.json
 build/dev/bin/daw_cli.exe json2midi project.json output.mid
-build/dev/bin/daw_cli.exe edit project.json commands.json output.json
+build/dev/bin/daw_cli.exe edit project.json commands.json output.json   # commands.json 顶层 baseVersion 须为 0
 build/dev/bin/daw_cli.exe show project.json
 build/dev/bin/daw_cli.exe notes project.json <clipId>
 build/dev/bin/daw_cli.exe controls project.json <clipId>

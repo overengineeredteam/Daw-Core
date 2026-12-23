@@ -601,3 +601,14 @@ TEST_CASE(queryJsonShowLineAndStructuredResults) {
           R"("timeSignatures":[{"tick":0,"numerator":4,"denominator":4}],)"
           R"("keySignatures":[{"tick":0,"sharpsFlats":0,"minor":false}]})");
 }
+
+TEST_CASE(commandJsonIgnoresUnknownArgsFields) {
+    const std::string json =
+        R"({"schema":1,"baseVersion":0,"commands":[{"op":"set_track_name",)"
+        R"("args":{"trackId":"t1","name":"Renamed","futureField":42}}]})";
+    const CommandBatch batch = CommandJson::parse(json);
+    CHECK(batch.commands.size() == 1U);
+    Editor editor(makeProject());
+    editor.executeBatch(batch.commands, batch.baseVersion);
+    CHECK(editor.project().tracks[0].name == "Renamed");
+}

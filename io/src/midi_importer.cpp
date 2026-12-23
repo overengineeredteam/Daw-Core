@@ -351,7 +351,6 @@ std::vector<std::uint8_t> encodeTrack(std::vector<OutEvent>& events) {
     return chunk;
 }
 
-// Length needed to cover every event of a clip, in the clip's own timeline.
 Tick clipContentLength(const core::Clip& clip) {
     Tick end = 0;
     for (const auto& note : clip.notes) end = std::max(end, note.startTick + note.durationTicks);
@@ -507,9 +506,7 @@ ImportResult importSmf(const SmfFile& smf) {
             control.tick -= clipStart;
             clip.controlEvents.push_back(std::move(control));
         }
-        Tick lengthTicks = clipContentLength(clip);
-        if (lengthTicks < 0) lengthTicks = 1;
-        clip.lengthTicks = std::min(lengthTicks, core::kMaxTick - clipStart);
+        clip.lengthTicks = std::min(clipContentLength(clip), core::kMaxTick - clipStart);
         track.clips.push_back(std::move(clip));
         project.tracks.push_back(std::move(track));
 

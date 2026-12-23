@@ -564,48 +564,7 @@ core::ControlEvent parseV1ControlEvent(const ordered_json& json, const std::stri
     return event;
 }
 
-void validateTimeline(const core::Project& project) {
-    if (project.tempoMap.empty()) fail("tempoMap must not be empty");
-    if (project.timeSignatures.empty()) fail("timeSignatures must not be empty");
-
-    core::Tick last = -1;
-    for (const auto& tempo : project.tempoMap) {
-        if (tempo.tick < 0 || tempo.tick > core::kMaxTick) fail("tempoMap tick out of range");
-        if (tempo.tick <= last) fail("tempoMap must be strictly sorted by tick");
-        if (tempo.microsecondsPerQuarter < 1 || tempo.microsecondsPerQuarter > 0xFFFFFF) {
-            fail("tempoMap microsecondsPerQuarter out of range");
-        }
-        last = tempo.tick;
-    }
-    if (project.tempoMap.front().tick != 0) fail("tempoMap must start at tick 0");
-
-    last = -1;
-    for (const auto& signature : project.timeSignatures) {
-        if (signature.tick < 0 || signature.tick > core::kMaxTick) {
-            fail("timeSignatures tick out of range");
-        }
-        if (signature.tick <= last) fail("timeSignatures must be strictly sorted by tick");
-        if (signature.numerator < 1 || signature.numerator > 255) {
-            fail("timeSignatures numerator out of range");
-        }
-        if (signature.denominator < 1 || signature.denominator > 32768 ||
-            (signature.denominator & (signature.denominator - 1)) != 0) {
-            fail("timeSignatures denominator must be a power of two in 1..32768");
-        }
-        last = signature.tick;
-    }
-    if (project.timeSignatures.front().tick != 0) fail("timeSignatures must start at tick 0");
-
-    last = -1;
-    for (const auto& key : project.keySignatures) {
-        if (key.tick < 0 || key.tick > core::kMaxTick) fail("keySignatures tick out of range");
-        if (key.tick <= last) fail("keySignatures must be strictly sorted by tick");
-        if (key.sharpsFlats < -7 || key.sharpsFlats > 7) fail("keySignatures sharpsFlats out of range");
-        last = key.tick;
-    }
-}
-
-// Reads a validated v1 document into v2 shape and assigns IDs per docs/data-models.md 8.5.
+// v1 events sit on the absolute timeline; the migrated clip starts at the earliest one.
 core::Project migrateV1(const ordered_json& root) {
     const std::string context = "project";
     core::Project project;
@@ -614,7 +573,6 @@ core::Project migrateV1(const ordered_json& root) {
     project.ppq = ppq;
 
     parseTimeline(root, project);
-    validateTimeline(project);
 
     const auto& tracks = requireArray(root, "tracks", context);
     for (std::size_t ti = 0; ti < tracks.size(); ++ti) {
@@ -643,7 +601,6 @@ core::Project migrateV1(const ordered_json& root) {
         core::sortNotes(notes);
         core::sortControlEvents(controls);
 
-        // v1 events sit on the absolute timeline; the migrated clip starts at the earliest one.
         std::int64_t clipStart = core::kMaxTick;
         std::int64_t contentEnd = 0;
         for (const auto& note : notes) {
@@ -678,6 +635,8 @@ core::Project migrateV1(const ordered_json& root) {
     }
 
     core::sortProject(project);
+    const auto issues = core::validateProject(project);
+    if (!issues.empty()) fail(issues.front());
     return project;
 }
 

@@ -452,3 +452,18 @@ TEST_CASE(importerAssignsGlobalIdsAcrossTracks) {
     CHECK(result.project.tracks[1].clips[0].notes[0].id == "n6");
     CHECK(result.project.nextId == 7U);
 }
+
+TEST_CASE(importerKeepsZeroLengthClipForZeroDurationContent) {
+    Bytes events;
+    addEvent(events, 480, channelMessage(0x90, 60, 100));
+    addEvent(events, 0, channelMessage(0x80, 60, 0));
+    addMeta(events, 0, 0x2F, {});
+    const ImportResult result = importBytes(smf(0, 480, {events}));
+    const Clip& clip = result.project.tracks[0].clips[0];
+    CHECK(clip.startTick == 960);
+    // v2 allows a zero-length clip; the importer reports the content length as-is.
+    CHECK(clip.lengthTicks == 0);
+    CHECK(clip.notes[0].durationTicks == 0);
+    CHECK(result.project.tracks[0].clips.size() == 1U);
+    CHECK(validateProject(result.project).empty());
+}

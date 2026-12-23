@@ -561,7 +561,18 @@ void apply(const MoveClipCommand& command, Project& project, CommandResult& resu
         throw CommandError("clip startTick + lengthTicks exceeds 0x0FFFFFFF");
     }
     // Event ticks are relative to Clip.startTick, so they move with the clip unchanged
-    // (docs/data-models.md 8.2).
+    // (docs/data-models.md 8.2); the new absolute positions must still stay within
+    // kMaxTick (docs/data-models.md 8.4).
+    for (const Note& note : clip.notes) {
+        if (!fitsInClip(command.startTick, note.startTick, note.durationTicks)) {
+            throw CommandError("clip move pushes note out of range");
+        }
+    }
+    for (const ControlEvent& event : clip.controlEvents) {
+        if (event.tick > kMaxTick - command.startTick) {
+            throw CommandError("clip move pushes control event out of range");
+        }
+    }
     clip.startTick = command.startTick;
     result.affectedClips += 1;
     sortClips(location.track.clips);

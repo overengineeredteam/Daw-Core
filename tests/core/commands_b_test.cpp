@@ -92,7 +92,8 @@ void expectRejected(Editor& editor, const Command& command) {
     CHECK(editor.canRedo() == canRedo);
 }
 
-// Undo restores the pre-command content (nextId stays monotonic); redo restores the result.
+// Undo restores the pre-command content; redo restores the result. nextId is normalized
+// away here because monotonicity is covered by editor_test.
 template <typename Command>
 void expectUndoRedo(Editor& editor, const Command& command) {
     const Project before = editor.project();
@@ -573,7 +574,7 @@ TEST_CASE(commandsUndoRedoEachBCommand) {
         expectUndoRedo(editor, SetTrackInstrumentCommand{"t1", Instrument{"custom.pack", "pad"}});
     }
     {
-        // Creates a lane: undo must rewind nextId too (monotonic), redo restores the lane.
+        // Creates a lane: undo keeps nextId at its high-water mark; redo restores the lane.
         Editor editor(makeRichProject());
         expectUndoRedo(editor, AddAutomationPointsCommand{"t1", "pan", {{50, 0.5}}});
     }
@@ -589,4 +590,24 @@ TEST_CASE(commandsUndoRedoEachBCommand) {
         Editor editor(makeRichProject());
         expectUndoRedo(editor, RemoveAutomationLaneCommand{"t1", "gain"});
     }
+}
+
+TEST_CASE(commandsMoveClipRejectsPushingEventsOutOfRange) {
+    Editor editor(makeProject());
+    const CommandResult added = editor.executeBatch(
+        std::vector<EditCommand>{AddNotesCommand{"c2", {NewNote{60, 100, std::nullopt, 50, 50}}}}, 0);
+    CHECK(added.affectedNotes == 1U);
+    const Project before = editor.project();
+    const std::uint64_t version = editor.version();
+    const bool canUndo = editor.canUndo();
+    // Clip c2 is 25 ticks long with a note ending at relative tick 100; moving it so the
+    // note's absolute end passes kMaxTick must fail (docs/data-models.md 8.4).
+    CHECK(throwsCommandError([&] {
+        editor.executeBatch(
+            std::vector<EditCommand>{MoveClipCommand{"c2", kMaxTick - 25}}, version);
+    }));
+    CHECK(editor.project() == before);
+    CHECK(editor.version() == version);
+    CHECK(editor.canUndo() == canUndo);
+    CHECK(validateProject(editor.project()).empty());
 }

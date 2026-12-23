@@ -285,7 +285,7 @@ Project
 
 | 字段（英文） | 中文说明 | 例子 |
 |---|---|---|
-| `name` | 轨道名；源 MIDI 没有名字时用 `"Track 1"` 之类的默认名 | `"Piano"` |
+| `name` | 轨道名；源 MIDI 没有名字时用 `"Track N"`，N 为源轨道序号（从 1 开始，见 `docs/requirements.md` v0.1.0 FR-2） | `"Piano"` |
 | `notes` | 该轨的音符列表，按固定顺序排列（见 2.9） | 见 2.7 |
 | `controlEvents` | 该轨的控制事件列表，按固定顺序排列（见 2.9） | 见 2.8 |
 
@@ -707,7 +707,7 @@ JSON 字段顺序固定：
      - 事件改为相对：新 `event.tick = 旧 absolute - clip.startTick`；
      - `clip.lengthTicks = max(max(note.startTick + durationTicks), max(control.tick)) - clip.startTick`，若为 0 则取 1，且不超过 `0x0FFFFFFF - clip.startTick`。
   2. 分配 ID 的固定顺序：按 Track 数组顺序，每条轨道依次分配 `t`（轨道）、`c`（Clip），然后按 notes 的规范顺序逐个分配 `n`，再按 controlEvents 的规范顺序逐个分配 `e`；`automation` 为空不分配；`nextId` = 最大序号 + 1。例如两轨各带一个 Clip 和一个 Note：`t1`、`c2`、`n3`、`t4`、`c5`、`n6`，`nextId` = 7。
-  3. 补默认值：`gain=1.0, pan=0.0, mute=false, solo=false, route="master", instrument={builtin.synth, default}, automation=[]`。
+  3. 补默认值：`gain=1.0, pan=0.0, mute=false, solo=false, route="master", instrument={id:"builtin.synth", preset:"default"}, automation=[]`。
   4. 时间线、`keySignatures` 原样；按规范排序。
 - 加载结果标记 `migratedFromV1`（是否由 v1 迁移而来，供 CLI 提示）。
 - 只写 v2；`version` 不是 1 或 2 报错。

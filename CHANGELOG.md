@@ -7,6 +7,7 @@
 - `core`：`TempoMap`（由 `Project.tempoMap` 构造）提供 `secondsForTick`、`tickForSeconds`、`framesForTick`、`framesPerTick` 换算，分段常量 tempo，越界钳位/外推，`Frame` 类型别名。
 - `core`：`Editor`（持有权威 `Project`、`version`、undo/redo 栈）提供事务化 `executeBatch(commands, baseVersion)`、快照式 undo/redo（栈上限默认 100）、`CommandResult` 与 `CommandError`；`nextId` 不随 undo/redo 回退。
 - `core`：命令集 A（`commands.hpp`/`commands.cpp`）：轨道 `add_track`/`remove_track`/`set_track_name`/`set_track_channel`、音符 `add_notes`/`remove_notes`/`move_notes`/`set_note_velocity`/`set_note_duration`、控制事件 `add_control_events`/`remove_control_events`/`set_control_event`、时间线 `set_tempo`/`remove_tempo`、`set_time_signature`/`remove_time_signature`、`set_key_signature`/`remove_key_signature`。
+- `core`：命令集 B（`commands.hpp`/`commands.cpp`）：Clip `add_clip`/`remove_clip`/`move_clip`/`resize_clip`、混音 `set_track_gain`/`set_track_pan`/`set_track_mute`/`set_track_solo`、instrument `set_track_instrument`、automation `add_automation_points`/`set_automation_point`/`remove_automation_points`/`remove_automation_lane`。
 
 ### Changed
 

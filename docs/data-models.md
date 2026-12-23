@@ -714,6 +714,6 @@ JSON 字段顺序固定：
 
 ### 8.6 往返与导出
 
-- `midi → Project v2 → JSON v2 → Project v2 → MIDI` 语义一致（绝对 tick 角度）；导入器生成单 Clip，ID 分配顺序同 8.5 节：`t`、`c`、然后按 notes 规范序 `n`、再按 controlEvents 规范序 `e`。
+- `midi → Project v2 → JSON v2 → Project v2 → MIDI` 语义一致（绝对 tick 角度）；导入器生成单 Clip，`startTick` 取该轨最早事件绝对 tick，事件相对 tick，`lengthTicks` 取内容跨度（最大结束 tick − `startTick`，零跨度时为 0，截断到 `0x0FFFFFFF - startTick`；与 8.5 迁移的 0→1 规则不同）；ID 分配顺序同 8.5 节：`t`、`c`、然后按 notes 规范序 `n`、再按 controlEvents 规范序 `e`。
 - 导出 SMF 时，`Note.startTick`、`ControlEvent.tick` 转回绝对 tick = `clip.startTick + event.tick`。
 - 同 tick 导出优先级：轨道名/时间线 meta → 控制事件 → `NoteOn` → `NoteOff`。

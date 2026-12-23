@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <set>
 #include <utility>
 
@@ -517,6 +518,210 @@ void apply(const SetKeySignatureCommand& command, Project& project, CommandResul
 void apply(const RemoveKeySignatureCommand& command, Project& project, CommandResult& result) {
     (void)result;
     removeTimelineEvent(project.keySignatures, command.tick, false, "keySignatures");
+}
+
+void apply(const AddClipCommand& command, Project& project, CommandResult& result) {
+    Track& track = findTrack(project, command.trackId);
+    if (command.startTick < 0) throw CommandError("clip startTick must not be negative");
+    if (command.startTick > kMaxTick) throw CommandError("clip startTick out of range");
+    if (command.lengthTicks < 0) throw CommandError("clip lengthTicks must not be negative");
+    if (command.lengthTicks > kMaxTick - command.startTick) {
+        throw CommandError("clip startTick + lengthTicks exceeds 0x0FFFFFFF");
+    }
+    Clip clip;
+    clip.startTick = command.startTick;
+    clip.lengthTicks = command.lengthTicks;
+    clip.id = allocateId(project, IdKind::Clip);
+    result.createdIds.push_back(clip.id);
+    result.affectedClips += 1;
+    track.clips.push_back(std::move(clip));
+    sortClips(track.clips);
+}
+
+void apply(const RemoveClipCommand& command, Project& project, CommandResult& result) {
+    for (Track& track : project.tracks) {
+        const auto it = std::find_if(track.clips.begin(), track.clips.end(),
+                                     [&](const Clip& clip) { return clip.id == command.clipId; });
+        if (it == track.clips.end()) continue;
+        result.affectedClips += 1;
+        result.affectedNotes += it->notes.size();
+        result.affectedControlEvents += it->controlEvents.size();
+        track.clips.erase(it);
+        return;
+    }
+    throw CommandError("clip '" + command.clipId + "' does not exist");
+}
+
+void apply(const MoveClipCommand& command, Project& project, CommandResult& result) {
+    ClipLocation location = findClip(project, command.clipId);
+    Clip& clip = location.clip;
+    if (command.startTick < 0) throw CommandError("clip startTick must not be negative");
+    if (command.startTick > kMaxTick) throw CommandError("clip startTick out of range");
+    if (clip.lengthTicks > kMaxTick - command.startTick) {
+        throw CommandError("clip startTick + lengthTicks exceeds 0x0FFFFFFF");
+    }
+    // Event ticks are relative to Clip.startTick, so they move with the clip unchanged
+    // (docs/data-models.md 8.2); the new absolute positions must still stay within
+    // kMaxTick (docs/data-models.md 8.4).
+    for (const Note& note : clip.notes) {
+        if (!fitsInClip(command.startTick, note.startTick, note.durationTicks)) {
+            throw CommandError("clip move pushes note out of range");
+        }
+    }
+    for (const ControlEvent& event : clip.controlEvents) {
+        if (event.tick > kMaxTick - command.startTick) {
+            throw CommandError("clip move pushes control event out of range");
+        }
+    }
+    clip.startTick = command.startTick;
+    result.affectedClips += 1;
+    sortClips(location.track.clips);
+}
+
+void apply(const ResizeClipCommand& command, Project& project, CommandResult& result) {
+    ClipLocation location = findClip(project, command.clipId);
+    Clip& clip = location.clip;
+    if (command.lengthTicks < 0) throw CommandError("clip lengthTicks must not be negative");
+    if (command.lengthTicks > kMaxTick - clip.startTick) {
+        throw CommandError("clip startTick + lengthTicks exceeds 0x0FFFFFFF");
+    }
+    // Events still carry clip-relative ticks (docs/data-models.md 8.2), so resizing only
+    // moves the play boundary and leaves out-of-window events intact in the model.
+    clip.lengthTicks = command.lengthTicks;
+    result.affectedClips += 1;
+}
+
+void apply(const SetTrackGainCommand& command, Project& project, CommandResult& result) {
+    Track& track = findTrack(project, command.trackId);
+    if (!std::isfinite(command.value)) throw CommandError("track gain must be finite");
+    track.gain = command.value;
+    ++result.affectedTracks;
+}
+
+void apply(const SetTrackPanCommand& command, Project& project, CommandResult& result) {
+    Track& track = findTrack(project, command.trackId);
+    if (!(command.value >= -1.0 && command.value <= 1.0)) {
+        throw CommandError("track pan out of range -1..1");
+    }
+    track.pan = command.value;
+    ++result.affectedTracks;
+}
+
+void apply(const SetTrackMuteCommand& command, Project& project, CommandResult& result) {
+    Track& track = findTrack(project, command.trackId);
+    track.mute = command.value;
+    ++result.affectedTracks;
+}
+
+void apply(const SetTrackSoloCommand& command, Project& project, CommandResult& result) {
+    Track& track = findTrack(project, command.trackId);
+    track.solo = command.value;
+    ++result.affectedTracks;
+}
+
+void apply(const SetTrackInstrumentCommand& command, Project& project, CommandResult& result) {
+    Track& track = findTrack(project, command.trackId);
+    if (command.instrument.id.empty()) throw CommandError("instrument id must not be empty");
+    if (command.instrument.preset.empty()) throw CommandError("instrument preset must not be empty");
+    track.instrument = command.instrument;
+    ++result.affectedTracks;
+}
+
+void apply(const AddAutomationPointsCommand& command, Project& project, CommandResult& result) {
+    Track& track = findTrack(project, command.trackId);
+    if (!isAutomationParameter(command.parameter)) {
+        throw CommandError("automation parameter must be \"gain\" or \"pan\"");
+    }
+    for (const NewAutomationPoint& point : command.points) {
+        if (point.tick < 0 || point.tick > kMaxTick) {
+            throw CommandError("automation point tick out of range 0..0x0FFFFFFF");
+        }
+        if (!std::isfinite(point.value)) {
+            throw CommandError("automation point value must be finite");
+        }
+    }
+
+    auto laneIt = std::find_if(track.automation.begin(), track.automation.end(),
+                               [&](const AutomationLane& lane) {
+                                   return lane.parameter == command.parameter;
+                               });
+    if (laneIt == track.automation.end()) {
+        AutomationLane lane;
+        lane.id = allocateId(project, IdKind::AutomationLane);
+        lane.parameter = command.parameter;
+        result.createdIds.push_back(lane.id);
+        result.affectedAutomationLanes += 1;
+        track.automation.push_back(std::move(lane));
+        laneIt = std::prev(track.automation.end());
+    }
+
+    // Upserting in input order means a later point at the same tick overwrites an earlier one.
+    std::vector<Tick> writtenTicks;
+    for (const NewAutomationPoint& point : command.points) {
+        auto existing = std::find_if(laneIt->points.begin(), laneIt->points.end(),
+                                     [&](const AutomationPoint& p) { return p.tick == point.tick; });
+        if (existing != laneIt->points.end()) {
+            existing->value = point.value;
+        } else {
+            laneIt->points.push_back(AutomationPoint{point.tick, point.value});
+        }
+        if (std::find(writtenTicks.begin(), writtenTicks.end(), point.tick) == writtenTicks.end()) {
+            writtenTicks.push_back(point.tick);
+        }
+    }
+    result.affectedAutomationPoints += writtenTicks.size();
+    sortAutomationPoints(laneIt->points);
+    sortAutomation(track.automation);
+}
+
+void apply(const SetAutomationPointCommand& command, Project& project, CommandResult& result) {
+    AddAutomationPointsCommand add{command.trackId, command.parameter,
+                                   {NewAutomationPoint{command.tick, command.value}}};
+    apply(add, project, result);
+}
+
+void apply(const RemoveAutomationPointsCommand& command, Project& project, CommandResult& result) {
+    Track& track = findTrack(project, command.trackId);
+    if (!isAutomationParameter(command.parameter)) {
+        throw CommandError("automation parameter must be \"gain\" or \"pan\"");
+    }
+    auto laneIt = std::find_if(track.automation.begin(), track.automation.end(),
+                               [&](const AutomationLane& lane) {
+                                   return lane.parameter == command.parameter;
+                               });
+    if (laneIt == track.automation.end()) {
+        throw CommandError("automation lane '" + command.parameter + "' does not exist");
+    }
+    std::set<Tick> uniqueTicks(command.ticks.begin(), command.ticks.end());
+    for (Tick tick : uniqueTicks) {
+        const auto it = std::find_if(laneIt->points.begin(), laneIt->points.end(),
+                                     [&](const AutomationPoint& point) { return point.tick == tick; });
+        if (it == laneIt->points.end()) {
+            throw CommandError("automation point at tick " + std::to_string(tick) +
+                               " does not exist");
+        }
+    }
+    std::erase_if(laneIt->points, [&](const AutomationPoint& point) {
+        return uniqueTicks.count(point.tick) != 0;
+    });
+    result.affectedAutomationPoints += uniqueTicks.size();
+}
+
+void apply(const RemoveAutomationLaneCommand& command, Project& project, CommandResult& result) {
+    Track& track = findTrack(project, command.trackId);
+    if (!isAutomationParameter(command.parameter)) {
+        throw CommandError("automation parameter must be \"gain\" or \"pan\"");
+    }
+    const auto laneIt = std::find_if(track.automation.begin(), track.automation.end(),
+                                     [&](const AutomationLane& lane) {
+                                         return lane.parameter == command.parameter;
+                                     });
+    if (laneIt == track.automation.end()) {
+        throw CommandError("automation lane '" + command.parameter + "' does not exist");
+    }
+    result.affectedAutomationLanes += 1;
+    result.affectedAutomationPoints += laneIt->points.size();
+    track.automation.erase(laneIt);
 }
 
 }  // namespace daw::core

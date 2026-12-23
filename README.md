@@ -6,7 +6,7 @@
 
 **v0.1.0：MIDI ↔ JSON 双向转换**（已发布）
 
-**v0.2.0：模型地基**（实现中：Project v2 模型、稳定 ID、JSON v2 与 v1 迁移、TempoMap 换算、Editor 事务与 undo/redo、命令集 A（轨道/音符/控制事件/时间线）已完成；命令集 B、查询命令进行中）
+**v0.2.0：模型地基**（实现中：Project v2 模型、稳定 ID、JSON v2 与 v1 迁移、TempoMap 换算、Editor 事务与 undo/redo、命令集 A/B（全部 31 个编辑命令）已完成；查询命令与命令 JSON 进行中）
 
 - SMF（`.mid`，format 0/1）解析为 SMF 原始模型
 - MIDI → `Project`（`ImportReport` 记录转换结果与告警）

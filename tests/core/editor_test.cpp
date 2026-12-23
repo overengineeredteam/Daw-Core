@@ -197,7 +197,7 @@ TEST_CASE(editorNewTransactionClearsRedoStack) {
     CHECK(editor.canRedo());
     const Project before = editor.project();
     CHECK(throwsCommandError([&] {
-        editor.executeBatch(std::vector<EditCommand>{TestCommand{TestCommand::Kind::FailAfterEdit, "Fail"}}, 4);
+        editor.executeBatch(std::vector<EditCommand>{TestCommand{TestCommand::Kind::FailAfterEdit, "Fail"}}, 5);
     }));
     CHECK(editor.canRedo());
     CHECK(editor.project() == before);

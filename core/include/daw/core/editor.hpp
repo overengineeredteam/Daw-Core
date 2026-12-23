@@ -74,9 +74,9 @@ public:
     std::size_t undoLimit() const { return undoLimit_; }
 
     // Runs commands as one transaction. baseVersion must equal version(), otherwise
-    // CommandError is thrown before anything runs. Any command failure throws
-    // CommandError and leaves project, version and both stacks untouched; redo history is
-    // cleared only after the whole batch succeeds.
+    // CommandError is thrown before anything runs. Any command failure (CommandError or
+    // another exception from a command, both propagate unchanged) leaves project, version
+    // and both stacks untouched; redo history is cleared only after the whole batch succeeds.
     CommandResult executeBatch(std::span<const EditCommand> commands, std::uint64_t baseVersion);
 
     // Return false when there is nothing to undo/redo.

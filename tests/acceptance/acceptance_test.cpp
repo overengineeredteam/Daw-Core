@@ -462,7 +462,7 @@ RunResult runEdit(const std::string& name, const fs::path& projectPath, const js
 
 const char* kF1 = "FR-1 SMF parse";
 
-// ---------- v1 midi2json tests (updated to v2 JSON expectations) ----------
+// ---------- midi2json tests ----------
 
 void testFormatAndDivisionErrors() {
     Bytes endTrack;
@@ -3285,7 +3285,7 @@ void testRealMidiFileRoundTrip() {
              fs::exists(editOut) ? readTextFile(editOut) : std::string("<missing>"), text1);
 }
 
-// ---------- Updated v1 CLI usage/count tests ----------
+// ---------- CLI usage/count tests ----------
 
 void testUsageErrors() {
     struct Case {

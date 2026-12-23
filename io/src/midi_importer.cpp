@@ -351,6 +351,14 @@ std::vector<std::uint8_t> encodeTrack(std::vector<OutEvent>& events) {
     return chunk;
 }
 
+// Length needed to cover every event of a clip, in the clip's own timeline.
+Tick clipContentLength(const core::Clip& clip) {
+    Tick end = 0;
+    for (const auto& note : clip.notes) end = std::max(end, note.startTick + note.durationTicks);
+    for (const auto& control : clip.controlEvents) end = std::max(end, control.tick);
+    return end;
+}
+
 }  // namespace
 
 ImportResult importSmf(const SmfFile& smf) {
@@ -455,10 +463,12 @@ ImportResult importSmf(const SmfFile& smf) {
         }
 
         core::Track track;
+        track.id = core::allocateId(project, core::IdKind::Track);
         track.name = smfTrack.name.empty()
                          ? ("Track " + std::to_string(trackIndex + 1))
                          : smfTrack.name;
 
+        std::vector<core::Note> notes;
         for (const auto& temp : tempNotes) {
             const Tick start = convertTick(temp.startTick, smf.ppq, project.ppq);
             Tick end = convertTick(temp.endTick, smf.ppq, project.ppq);
@@ -469,15 +479,38 @@ ImportResult importSmf(const SmfFile& smf) {
             note.channel = temp.channel;
             note.startTick = start;
             note.durationTicks = end - start;
-            track.notes.push_back(note);
+            notes.push_back(note);
         }
+        std::vector<core::ControlEvent> controls;
         for (auto control : tempControls) {
             control.tick = convertTick(control.tick, smf.ppq, project.ppq);
-            track.controlEvents.push_back(control);
+            controls.push_back(control);
         }
+        core::sortNotes(notes);
+        core::sortControlEvents(controls);
 
-        core::sortNotes(track.notes);
-        core::sortControlEvents(track.controlEvents);
+        Tick clipStart = core::kMaxTick;
+        for (const auto& note : notes) clipStart = std::min(clipStart, note.startTick);
+        for (const auto& control : controls) clipStart = std::min(clipStart, control.tick);
+
+        core::Clip clip;
+        clip.id = core::allocateId(project, core::IdKind::Clip);
+        clip.startTick = clipStart;
+        // Source events are absolute; the clip stores them relative to its earliest event.
+        for (auto& note : notes) {
+            note.id = core::allocateId(project, core::IdKind::Note);
+            note.startTick -= clipStart;
+            clip.notes.push_back(std::move(note));
+        }
+        for (auto& control : controls) {
+            control.id = core::allocateId(project, core::IdKind::ControlEvent);
+            control.tick -= clipStart;
+            clip.controlEvents.push_back(std::move(control));
+        }
+        Tick lengthTicks = clipContentLength(clip);
+        if (lengthTicks < 0) lengthTicks = 1;
+        clip.lengthTicks = std::min(lengthTicks, core::kMaxTick - clipStart);
+        track.clips.push_back(std::move(clip));
         project.tracks.push_back(std::move(track));
 
         ++report.dawTracks;
@@ -530,21 +563,29 @@ std::vector<std::uint8_t> exportSmf(const core::Project& project, ExportReport& 
         auto& out = trackEvents[ti];
         addTrackName(out, track.name);
 
-        for (const auto& control : track.controlEvents) addControlEvent(out, control);
-        for (const auto& note : track.notes) {
-            const Tick endTick = note.startTick + note.durationTicks;
-            addChannelEvent(out, note.startTick, 2,
-                {static_cast<std::uint8_t>(0x90 | note.channel),
-                 static_cast<std::uint8_t>(note.pitch),
-                 static_cast<std::uint8_t>(note.velocity)});
-            addChannelEvent(out, endTick, 3,
-                {static_cast<std::uint8_t>(0x80 | note.channel),
-                 static_cast<std::uint8_t>(note.pitch),
-                 0});
+        for (const auto& clip : track.clips) {
+            // Clip events are stored relative to clip.startTick; SMF needs absolute ticks.
+            for (const auto& control : clip.controlEvents) {
+                core::ControlEvent absolute = control;
+                absolute.tick += clip.startTick;
+                addControlEvent(out, absolute);
+                report.controlEvents += 1;
+            }
+            for (const auto& note : clip.notes) {
+                const Tick startTick = clip.startTick + note.startTick;
+                const Tick endTick = startTick + note.durationTicks;
+                addChannelEvent(out, startTick, 2,
+                    {static_cast<std::uint8_t>(0x90 | note.channel),
+                     static_cast<std::uint8_t>(note.pitch),
+                     static_cast<std::uint8_t>(note.velocity)});
+                addChannelEvent(out, endTick, 3,
+                    {static_cast<std::uint8_t>(0x80 | note.channel),
+                     static_cast<std::uint8_t>(note.pitch),
+                     0});
+                report.notes += 1;
+            }
         }
         report.tracks += 1;
-        report.notes += static_cast<int>(track.notes.size());
-        report.controlEvents += static_cast<int>(track.controlEvents.size());
     }
 
     std::vector<std::uint8_t> bytes;

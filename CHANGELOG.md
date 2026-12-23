@@ -5,6 +5,7 @@
 ### Added
 
 - `core`：`TempoMap`（由 `Project.tempoMap` 构造）提供 `secondsForTick`、`tickForSeconds`、`framesForTick`、`framesPerTick` 换算，分段常量 tempo，越界钳位/外推，`Frame` 类型别名。
+- `core`：`Editor`（持有权威 `Project`、`version`、undo/redo 栈）提供事务化 `executeBatch(commands, baseVersion)`、快照式 undo/redo（栈上限默认 100）、`CommandResult` 与 `CommandError`；`nextId` 不随 undo/redo 回退。
 
 ### Changed
 

@@ -98,7 +98,7 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 - 类型 `UpperCamelCase`；函数 `lowerCamelCase`；成员变量尾部下划线；文件名 `snake_case`。
 - 避免 GCC 专有扩展，保证以后 Clang/NDK 能编译。
 - 代码优先直白、可测试；不使用炫技模板；不提前优化。
-- 依赖最小化；当前第三方依赖只有 `nlohmann/json`（3.11.2，MIT，仅 `daw_io` 私有使用）；测试使用项目内置驱动 `tests/test_framework.hpp`。新增任何依赖先走“新依赖”确认。
+- 依赖最小化；当前第三方依赖只有 `nlohmann/json`（3.11.2，MIT，库代码中仅 `daw_io` 私有使用）；测试使用项目内置驱动 `tests/test_framework.hpp`。新增任何依赖先走“新依赖”确认。
 
 ## 构建与验证
 

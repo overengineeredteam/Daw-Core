@@ -1,0 +1,522 @@
+#include "daw/core/commands.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <set>
+#include <utility>
+
+namespace daw::core {
+namespace {
+
+bool fitsInClip(Tick clipStart, Tick relStart, Tick durationTicks) {
+    if (clipStart < 0 || clipStart > kMaxTick) return false;
+    if (relStart < 0 || relStart > kMaxTick - clipStart) return false;
+    return durationTicks >= 0 && durationTicks <= kMaxTick - clipStart - relStart;
+}
+
+void validateChannel(int channel) {
+    if (channel < 0 || channel > 15) {
+        throw CommandError("channel out of range 0..15");
+    }
+}
+
+void validateName(const std::string& name) {
+    if (name.empty()) {
+        throw CommandError("name must not be empty");
+    }
+}
+
+Track& findTrack(Project& project, const std::string& trackId) {
+    for (Track& track : project.tracks) {
+        if (track.id == trackId) return track;
+    }
+    throw CommandError("track '" + trackId + "' does not exist");
+}
+
+struct ClipLocation {
+    Track& track;
+    Clip& clip;
+};
+
+ClipLocation findClip(Project& project, const std::string& clipId) {
+    for (Track& track : project.tracks) {
+        for (Clip& clip : track.clips) {
+            if (clip.id == clipId) return ClipLocation{track, clip};
+        }
+    }
+    throw CommandError("clip '" + clipId + "' does not exist");
+}
+
+// Every ID must belong to the clip; duplicates are tolerated and counted once.
+std::vector<std::string> resolveClipMemberIds(const std::vector<std::string>& ids,
+                                              const auto& container,
+                                              const std::string& clipId,
+                                              const char* kind) {
+    std::set<std::string> unique(ids.begin(), ids.end());
+    for (const std::string& id : unique) {
+        const bool found = std::any_of(container.begin(), container.end(),
+                                       [&](const auto& item) { return item.id == id; });
+        if (!found) {
+            throw CommandError(std::string(kind) + " '" + id + "' does not belong to clip '" +
+                               clipId + "'");
+        }
+    }
+    return std::vector<std::string>(unique.begin(), unique.end());
+}
+
+void eraseIds(auto& container, const std::vector<std::string>& ids) {
+    std::erase_if(container, [&](const auto& item) {
+        return std::find(ids.begin(), ids.end(), item.id) != ids.end();
+    });
+}
+
+void validateNoteForClip(const Note& note, Tick clipStart) {
+    if (note.pitch < 0 || note.pitch > 127) {
+        throw CommandError("note pitch out of range 0..127");
+    }
+    if (note.velocity < 1 || note.velocity > 127) {
+        throw CommandError("note velocity out of range 1..127");
+    }
+    validateChannel(note.channel);
+    if (!fitsInClip(clipStart, note.startTick, note.durationTicks)) {
+        throw CommandError("note startTick/durationTicks out of range for clip");
+    }
+}
+
+bool requiresNumber(ControlEventType type) {
+    return type == ControlEventType::ControlChange || type == ControlEventType::PolyPressure;
+}
+
+bool requiresValue(ControlEventType type) {
+    return type != ControlEventType::ProgramChange;
+}
+
+bool requiresProgram(ControlEventType type) {
+    return type == ControlEventType::ProgramChange;
+}
+
+// Type-specific fields not listed for the type stay 0 in ControlEvent
+// (core/include/daw/core/document.hpp field comments); callers zero them before this check.
+void validateControlEventForClip(const ControlEvent& event, Tick clipStart) {
+    if (event.tick < 0 || !fitsInClip(clipStart, event.tick, 0)) {
+        throw CommandError("control event tick out of range for clip");
+    }
+    validateChannel(event.channel);
+    switch (event.type) {
+        case ControlEventType::ControlChange:
+            if (event.number < 0 || event.number > 127) {
+                throw CommandError("control_change number out of range 0..127");
+            }
+            if (event.value < 0 || event.value > 127) {
+                throw CommandError("control_change value out of range 0..127");
+            }
+            break;
+        case ControlEventType::ProgramChange:
+            if (event.program < 0 || event.program > 127) {
+                throw CommandError("program_change program out of range 0..127");
+            }
+            break;
+        case ControlEventType::PitchBend:
+            if (event.value < 0 || event.value > 16383) {
+                throw CommandError("pitch_bend value out of range 0..16383");
+            }
+            break;
+        case ControlEventType::PolyPressure:
+            if (event.number < 0 || event.number > 127) {
+                throw CommandError("poly_pressure number out of range 0..127");
+            }
+            if (event.value < 0 || event.value > 127) {
+                throw CommandError("poly_pressure value out of range 0..127");
+            }
+            break;
+        case ControlEventType::ChannelPressure:
+            if (event.value < 0 || event.value > 127) {
+                throw CommandError("channel_pressure value out of range 0..127");
+            }
+            break;
+    }
+}
+
+void clearNonApplicableFields(ControlEvent& event) {
+    if (!requiresNumber(event.type)) event.number = 0;
+    if (!requiresValue(event.type)) event.value = 0;
+    if (!requiresProgram(event.type)) event.program = 0;
+}
+
+void validateTimelineTick(Tick tick) {
+    if (tick < 0 || tick > kMaxTick) {
+        throw CommandError("tick out of range 0..0x0FFFFFFF");
+    }
+}
+
+template <typename Event, typename Update>
+void upsertTimelineEvent(std::vector<Event>& events, Tick tick, Update&& update) {
+    for (Event& event : events) {
+        if (event.tick == tick) {
+            update(event);
+            return;
+        }
+    }
+    Event created{};
+    created.tick = tick;
+    update(created);
+    events.push_back(created);
+    std::stable_sort(events.begin(), events.end(),
+                     [](const Event& left, const Event& right) { return left.tick < right.tick; });
+}
+
+// A timeline must keep a tick-0 entry once it has any entry (docs/data-models.md 8.4);
+// commands must not turn a valid project into one validateProject rejects.
+void requireTickZeroEntry(const auto& events, const char* name) {
+    if (!events.empty() && events.front().tick != 0) {
+        throw CommandError(std::string(name) + " must keep an entry at tick 0");
+    }
+}
+
+template <typename Event>
+void removeTimelineEvent(std::vector<Event>& events, Tick tick, bool protectTickZero,
+                         const char* name) {
+    validateTimelineTick(tick);
+    if (protectTickZero && tick == 0) {
+        throw CommandError(std::string(name) + " entry at tick 0 cannot be removed");
+    }
+    const auto it = std::find_if(events.begin(), events.end(),
+                                 [&](const Event& event) { return event.tick == tick; });
+    if (it == events.end()) {
+        throw CommandError(std::string(name) + " entry at tick " + std::to_string(tick) +
+                           " does not exist");
+    }
+    events.erase(it);
+}
+
+}  // namespace
+
+void apply(const TestCommand& command, Project& project, CommandResult& result) {
+    switch (command.kind) {
+        case TestCommand::Kind::FailBeforeEdit:
+            throw CommandError("test command failed before editing");
+        case TestCommand::Kind::AddTrack:
+        case TestCommand::Kind::FailAfterEdit: {
+            validateName(command.name);
+            Track track;
+            track.id = allocateId(project, IdKind::Track);
+            track.name = command.name;
+            project.tracks.push_back(std::move(track));
+            ++result.affectedTracks;
+            result.createdIds.push_back(project.tracks.back().id);
+            if (command.kind == TestCommand::Kind::FailAfterEdit) {
+                throw CommandError("test command failed after editing");
+            }
+            break;
+        }
+    }
+}
+
+void apply(const AddTrackCommand& command, Project& project, CommandResult& result) {
+    validateName(command.name);
+    Track track;
+    if (command.channel) {
+        validateChannel(*command.channel);
+        track.channel = *command.channel;
+    }
+    if (command.gain) {
+        if (!std::isfinite(*command.gain)) throw CommandError("track gain must be finite");
+        track.gain = *command.gain;
+    }
+    if (command.pan) {
+        if (!(*command.pan >= -1.0 && *command.pan <= 1.0)) {
+            throw CommandError("track pan out of range -1..1");
+        }
+        track.pan = *command.pan;
+    }
+    if (command.mute) track.mute = *command.mute;
+    if (command.solo) track.solo = *command.solo;
+    if (command.instrument) {
+        if (command.instrument->id.empty()) {
+            throw CommandError("instrument id must not be empty");
+        }
+        if (command.instrument->preset.empty()) {
+            throw CommandError("instrument preset must not be empty");
+        }
+        track.instrument = *command.instrument;
+    }
+    track.id = allocateId(project, IdKind::Track);
+    track.name = command.name;
+    result.createdIds.push_back(track.id);
+    ++result.affectedTracks;
+    project.tracks.push_back(std::move(track));
+}
+
+void apply(const RemoveTrackCommand& command, Project& project, CommandResult& result) {
+    const auto it = std::find_if(project.tracks.begin(), project.tracks.end(),
+                                 [&](const Track& track) { return track.id == command.trackId; });
+    if (it == project.tracks.end()) {
+        throw CommandError("track '" + command.trackId + "' does not exist");
+    }
+    ++result.affectedTracks;
+    result.affectedClips += it->clips.size();
+    for (const Clip& clip : it->clips) {
+        result.affectedNotes += clip.notes.size();
+        result.affectedControlEvents += clip.controlEvents.size();
+    }
+    result.affectedAutomationLanes += it->automation.size();
+    for (const AutomationLane& lane : it->automation) {
+        result.affectedAutomationPoints += lane.points.size();
+    }
+    project.tracks.erase(it);
+}
+
+void apply(const SetTrackNameCommand& command, Project& project, CommandResult& result) {
+    Track& track = findTrack(project, command.trackId);
+    validateName(command.name);
+    track.name = command.name;
+    ++result.affectedTracks;
+}
+
+void apply(const SetTrackChannelCommand& command, Project& project, CommandResult& result) {
+    Track& track = findTrack(project, command.trackId);
+    validateChannel(command.channel);
+    // Track.channel only seeds new events; existing notes keep their channels
+    // (docs/data-models.md 8.3).
+    track.channel = command.channel;
+    ++result.affectedTracks;
+}
+
+void apply(const AddNotesCommand& command, Project& project, CommandResult& result) {
+    ClipLocation location = findClip(project, command.clipId);
+    Clip& clip = location.clip;
+    std::vector<Note> created;
+    created.reserve(command.notes.size());
+    for (const NewNote& input : command.notes) {
+        Note note;
+        note.pitch = input.pitch;
+        note.velocity = input.velocity;
+        note.channel = input.channel.value_or(location.track.channel);
+        note.startTick = input.startTick;
+        note.durationTicks = input.durationTicks;
+        validateNoteForClip(note, clip.startTick);
+        created.push_back(std::move(note));
+    }
+    for (Note& note : created) {
+        note.id = allocateId(project, IdKind::Note);
+        result.createdIds.push_back(note.id);
+        clip.notes.push_back(std::move(note));
+    }
+    result.affectedNotes += created.size();
+    sortNotes(clip.notes);
+}
+
+void apply(const RemoveNotesCommand& command, Project& project, CommandResult& result) {
+    ClipLocation location = findClip(project, command.clipId);
+    Clip& clip = location.clip;
+    const std::vector<std::string> ids =
+        resolveClipMemberIds(command.noteIds, clip.notes, clip.id, "note");
+    eraseIds(clip.notes, ids);
+    result.affectedNotes += ids.size();
+}
+
+void apply(const MoveNotesCommand& command, Project& project, CommandResult& result) {
+    ClipLocation location = findClip(project, command.clipId);
+    Clip& clip = location.clip;
+    const std::vector<std::string> ids =
+        resolveClipMemberIds(command.noteIds, clip.notes, clip.id, "note");
+    // Bounds the sum below so the int64 addition cannot overflow; anything larger could
+    // not land inside the clip anyway.
+    if (command.deltaTicks < -kMaxTick || command.deltaTicks > kMaxTick) {
+        throw CommandError("deltaTicks out of range");
+    }
+    for (const std::string& id : ids) {
+        const auto it = std::find_if(clip.notes.begin(), clip.notes.end(),
+                                     [&](const Note& note) { return note.id == id; });
+        const Tick newStart = it->startTick + command.deltaTicks;
+        if (!fitsInClip(clip.startTick, newStart, it->durationTicks)) {
+            throw CommandError("note '" + id + "' would fall outside clip tick range after move");
+        }
+    }
+    for (const std::string& id : ids) {
+        auto it = std::find_if(clip.notes.begin(), clip.notes.end(),
+                               [&](const Note& note) { return note.id == id; });
+        it->startTick += command.deltaTicks;
+    }
+    result.affectedNotes += ids.size();
+    sortNotes(clip.notes);
+}
+
+void apply(const SetNoteVelocityCommand& command, Project& project, CommandResult& result) {
+    ClipLocation location = findClip(project, command.clipId);
+    Clip& clip = location.clip;
+    const std::vector<std::string> ids =
+        resolveClipMemberIds(command.noteIds, clip.notes, clip.id, "note");
+    if (command.value < 1 || command.value > 127) {
+        throw CommandError("note velocity out of range 1..127");
+    }
+    for (Note& note : clip.notes) {
+        if (std::find(ids.begin(), ids.end(), note.id) != ids.end()) {
+            note.velocity = command.value;
+        }
+    }
+    result.affectedNotes += ids.size();
+    sortNotes(clip.notes);
+}
+
+void apply(const SetNoteDurationCommand& command, Project& project, CommandResult& result) {
+    ClipLocation location = findClip(project, command.clipId);
+    Clip& clip = location.clip;
+    const std::vector<std::string> ids =
+        resolveClipMemberIds(command.noteIds, clip.notes, clip.id, "note");
+    for (const std::string& id : ids) {
+        const auto it = std::find_if(clip.notes.begin(), clip.notes.end(),
+                                     [&](const Note& note) { return note.id == id; });
+        if (!fitsInClip(clip.startTick, it->startTick, command.durationTicks)) {
+            throw CommandError("note '" + id + "' duration out of range for clip");
+        }
+    }
+    for (Note& note : clip.notes) {
+        if (std::find(ids.begin(), ids.end(), note.id) != ids.end()) {
+            note.durationTicks = command.durationTicks;
+        }
+    }
+    result.affectedNotes += ids.size();
+    sortNotes(clip.notes);
+}
+
+void apply(const AddControlEventsCommand& command, Project& project, CommandResult& result) {
+    ClipLocation location = findClip(project, command.clipId);
+    Clip& clip = location.clip;
+    std::vector<ControlEvent> created;
+    created.reserve(command.events.size());
+    for (const NewControlEvent& input : command.events) {
+        ControlEvent event;
+        event.tick = input.tick;
+        event.type = input.type;
+        event.channel = input.channel;
+        if (requiresNumber(event.type)) {
+            if (!input.number) throw CommandError("control event number is required for its type");
+            event.number = *input.number;
+        }
+        if (requiresValue(event.type)) {
+            if (!input.value) throw CommandError("control event value is required for its type");
+            event.value = *input.value;
+        }
+        if (requiresProgram(event.type)) {
+            if (!input.program) throw CommandError("control event program is required for its type");
+            event.program = *input.program;
+        }
+        clearNonApplicableFields(event);
+        validateControlEventForClip(event, clip.startTick);
+        created.push_back(event);
+    }
+    for (ControlEvent& event : created) {
+        event.id = allocateId(project, IdKind::ControlEvent);
+        result.createdIds.push_back(event.id);
+        clip.controlEvents.push_back(std::move(event));
+    }
+    result.affectedControlEvents += created.size();
+    sortControlEvents(clip.controlEvents);
+}
+
+void apply(const RemoveControlEventsCommand& command, Project& project, CommandResult& result) {
+    ClipLocation location = findClip(project, command.clipId);
+    Clip& clip = location.clip;
+    const std::vector<std::string> ids =
+        resolveClipMemberIds(command.eventIds, clip.controlEvents, clip.id, "control event");
+    eraseIds(clip.controlEvents, ids);
+    result.affectedControlEvents += ids.size();
+}
+
+void apply(const SetControlEventCommand& command, Project& project, CommandResult& result) {
+    ClipLocation location = findClip(project, command.clipId);
+    Clip& clip = location.clip;
+    const auto it = std::find_if(clip.controlEvents.begin(), clip.controlEvents.end(),
+                                 [&](const ControlEvent& event) { return event.id == command.eventId; });
+    if (it == clip.controlEvents.end()) {
+        throw CommandError("control event '" + command.eventId + "' does not belong to clip '" +
+                           clip.id + "'");
+    }
+    ControlEvent updated = *it;
+    const bool typeChanged = command.type && *command.type != updated.type;
+    if (command.type) updated.type = *command.type;
+    if (typeChanged) {
+        // Fields specific to the old type are dropped; the new type's required fields must
+        // come from this command's args (docs/requirements.md v0.2.0 FR-3).
+        updated.number = 0;
+        updated.value = 0;
+        updated.program = 0;
+        if (requiresNumber(updated.type) && !command.number) {
+            throw CommandError("control event number is required when changing to this type");
+        }
+        if (requiresValue(updated.type) && !command.value) {
+            throw CommandError("control event value is required when changing to this type");
+        }
+        if (requiresProgram(updated.type) && !command.program) {
+            throw CommandError("control event program is required when changing to this type");
+        }
+    }
+    if (command.tick) updated.tick = *command.tick;
+    if (command.channel) updated.channel = *command.channel;
+    if (command.number) updated.number = *command.number;
+    if (command.value) updated.value = *command.value;
+    if (command.program) updated.program = *command.program;
+    clearNonApplicableFields(updated);
+    validateControlEventForClip(updated, clip.startTick);
+    *it = updated;
+    result.affectedControlEvents += 1;
+    sortControlEvents(clip.controlEvents);
+}
+
+void apply(const SetTempoCommand& command, Project& project, CommandResult& result) {
+    (void)result;
+    validateTimelineTick(command.tick);
+    if (command.microsecondsPerQuarter < 1 || command.microsecondsPerQuarter > 0xFFFFFF) {
+        throw CommandError("microsecondsPerQuarter out of range 1..0xFFFFFF");
+    }
+    upsertTimelineEvent(project.tempoMap, command.tick,
+                        [&](TempoEvent& event) { event.microsecondsPerQuarter = command.microsecondsPerQuarter; });
+    requireTickZeroEntry(project.tempoMap, "tempoMap");
+}
+
+void apply(const RemoveTempoCommand& command, Project& project, CommandResult& result) {
+    (void)result;
+    removeTimelineEvent(project.tempoMap, command.tick, true, "tempoMap");
+}
+
+void apply(const SetTimeSignatureCommand& command, Project& project, CommandResult& result) {
+    (void)result;
+    validateTimelineTick(command.tick);
+    if (command.numerator < 1 || command.numerator > 255) {
+        throw CommandError("time signature numerator out of range 1..255");
+    }
+    if (command.denominator < 1 || command.denominator > 32768 ||
+        (command.denominator & (command.denominator - 1)) != 0) {
+        throw CommandError("time signature denominator must be a power of two in 1..32768");
+    }
+    upsertTimelineEvent(project.timeSignatures, command.tick, [&](TimeSignatureEvent& event) {
+        event.numerator = command.numerator;
+        event.denominator = command.denominator;
+    });
+    requireTickZeroEntry(project.timeSignatures, "timeSignatures");
+}
+
+void apply(const RemoveTimeSignatureCommand& command, Project& project, CommandResult& result) {
+    (void)result;
+    removeTimelineEvent(project.timeSignatures, command.tick, true, "timeSignatures");
+}
+
+void apply(const SetKeySignatureCommand& command, Project& project, CommandResult& result) {
+    (void)result;
+    validateTimelineTick(command.tick);
+    if (command.sharpsFlats < -7 || command.sharpsFlats > 7) {
+        throw CommandError("key signature sharpsFlats out of range -7..7");
+    }
+    upsertTimelineEvent(project.keySignatures, command.tick, [&](KeySignatureEvent& event) {
+        event.sharpsFlats = command.sharpsFlats;
+        event.minor = command.minor;
+    });
+}
+
+void apply(const RemoveKeySignatureCommand& command, Project& project, CommandResult& result) {
+    (void)result;
+    removeTimelineEvent(project.keySignatures, command.tick, false, "keySignatures");
+}
+
+}  // namespace daw::core

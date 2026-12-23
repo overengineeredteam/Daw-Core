@@ -5,29 +5,6 @@
 
 namespace daw::core {
 
-void apply(const TestCommand& command, Project& project, CommandResult& result) {
-    switch (command.kind) {
-        case TestCommand::Kind::FailBeforeEdit:
-            throw CommandError("test command failed before editing");
-        case TestCommand::Kind::AddTrack:
-        case TestCommand::Kind::FailAfterEdit: {
-            if (command.name.empty()) {
-                throw CommandError("track name must not be empty");
-            }
-            Track track;
-            track.id = allocateId(project, IdKind::Track);
-            track.name = command.name;
-            project.tracks.push_back(std::move(track));
-            ++result.affectedTracks;
-            result.createdIds.push_back(project.tracks.back().id);
-            if (command.kind == TestCommand::Kind::FailAfterEdit) {
-                throw CommandError("test command failed after editing");
-            }
-            break;
-        }
-    }
-}
-
 Editor::Editor(Project project, std::size_t undoLimit)
     : project_(std::move(project)), undoLimit_(undoLimit) {}
 

@@ -131,5 +131,5 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
   - `daw_cli`：`midi2json`、`json2midi`
   - `daw_tests`：53 个测试覆盖 core / smf reader / importer / json / exporter / cli / 往返
 - 2026-12-22：整体范围与路线已确定，见 `docs/roadmap.md`。`daw-core` 仅负责 C++ 核心库（不含 Android 壳、UI、语音前端）；下一版本 v0.2.0 为“模型地基”。
-- 2026-12-22：v0.2.0 模型地基设计文档（`docs/decisions/0001-model-v2-decisions.md`、`docs/data-models.md` 第 8 节、`docs/requirements.md` v0.2.0 节、`docs/backlog.md` M-1..M-9）已合并进 `main`，待负责人确认冻结；尚未实现。
+- 2026-12-22：v0.2.0 模型地基设计文档（`docs/decisions/0001-model-v2-decisions.md`、`docs/data-models.md` 第 8 节、`docs/requirements.md` v0.2.0 节、`docs/backlog.md` M-1..M-9）已合并进 `main` 并于 2026-12-23 冻结；尚未实现。
 - 尚未实现：Clip、稳定 ID、编辑器命令与 undo、离线引擎、实时播放、Android 后端、UI。

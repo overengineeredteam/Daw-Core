@@ -16,19 +16,19 @@
 | T-7 | 往返测试 | v0.1.0 FR-6 | 完成 |
 | T-8 | 独立子 agent 黑盒验收测试 | 全部 | 完成 |
 
-## v0.2.0：模型地基（规划）
+## v0.2.0：模型地基（已冻结，待实现）
+
+任务按“每个 PR 合入后 CI 仍能通过”切分：替换 Project 模型必须与 JSON v2、io/cli 适配、现有测试更新在同一个 PR 完成，因此合成 M-1。
 
 | 编号 | 任务 | 需求 | 依赖 | 状态 |
 |---|---|---|---|---|
-| M-1 | Project v2 数据结构类型定义（Clip、混音字段、instrument、automation、`nextId`）与校验辅助 | v0.2.0 FR-1 | — | 待开始 |
-| M-2 | 稳定 ID 生成与加载校验 | v0.2.0 FR-1 | M-1 | 待开始 |
-| M-3 | JSON v2 读写 + v1→v2 迁移 | v0.2.0 FR-7 | M-1, M-2 | 待开始 |
-| M-4 | TempoMap 换算（tick↔秒↔样本） | v0.2.0 FR-6 | M-1 | 待开始 |
-| M-5 | Editor：事务、快照 undo/redo、`baseVersion` | v0.2.0 FR-2 | M-1, M-2 | 待开始 |
-| M-6 | 命令集 A：轨道/音符/控制事件/时间线 | v0.2.0 FR-3 | M-5 | 待开始 |
-| M-7 | 命令集 B：Clip/混音/instrument/automation | v0.2.0 FR-3 | M-5 | 待开始 |
-| M-8 | 查询接口 + 命令 JSON + CLI（edit/show/notes/controls）+ v0.1.0 适配 | v0.2.0 FR-4, FR-5, FR-8 | M-3, M-6, M-7 | 待开始 |
-| M-9 | 独立黑盒验收测试更新到 v2 | 全部 | M-8 | 待开始 |
+| M-1 | v0.2.0 地基：Project v2 数据结构、稳定 ID、JSON v2 读写与 v1→v2 迁移、io/cli 适配、现有测试更新 | v0.2.0 FR-1, FR-7, FR-8（测试适配部分） | — | 待开始 |
+| M-2 | TempoMap 换算（tick↔秒↔样本） | v0.2.0 FR-6 | M-1 | 待开始 |
+| M-3 | Editor：事务、快照 undo/redo、`baseVersion` | v0.2.0 FR-2 | M-1 | 待开始 |
+| M-4 | 命令集 A：轨道、音符、控制事件、时间线 | v0.2.0 FR-3 | M-3 | 待开始 |
+| M-5 | 命令集 B：Clip、混音、instrument、automation | v0.2.0 FR-3 | M-3 | 待开始 |
+| M-6 | 查询接口、命令 JSON、CLI（edit/show/notes/controls）、`midi2json`/`json2midi` 输出 v2、`鸟之诗.mid` 往返 | v0.2.0 FR-4, FR-5, FR-8 | M-1, M-4, M-5 | 待开始 |
+| M-7 | 独立黑盒验收套件更新到 v2 | v0.2.0 FR-7, FR-8 | M-6 | 待开始 |
 
 ## 后续版本
 

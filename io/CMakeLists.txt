@@ -2,6 +2,8 @@ add_library(daw_io STATIC
     src/smf_reader.cpp
     src/midi_importer.cpp
     src/project_json.cpp
+    src/command_json.cpp
+    src/query_json.cpp
 )
 
 target_include_directories(daw_io PUBLIC

@@ -2,6 +2,7 @@ add_library(daw_core STATIC
     src/commands.cpp
     src/document.cpp
     src/editor.cpp
+    src/query.cpp
     src/tempo_map.cpp
 )
 

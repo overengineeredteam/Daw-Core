@@ -1,0 +1,614 @@
+#include "test_framework.hpp"
+
+#include "daw/core/commands.hpp"
+#include "daw/core/document.hpp"
+#include "daw/core/editor.hpp"
+#include "daw/io/command_json.hpp"
+#include "daw/io/project_json.hpp"
+#include "daw/core/query.hpp"
+#include "daw/io/query_json.hpp"
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+using namespace daw::core;
+using namespace daw::io;
+using namespace daw::test;
+
+namespace {
+
+// Valid project: tempo/4-4 at tick 0, key 0/0; track t1 (channel 0) with clip c2
+// (start 0, length 480), note n3 and CC event e4; nextId is 5.
+Project makeProject() {
+    Project project;
+    project.tempoMap = {TempoEvent{0, 500000}};
+    project.timeSignatures = {TimeSignatureEvent{0, 4, 4}};
+    project.keySignatures = {KeySignatureEvent{0, 0, false}};
+    Track track;
+    track.id = allocateId(project, IdKind::Track);
+    track.name = "Piano";
+    Clip clip;
+    clip.id = allocateId(project, IdKind::Clip);
+    clip.startTick = 0;
+    clip.lengthTicks = 480;
+    clip.notes.push_back(Note{allocateId(project, IdKind::Note), 60, 100, 0, 0, 240});
+    clip.controlEvents.push_back(
+        ControlEvent{allocateId(project, IdKind::ControlEvent), 0, ControlEventType::ControlChange,
+                     0, 7, 100, 0});
+    track.clips.push_back(std::move(clip));
+    project.tracks.push_back(std::move(track));
+    return project;
+}
+
+std::string wrap(std::string_view commands, std::uint64_t baseVersion = 0,
+                 std::string_view schema = "1") {
+    return "{\"schema\":" + std::string(schema) + ",\"baseVersion\":" +
+           std::to_string(baseVersion) + ",\"commands\":[" + std::string(commands) + "]}";
+}
+
+template <typename Fn>
+bool throwsCommandJsonError(Fn&& fn) {
+    try {
+        fn();
+    } catch (const CommandJsonError&) {
+        return true;
+    }
+    return false;
+}
+
+// Runs a command file through Editor and returns the resulting project.
+Project applyJson(const Project& project, std::string_view json) {
+    Editor editor(project);
+    const CommandBatch batch = CommandJson::parse(json);
+    editor.executeBatch(batch.commands, batch.baseVersion);
+    return editor.project();
+}
+
+// Same commands executed directly through the C++ API.
+Project applyDirect(const Project& project, std::vector<EditCommand> commands) {
+    Editor editor(project);
+    editor.executeBatch(commands, 0);
+    return editor.project();
+}
+
+void expectParseError(std::string_view json, const char* label) {
+    const bool threw = throwsCommandJsonError([&] { (void)CommandJson::parse(json); });
+    if (!threw) throw Failure(std::string("expected CommandJsonError for: ") + label);
+}
+
+}  // namespace
+
+TEST_CASE(commandJsonParsesAllThirtyOneOps) {
+    const std::string commands = R"(
+        {"op":"add_track","args":{"name":"Lead","channel":2,"gain":0.5,"pan":-0.25,"mute":true,"solo":false,"instrument":{"id":"builtin.synth","preset":"lead"}}},
+        {"op":"remove_track","args":{"trackId":"t1"}},
+        {"op":"set_track_name","args":{"trackId":"t1","name":"Renamed"}},
+        {"op":"set_track_channel","args":{"trackId":"t1","channel":3}},
+        {"op":"set_track_instrument","args":{"trackId":"t1","instrument":{"id":"x","preset":"y"}}},
+        {"op":"set_track_gain","args":{"trackId":"t1","value":0.75}},
+        {"op":"set_track_pan","args":{"trackId":"t1","value":0.5}},
+        {"op":"set_track_mute","args":{"trackId":"t1","value":true}},
+        {"op":"set_track_solo","args":{"trackId":"t1","value":true}},
+        {"op":"add_clip","args":{"trackId":"t1","startTick":100,"lengthTicks":200}},
+        {"op":"remove_clip","args":{"clipId":"c2"}},
+        {"op":"move_clip","args":{"clipId":"c2","startTick":50}},
+        {"op":"resize_clip","args":{"clipId":"c2","lengthTicks":300}},
+        {"op":"add_notes","args":{"clipId":"c2","notes":[{"pitch":60,"velocity":100,"channel":1,"startTick":0,"durationTicks":10},{"pitch":61,"velocity":90,"startTick":5,"durationTicks":5}]}},
+        {"op":"remove_notes","args":{"clipId":"c2","noteIds":["n3"]}},
+        {"op":"move_notes","args":{"clipId":"c2","noteIds":["n3"],"deltaTicks":-5}},
+        {"op":"set_note_velocity","args":{"clipId":"c2","noteIds":["n3"],"value":80}},
+        {"op":"set_note_duration","args":{"clipId":"c2","noteIds":["n3"],"durationTicks":100}},
+        {"op":"add_control_events","args":{"clipId":"c2","events":[{"tick":0,"type":"control_change","channel":0,"number":7,"value":100},{"tick":0,"type":"program_change","channel":0,"program":3},{"tick":0,"type":"pitch_bend","channel":0,"value":8192},{"tick":0,"type":"poly_pressure","channel":0,"number":60,"value":10},{"tick":0,"type":"channel_pressure","channel":0,"value":20}]}},
+        {"op":"remove_control_events","args":{"clipId":"c2","eventIds":["e4"]}},
+        {"op":"set_control_event","args":{"clipId":"c2","eventId":"e4","tick":10,"type":"pitch_bend","channel":1,"value":0}},
+        {"op":"set_tempo","args":{"tick":0,"microsecondsPerQuarter":600000}},
+        {"op":"remove_tempo","args":{"tick":960}},
+        {"op":"set_time_signature","args":{"tick":0,"numerator":3,"denominator":4}},
+        {"op":"remove_time_signature","args":{"tick":960}},
+        {"op":"set_key_signature","args":{"tick":0,"sharpsFlats":-3,"minor":true}},
+        {"op":"remove_key_signature","args":{"tick":0}},
+        {"op":"add_automation_points","args":{"trackId":"t1","parameter":"gain","points":[{"tick":0,"value":1.0},{"tick":100,"value":0.5}]}},
+        {"op":"set_automation_point","args":{"trackId":"t1","parameter":"pan","tick":0,"value":-0.5}},
+        {"op":"remove_automation_points","args":{"trackId":"t1","parameter":"gain","ticks":[0]}},
+        {"op":"remove_automation_lane","args":{"trackId":"t1","parameter":"pan"}}
+    )";
+    const CommandBatch batch = CommandJson::parse(wrap(commands));
+    CHECK(batch.baseVersion == 0U);
+    CHECK(batch.commands.size() == 31U);
+}
+
+TEST_CASE(commandJsonMapsAddTrackFieldsAndDefaults) {
+    const Project base = makeProject();
+    const std::string full = wrap(R"({"op":"add_track","args":{"name":"Lead","channel":2,
+        "gain":0.5,"pan":-0.25,"mute":true,"solo":true,
+        "instrument":{"id":"ext.sampler","preset":"lead"}}})");
+    const Project withOptions = applyJson(base, full);
+    const Track& created = withOptions.tracks.back();
+    CHECK(withOptions.tracks.size() == 2U);
+    CHECK(created.id == "t5");
+    CHECK(created.name == "Lead");
+    CHECK(created.channel == 2);
+    CHECK(created.gain == 0.5);
+    CHECK(created.pan == -0.25);
+    CHECK(created.mute == true);
+    CHECK(created.solo == true);
+    CHECK(created.route == "master");
+    CHECK(created.instrument == (Instrument{"ext.sampler", "lead"}));
+
+    const Project minimal = applyJson(base, wrap(R"({"op":"add_track","args":{"name":"Min"}})"));
+    const Track& plain = minimal.tracks.back();
+    CHECK(plain.channel == 0);
+    CHECK(plain.gain == 1.0);
+    CHECK(plain.pan == 0.0);
+    CHECK(plain.mute == false);
+    CHECK(plain.solo == false);
+    CHECK(plain.instrument == (Instrument{Instrument::kDefaultId, Instrument::kDefaultPreset}));
+}
+
+TEST_CASE(commandJsonMapsEditorialCommandsCorrectly) {
+    const Project base = makeProject();
+    const Project result = applyJson(base, wrap(R"(
+        {"op":"set_track_name","args":{"trackId":"t1","name":"Keys"}},
+        {"op":"set_track_channel","args":{"trackId":"t1","channel":4}},
+        {"op":"set_track_gain","args":{"trackId":"t1","value":0.25}},
+        {"op":"set_track_pan","args":{"trackId":"t1","value":1.0}},
+        {"op":"set_track_mute","args":{"trackId":"t1","value":true}},
+        {"op":"set_track_solo","args":{"trackId":"t1","value":false}},
+        {"op":"set_track_instrument","args":{"trackId":"t1","instrument":{"id":"a","preset":"b"}}},
+        {"op":"add_clip","args":{"trackId":"t1","startTick":960,"lengthTicks":480}},
+        {"op":"add_notes","args":{"clipId":"c5","notes":[{"pitch":72,"velocity":64,"startTick":10,"durationTicks":20}]}}
+    )"));
+    const Track& track = result.tracks[0];
+    CHECK(track.name == "Keys");
+    CHECK(track.channel == 4);
+    CHECK(track.gain == 0.25);
+    CHECK(track.pan == 1.0);
+    CHECK(track.mute == true);
+    CHECK(track.solo == false);
+    CHECK(track.instrument == (Instrument{"a", "b"}));
+    CHECK(track.clips.size() == 2U);
+    const Clip& added = track.clips[1];
+    CHECK(added.id == "c5");
+    CHECK(added.startTick == 960);
+    CHECK(added.lengthTicks == 480);
+    CHECK(added.notes.size() == 1U);
+    // The omitted note channel falls back to the owning track's channel.
+    CHECK(added.notes[0].channel == 4);
+    CHECK(added.notes[0].id == "n6");
+
+    const Project moved = applyJson(base, wrap(R"(
+        {"op":"move_clip","args":{"clipId":"c2","startTick":100}},
+        {"op":"resize_clip","args":{"clipId":"c2","lengthTicks":50}}
+    )"));
+    CHECK(moved.tracks[0].clips[0].startTick == 100);
+    CHECK(moved.tracks[0].clips[0].lengthTicks == 50);
+
+    const Project notes = applyJson(base, wrap(R"(
+        {"op":"add_notes","args":{"clipId":"c2","notes":[{"pitch":62,"velocity":90,"startTick":100,"durationTicks":50}]}},
+        {"op":"move_notes","args":{"clipId":"c2","noteIds":["n5"],"deltaTicks":10}},
+        {"op":"set_note_velocity","args":{"clipId":"c2","noteIds":["n5"],"value":70}},
+        {"op":"set_note_duration","args":{"clipId":"c2","noteIds":["n5"],"durationTicks":30}}
+    )"));
+    const Note& edited = notes.tracks[0].clips[0].notes[1];
+    CHECK(edited.id == "n5");
+    CHECK(edited.startTick == 110);
+    CHECK(edited.velocity == 70);
+    CHECK(edited.durationTicks == 30);
+
+    const Project removed = applyJson(base, wrap(R"(
+        {"op":"remove_notes","args":{"clipId":"c2","noteIds":["n3"]}},
+        {"op":"remove_control_events","args":{"clipId":"c2","eventIds":["e4"]}}
+    )"));
+    CHECK(removed.tracks[0].clips[0].notes.empty());
+    CHECK(removed.tracks[0].clips[0].controlEvents.empty());
+}
+
+TEST_CASE(commandJsonMapsControlEventCommands) {
+    const Project base = makeProject();
+    const Project added = applyJson(base, wrap(R"(
+        {"op":"add_control_events","args":{"clipId":"c2","events":[
+            {"tick":0,"type":"control_change","channel":0,"number":7,"value":100},
+            {"tick":0,"type":"program_change","channel":0,"program":3},
+            {"tick":0,"type":"pitch_bend","channel":0,"value":8192},
+            {"tick":0,"type":"poly_pressure","channel":0,"number":60,"value":10},
+            {"tick":0,"type":"channel_pressure","channel":0,"value":20}
+        ]}}
+    )"));
+    const auto& events = added.tracks[0].clips[0].controlEvents;
+    CHECK(events.size() == 6U);
+    // Canonical order: the existing CC and the new CC share tick 0, then the other types
+    // follow in type order (program_change, pitch_bend, poly_pressure, channel_pressure).
+    CHECK(events[0].type == ControlEventType::ControlChange);
+    CHECK(events[0].id == "e4");
+    CHECK(events[1].type == ControlEventType::ControlChange);
+    CHECK(events[1].number == 7);
+    CHECK(events[1].value == 100);
+    CHECK(events[2].type == ControlEventType::ProgramChange);
+    CHECK(events[2].program == 3);
+    CHECK(events[3].type == ControlEventType::PitchBend);
+    CHECK(events[3].value == 8192);
+    CHECK(events[4].type == ControlEventType::PolyPressure);
+    CHECK(events[4].number == 60);
+    CHECK(events[4].value == 10);
+    CHECK(events[5].type == ControlEventType::ChannelPressure);
+    CHECK(events[5].value == 20);
+
+    const Project changed = applyJson(base, wrap(R"(
+        {"op":"set_control_event","args":{"clipId":"c2","eventId":"e4","tick":10,"type":"pitch_bend","channel":1,"value":0}}
+    )"));
+    const ControlEvent& event = changed.tracks[0].clips[0].controlEvents[0];
+    CHECK(event.id == "e4");
+    CHECK(event.tick == 10);
+    CHECK(event.type == ControlEventType::PitchBend);
+    CHECK(event.channel == 1);
+    CHECK(event.value == 0);
+    // Fields belonging to the old type are cleared on a type change.
+    CHECK(event.number == 0);
+    CHECK(event.program == 0);
+
+    const Project partial = applyJson(base, wrap(R"(
+        {"op":"set_control_event","args":{"clipId":"c2","eventId":"e4","value":55}}
+    )"));
+    const ControlEvent& kept = partial.tracks[0].clips[0].controlEvents[0];
+    CHECK(kept.type == ControlEventType::ControlChange);
+    CHECK(kept.number == 7);
+    CHECK(kept.value == 55);
+}
+
+TEST_CASE(commandJsonMapsTimelineCommands) {
+    const Project base = makeProject();
+    const Project result = applyJson(base, wrap(R"(
+        {"op":"set_tempo","args":{"tick":960,"microsecondsPerQuarter":600000}},
+        {"op":"set_time_signature","args":{"tick":1920,"numerator":3,"denominator":8}},
+        {"op":"set_key_signature","args":{"tick":480,"sharpsFlats":-3,"minor":true}},
+        {"op":"remove_key_signature","args":{"tick":0}}
+    )"));
+    CHECK((result.tempoMap == std::vector<TempoEvent>{{0, 500000}, {960, 600000}}));
+    CHECK((result.timeSignatures ==
+           std::vector<TimeSignatureEvent>{{0, 4, 4}, {1920, 3, 8}}));
+    CHECK((result.keySignatures == std::vector<KeySignatureEvent>{{480, -3, true}}));
+
+    const Project upserted = applyJson(base, wrap(R"(
+        {"op":"set_tempo","args":{"tick":0,"microsecondsPerQuarter":600000}},
+        {"op":"set_time_signature","args":{"tick":0,"numerator":3,"denominator":4}}
+    )"));
+    CHECK((upserted.tempoMap == std::vector<TempoEvent>{{0, 600000}}));
+    CHECK((upserted.timeSignatures == std::vector<TimeSignatureEvent>{{0, 3, 4}}));
+}
+
+TEST_CASE(commandJsonMapsAutomationCommands) {
+    const Project base = makeProject();
+    const Project result = applyJson(base, wrap(R"(
+        {"op":"add_automation_points","args":{"trackId":"t1","parameter":"gain","points":[{"tick":100,"value":0.5},{"tick":0,"value":1.0}]}},
+        {"op":"set_automation_point","args":{"trackId":"t1","parameter":"pan","tick":0,"value":-1.0}},
+        {"op":"remove_automation_points","args":{"trackId":"t1","parameter":"gain","ticks":[100]}}
+    )"));
+    const Track& track = result.tracks[0];
+    CHECK(track.automation.size() == 2U);
+    CHECK(track.automation[0].parameter == "gain");
+    CHECK((track.automation[0].points == std::vector<AutomationPoint>{{0, 1.0}}));
+    CHECK(track.automation[1].parameter == "pan");
+    CHECK((track.automation[1].points == std::vector<AutomationPoint>{{0, -1.0}}));
+
+    const Project laneRemoved = applyJson(base, wrap(R"(
+        {"op":"add_automation_points","args":{"trackId":"t1","parameter":"gain","points":[{"tick":0,"value":1.0}]}},
+        {"op":"remove_automation_lane","args":{"trackId":"t1","parameter":"gain"}}
+    )"));
+    CHECK(laneRemoved.tracks[0].automation.empty());
+}
+
+TEST_CASE(commandJsonRoundTripMatchesDirectExecution) {
+    const Project base = makeProject();
+    const std::string commands = R"(
+        {"op":"add_track","args":{"name":"Lead","channel":2,"gain":0.5,"pan":-0.25,"mute":true,"solo":false,"instrument":{"id":"builtin.synth","preset":"lead"}}},
+        {"op":"set_track_channel","args":{"trackId":"t1","channel":1}},
+        {"op":"add_clip","args":{"trackId":"t5","startTick":100,"lengthTicks":1000}},
+        {"op":"add_notes","args":{"clipId":"c6","notes":[{"pitch":72,"velocity":100,"startTick":0,"durationTicks":100},{"pitch":76,"velocity":80,"channel":3,"startTick":50,"durationTicks":50}]}},
+        {"op":"add_control_events","args":{"clipId":"c6","events":[{"tick":0,"type":"program_change","channel":2,"program":5},{"tick":10,"type":"control_change","channel":2,"number":7,"value":90},{"tick":20,"type":"pitch_bend","channel":2,"value":16383}]}},
+        {"op":"add_automation_points","args":{"trackId":"t5","parameter":"gain","points":[{"tick":0,"value":1.0},{"tick":500,"value":0.5}]}},
+        {"op":"set_automation_point","args":{"trackId":"t1","parameter":"pan","tick":0,"value":0.25}},
+        {"op":"set_tempo","args":{"tick":960,"microsecondsPerQuarter":600000}},
+        {"op":"set_time_signature","args":{"tick":0,"numerator":6,"denominator":8}},
+        {"op":"set_key_signature","args":{"tick":0,"sharpsFlats":2,"minor":false}}
+    )";
+    const std::vector<EditCommand> direct{
+        AddTrackCommand{"Lead", 2, 0.5, -0.25, true, false, Instrument{"builtin.synth", "lead"}},
+        SetTrackChannelCommand{"t1", 1},
+        AddClipCommand{"t5", 100, 1000},
+        AddNotesCommand{"c6",
+                        {NewNote{72, 100, std::nullopt, 0, 100},
+                         NewNote{76, 80, 3, 50, 50}}},
+        AddControlEventsCommand{"c6",
+                                {NewControlEvent{0, ControlEventType::ProgramChange, 2, std::nullopt,
+                                                 std::nullopt, 5},
+                                 NewControlEvent{10, ControlEventType::ControlChange, 2, 7, 90,
+                                                 std::nullopt},
+                                 NewControlEvent{20, ControlEventType::PitchBend, 2, std::nullopt,
+                                                 16383, std::nullopt}}},
+        AddAutomationPointsCommand{"t5", "gain", {{0, 1.0}, {500, 0.5}}},
+        SetAutomationPointCommand{"t1", "pan", 0, 0.25},
+        SetTempoCommand{960, 600000},
+        SetTimeSignatureCommand{0, 6, 8},
+        SetKeySignatureCommand{0, 2, false},
+    };
+    const Project viaJson = applyJson(base, wrap(commands));
+    const Project viaCpp = applyDirect(base, direct);
+    CHECK(viaJson == viaCpp);
+    CHECK(ProjectJson::deserialize(ProjectJson::serialize(viaJson)) == viaCpp);
+}
+
+TEST_CASE(commandJsonParseRejectsBadEnvelope) {
+    expectParseError("{ not json", "invalid JSON");
+    expectParseError("[]", "root not object");
+    expectParseError(R"({"baseVersion":0,"commands":[]})", "missing schema");
+    expectParseError(R"({"schema":2,"baseVersion":0,"commands":[]})", "schema not 1");
+    expectParseError(R"({"schema":0,"baseVersion":0,"commands":[]})", "schema zero");
+    expectParseError(R"({"schema":"1","baseVersion":0,"commands":[]})", "schema string");
+    expectParseError(R"({"schema":1.0,"baseVersion":0,"commands":[]})", "schema float");
+    expectParseError(R"({"schema":1,"commands":[]})", "missing baseVersion");
+    expectParseError(R"({"schema":1,"baseVersion":-1,"commands":[]})", "negative baseVersion");
+    expectParseError(R"({"schema":1,"baseVersion":1.5,"commands":[]})", "float baseVersion");
+    expectParseError(R"({"schema":1,"baseVersion":"0","commands":[]})", "string baseVersion");
+    expectParseError(R"({"schema":1,"baseVersion":null,"commands":[]})", "null baseVersion");
+    expectParseError(R"({"schema":1,"baseVersion":0})", "missing commands");
+    expectParseError(R"({"schema":1,"baseVersion":0,"commands":{}})", "commands not array");
+    expectParseError(wrap(R"("not an object")"), "command not object");
+    expectParseError(wrap(R"({"args":{}})"), "missing op");
+    expectParseError(wrap(R"({"op":5,"args":{}})"), "non-string op");
+    expectParseError(wrap(R"({"op":"add_track"})"), "missing args");
+    expectParseError(wrap(R"({"op":"add_track","args":[]})"), "args not object");
+}
+
+TEST_CASE(commandJsonParseRejectsUnknownOp) {
+    expectParseError(wrap(R"({"op":"rename_track","args":{"trackId":"t1","name":"x"}})"),
+                     "unknown op");
+    expectParseError(wrap(R"({"op":"rename_track"})"), "unknown op without args");
+    // TestCommand has no JSON op name; it must not leak into the schema.
+    expectParseError(wrap(R"({"op":"test_command","args":{"name":"x"}})"), "test command op");
+    expectParseError(wrap(R"({"op":"","args":{}})"), "empty op");
+}
+
+TEST_CASE(commandJsonParseRejectsMissingAndWrongTypedArgs) {
+    // Missing required fields for representative ops.
+    expectParseError(wrap(R"({"op":"add_track","args":{}})"), "add_track missing name");
+    expectParseError(wrap(R"({"op":"remove_track","args":{}})"), "remove_track missing trackId");
+    expectParseError(wrap(R"({"op":"set_track_name","args":{"trackId":"t1"}})"),
+                     "set_track_name missing name");
+    expectParseError(wrap(R"({"op":"set_track_channel","args":{"trackId":"t1"}})"),
+                     "set_track_channel missing channel");
+    expectParseError(wrap(R"({"op":"set_track_instrument","args":{"trackId":"t1"}})"),
+                     "set_track_instrument missing instrument");
+    expectParseError(wrap(R"({"op":"set_track_instrument","args":{"trackId":"t1","instrument":{"id":"x"}}})"),
+                     "instrument missing preset");
+    expectParseError(wrap(R"({"op":"set_track_gain","args":{"trackId":"t1"}})"),
+                     "set_track_gain missing value");
+    expectParseError(wrap(R"({"op":"set_track_pan","args":{"trackId":"t1"}})"),
+                     "set_track_pan missing value");
+    expectParseError(wrap(R"({"op":"set_track_mute","args":{"trackId":"t1"}})"),
+                     "set_track_mute missing value");
+    expectParseError(wrap(R"({"op":"set_track_solo","args":{"trackId":"t1"}})"),
+                     "set_track_solo missing value");
+    expectParseError(wrap(R"({"op":"add_clip","args":{"trackId":"t1","startTick":0}})"),
+                     "add_clip missing lengthTicks");
+    expectParseError(wrap(R"({"op":"remove_clip","args":{}})"), "remove_clip missing clipId");
+    expectParseError(wrap(R"({"op":"move_clip","args":{"clipId":"c2"}})"),
+                     "move_clip missing startTick");
+    expectParseError(wrap(R"({"op":"resize_clip","args":{"clipId":"c2"}})"),
+                     "resize_clip missing lengthTicks");
+    expectParseError(wrap(R"({"op":"add_notes","args":{"clipId":"c2"}})"),
+                     "add_notes missing notes");
+    expectParseError(wrap(R"({"op":"add_notes","args":{"clipId":"c2","notes":[{"pitch":60,"velocity":100,"startTick":0}]}})"),
+                     "note missing durationTicks");
+    expectParseError(wrap(R"({"op":"remove_notes","args":{"noteIds":[]}})"),
+                     "remove_notes missing clipId");
+    expectParseError(wrap(R"({"op":"remove_notes","args":{"clipId":"c2"}})"),
+                     "remove_notes missing noteIds");
+    expectParseError(wrap(R"({"op":"move_notes","args":{"clipId":"c2","noteIds":[]}})"),
+                     "move_notes missing deltaTicks");
+    expectParseError(wrap(R"({"op":"set_note_velocity","args":{"clipId":"c2","noteIds":[]}})"),
+                     "set_note_velocity missing value");
+    expectParseError(wrap(R"({"op":"set_note_duration","args":{"clipId":"c2","noteIds":[]}})"),
+                     "set_note_duration missing durationTicks");
+    expectParseError(wrap(R"({"op":"add_control_events","args":{"clipId":"c2"}})"),
+                     "add_control_events missing events");
+    expectParseError(wrap(R"({"op":"add_control_events","args":{"clipId":"c2","events":[{"tick":0,"type":"control_change","channel":0,"number":7}]}})"),
+                     "control_change missing value");
+    expectParseError(wrap(R"({"op":"add_control_events","args":{"clipId":"c2","events":[{"tick":0,"type":"control_change","channel":0,"value":7}]}})"),
+                     "control_change missing number");
+    expectParseError(wrap(R"({"op":"add_control_events","args":{"clipId":"c2","events":[{"tick":0,"type":"program_change","channel":0}]}})"),
+                     "program_change missing program");
+    expectParseError(wrap(R"({"op":"add_control_events","args":{"clipId":"c2","events":[{"tick":0,"type":"pitch_bend","channel":0}]}})"),
+                     "pitch_bend missing value");
+    expectParseError(wrap(R"({"op":"add_control_events","args":{"clipId":"c2","events":[{"tick":0,"type":"channel_pressure","channel":0}]}})"),
+                     "channel_pressure missing value");
+    expectParseError(wrap(R"({"op":"add_control_events","args":{"clipId":"c2","events":[{"tick":0,"type":"poly_pressure","channel":0,"number":60}]}})"),
+                     "poly_pressure missing value");
+    expectParseError(wrap(R"({"op":"add_control_events","args":{"clipId":"c2","events":[{"tick":0,"type":"control_change","number":7,"value":1}]}})"),
+                     "control event missing channel");
+    expectParseError(wrap(R"({"op":"remove_control_events","args":{"clipId":"c2"}})"),
+                     "remove_control_events missing eventIds");
+    expectParseError(wrap(R"({"op":"set_control_event","args":{"clipId":"c2"}})"),
+                     "set_control_event missing eventId");
+    expectParseError(wrap(R"({"op":"set_tempo","args":{"tick":0}})"),
+                     "set_tempo missing microsecondsPerQuarter");
+    expectParseError(wrap(R"({"op":"remove_tempo","args":{}})"), "remove_tempo missing tick");
+    expectParseError(wrap(R"({"op":"set_time_signature","args":{"tick":0,"numerator":4}})"),
+                     "set_time_signature missing denominator");
+    expectParseError(wrap(R"({"op":"remove_time_signature","args":{}})"),
+                     "remove_time_signature missing tick");
+    expectParseError(wrap(R"({"op":"set_key_signature","args":{"tick":0,"sharpsFlats":0}})"),
+                     "set_key_signature missing minor");
+    expectParseError(wrap(R"({"op":"remove_key_signature","args":{}})"),
+                     "remove_key_signature missing tick");
+    expectParseError(wrap(R"({"op":"add_automation_points","args":{"trackId":"t1","parameter":"gain"}})"),
+                     "add_automation_points missing points");
+    expectParseError(wrap(R"({"op":"add_automation_points","args":{"trackId":"t1","parameter":"gain","points":[{"tick":0}]}})"),
+                     "automation point missing value");
+    expectParseError(wrap(R"({"op":"set_automation_point","args":{"trackId":"t1","parameter":"gain","tick":0}})"),
+                     "set_automation_point missing value");
+    expectParseError(wrap(R"({"op":"remove_automation_points","args":{"trackId":"t1","parameter":"gain"}})"),
+                     "remove_automation_points missing ticks");
+    expectParseError(wrap(R"({"op":"remove_automation_lane","args":{"trackId":"t1"}})"),
+                     "remove_automation_lane missing parameter");
+
+    // Wrong JSON types.
+    expectParseError(wrap(R"({"op":"add_track","args":{"name":5}})"), "name not string");
+    expectParseError(wrap(R"({"op":"add_track","args":{"name":"x","channel":"0"}})"),
+                     "channel not integer");
+    expectParseError(wrap(R"({"op":"add_track","args":{"name":"x","channel":1.5}})"),
+                     "channel float");
+    expectParseError(wrap(R"({"op":"add_track","args":{"name":"x","gain":"1"}})"),
+                     "gain not number");
+    expectParseError(wrap(R"({"op":"add_track","args":{"name":"x","mute":1}})"),
+                     "mute not boolean");
+    expectParseError(wrap(R"({"op":"add_track","args":{"name":"x","instrument":"default"}})"),
+                     "instrument not object");
+    expectParseError(wrap(R"({"op":"set_track_mute","args":{"trackId":"t1","value":"true"}})"),
+                     "mute value not boolean");
+    expectParseError(wrap(R"({"op":"set_track_solo","args":{"trackId":"t1","value":0}})"),
+                     "solo value not boolean");
+    expectParseError(wrap(R"({"op":"remove_notes","args":{"clipId":"c2","noteIds":"n3"}})"),
+                     "noteIds not array");
+    expectParseError(wrap(R"({"op":"remove_notes","args":{"clipId":"c2","noteIds":[3]}})"),
+                     "noteIds element not string");
+    expectParseError(wrap(R"({"op":"remove_automation_points","args":{"trackId":"t1","parameter":"gain","ticks":["0"]}})"),
+                     "ticks element not integer");
+    expectParseError(wrap(R"({"op":"remove_automation_points","args":{"trackId":"t1","parameter":"gain","ticks":[0.5]}})"),
+                     "ticks element float");
+    expectParseError(wrap(R"({"op":"add_notes","args":{"clipId":"c2","notes":[5]}})"),
+                     "note entry not object");
+
+    // Invalid enum strings.
+    expectParseError(wrap(R"({"op":"add_control_events","args":{"clipId":"c2","events":[{"tick":0,"type":"note_on","channel":0,"value":1}]}})"),
+                     "unknown control event type string");
+    expectParseError(wrap(R"({"op":"set_control_event","args":{"clipId":"c2","eventId":"e4","type":"bogus"}})"),
+                     "unknown type in set_control_event");
+}
+
+TEST_CASE(commandJsonAcceptsUnknownParameterAndDefersToCore) {
+    // "volume" is a known field type (string) but not an allowed lane parameter; the
+    // parser maps it and core::apply rejects the batch.
+    const Project base = makeProject();
+    const std::string text = wrap(
+        R"({"op":"add_automation_points","args":{"trackId":"t1","parameter":"volume","points":[{"tick":0,"value":1}]}})");
+    const CommandBatch batch = CommandJson::parse(text);
+    CHECK(batch.commands.size() == 1U);
+    Editor editor(base);
+    try {
+        editor.executeBatch(batch.commands, 0);
+        CHECK(false);
+    } catch (const CommandError&) {
+    }
+    CHECK(editor.project() == base);
+    CHECK(editor.version() == 0U);
+}
+
+TEST_CASE(commandJsonErrorsDoNotExecuteAnything) {
+    // A file with a valid first command and an invalid second command must not parse,
+    // so there is nothing to execute and the editor is never touched.
+    const std::string mixed = wrap(R"(
+        {"op":"add_track","args":{"name":"ShouldNotExist"}},
+        {"op":"add_track","args":{}}
+    )");
+    Editor editor(makeProject());
+    const Project before = editor.project();
+    CHECK(throwsCommandJsonError([&] {
+        const CommandBatch batch = CommandJson::parse(mixed);
+        editor.executeBatch(batch.commands, batch.baseVersion);
+    }));
+    CHECK(editor.project() == before);
+    CHECK(editor.version() == 0U);
+}
+
+TEST_CASE(commandJsonBaseVersionIsTransactionLevel) {
+    const Project base = makeProject();
+    const std::string text = wrap(R"({"op":"add_track","args":{"name":"One"}})", 0);
+    Editor editor(base);
+    const CommandBatch batch = CommandJson::parse(text);
+    CHECK(batch.baseVersion == 0U);
+
+    // Base version mismatch rejects the whole batch with no side effects.
+    const Project before = editor.project();
+    try {
+        editor.executeBatch(batch.commands, 7);
+        CHECK(false);
+    } catch (const CommandError&) {
+    }
+    CHECK(editor.project() == before);
+    CHECK(editor.version() == 0U);
+
+    editor.executeBatch(batch.commands, batch.baseVersion);
+    CHECK(editor.version() == 1U);
+    CHECK(editor.project().tracks.size() == 2U);
+}
+
+TEST_CASE(queryJsonFormatsNotesAndControlsInExactOrder) {
+    const auto notes = std::vector<Note>{
+        Note{"n3", 60, 100, 0, 0, 240},
+        Note{"n4", 64, 90, 1, 480, 120},
+    };
+    CHECK(QueryJson::notes(notes) ==
+          R"([{"id":"n3","pitch":60,"velocity":100,"channel":0,"startTick":0,"durationTicks":240},)"
+          R"({"id":"n4","pitch":64,"velocity":90,"channel":1,"startTick":480,"durationTicks":120}])");
+    CHECK(QueryJson::notes({}) == "[]");
+
+    const auto controls = std::vector<ControlEvent>{
+        ControlEvent{"e4", 0, ControlEventType::ControlChange, 0, 7, 100, 0},
+        ControlEvent{"e5", 0, ControlEventType::ProgramChange, 1, 0, 0, 3},
+        ControlEvent{"e6", 10, ControlEventType::PitchBend, 2, 0, 8192, 0},
+        ControlEvent{"e7", 10, ControlEventType::PolyPressure, 3, 60, 10, 0},
+        ControlEvent{"e8", 20, ControlEventType::ChannelPressure, 4, 0, 20, 0},
+    };
+    CHECK(QueryJson::controlEvents(controls) ==
+          R"([{"id":"e4","tick":0,"type":"control_change","channel":0,"number":7,"value":100},)"
+          R"({"id":"e5","tick":0,"type":"program_change","channel":1,"program":3},)"
+          R"({"id":"e6","tick":10,"type":"pitch_bend","channel":2,"value":8192},)"
+          R"({"id":"e7","tick":10,"type":"poly_pressure","channel":3,"number":60,"value":10},)"
+          R"({"id":"e8","tick":20,"type":"channel_pressure","channel":4,"value":20}])");
+    CHECK(QueryJson::controlEvents({}) == "[]");
+}
+
+TEST_CASE(queryJsonShowLineAndStructuredResults) {
+    const Project project = makeProject();
+    const ProjectSummary summary = summarizeProject(project);
+    CHECK(QueryJson::showLine(summary) == "ppq=960 tracks=1 clips=1 notes=1 controlEvents=1");
+    CHECK(QueryJson::showLine(ProjectSummary{960, 0, 0, 0, 0}) ==
+          "ppq=960 tracks=0 clips=0 notes=0 controlEvents=0");
+
+    const auto track = findTrack(project, "t1");
+    CHECK(track.has_value());
+    CHECK(QueryJson::track(*track) ==
+          R"({"id":"t1","name":"Piano","channel":0,"gain":1.0,"pan":0.0,"mute":false,"solo":false,"route":"master",)"
+          R"("instrument":{"id":"builtin.synth","preset":"default"},)"
+          R"("clips":[{"id":"c2","startTick":0,"lengthTicks":480,)"
+          R"("notes":[{"id":"n3","pitch":60,"velocity":100,"channel":0,"startTick":0,"durationTicks":240}],)"
+          R"("controlEvents":[{"id":"e4","tick":0,"type":"control_change","channel":0,"number":7,"value":100}]}],)"
+          R"("automation":[]})");
+
+    const auto clip = findClip(project, "c2");
+    CHECK(clip.has_value());
+    CHECK(QueryJson::clip(*clip) ==
+          R"({"id":"c2","startTick":0,"lengthTicks":480,)"
+          R"("notes":[{"id":"n3","pitch":60,"velocity":100,"channel":0,"startTick":0,"durationTicks":240}],)"
+          R"("controlEvents":[{"id":"e4","tick":0,"type":"control_change","channel":0,"number":7,"value":100}]})");
+
+    const TimelineView timeline = timelineOf(project);
+    CHECK(QueryJson::timeline(timeline) ==
+          R"({"tempoMap":[{"tick":0,"microsecondsPerQuarter":500000}],)"
+          R"("timeSignatures":[{"tick":0,"numerator":4,"denominator":4}],)"
+          R"("keySignatures":[{"tick":0,"sharpsFlats":0,"minor":false}]})");
+}
+
+TEST_CASE(commandJsonIgnoresUnknownArgsFields) {
+    const std::string json =
+        R"({"schema":1,"baseVersion":0,"commands":[{"op":"set_track_name",)"
+        R"("args":{"trackId":"t1","name":"Renamed","futureField":42}}]})";
+    const CommandBatch batch = CommandJson::parse(json);
+    CHECK(batch.commands.size() == 1U);
+    Editor editor(makeProject());
+    editor.executeBatch(batch.commands, batch.baseVersion);
+    CHECK(editor.project().tracks[0].name == "Renamed");
+}

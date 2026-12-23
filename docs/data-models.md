@@ -642,7 +642,7 @@ Project
 
 | 对象 | 字段（英文） | 中文说明 | 默认值 |
 |---|---|---|---|
-| `Project` | `nextId` | 下一个可用 ID 序号；单调递增，不随 undo 回退 | 1 |
+| `Project` | `nextId` | 下一个可用 ID 序号；单调递增，不随 undo 回退；上限 `0xFFFFFFFF`（序号耗尽时分配失败） | 1 |
 | `Track` | `id` | 轨道 ID，格式 `t` + 序号 | 必填 |
 | `Track` | `channel` | 轨道默认 MIDI 通道 0..15；新事件未指定通道时使用 | 0 |
 | `Track` | `gain` | 增益，有限数 | 1.0 |
@@ -681,7 +681,7 @@ ID 规则：
 v2 校验规则：
 
 - 位置类 tick（`Clip.startTick`、`Note.startTick`、`ControlEvent.tick`、`AutomationPoint.tick`、时间线事件 tick）为整数，范围 0..`0x0FFFFFFF`；`Clip.lengthTicks >= 0`、`Note.durationTicks >= 0`，且“起点 + 长度”的结果不超过 `0x0FFFFFFF`；
-- `nextId >= 1`，且大于所有已分配 ID 的序号；
+- `nextId` 在 `1..0xFFFFFFFF`，且大于所有已分配 ID 的序号；
 - ID 格式必须为类型前缀 + 正整数：`t`（Track）、`c`（Clip）、`n`（Note）、`e`（ControlEvent）、`a`（AutomationLane），前缀必须与对象类型一致；全工程所有序号不重复；
 - `gain` 有限数；`pan` 在 `-1..1`；`mute`/`solo` 为布尔；`channel` 0..15；`name` 非空；
 - `route` 必须为 `"master"`；

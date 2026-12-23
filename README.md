@@ -4,11 +4,13 @@
 
 ## 当前版本
 
-**v0.1.0：MIDI ↔ JSON 双向转换**
+**v0.1.0：MIDI ↔ JSON 双向转换**（已发布）
+
+**v0.2.0：模型地基**（实现中：Project v2 模型、稳定 ID、JSON v2 与 v1 迁移已完成；Editor、命令、查询命令进行中）
 
 - SMF（`.mid`，format 0/1）解析为 SMF 原始模型
 - MIDI → `Project`（`ImportReport` 记录转换结果与告警）
-- `Project` ↔ `daw.project` v1 JSON
+- `Project` ↔ `daw.project` JSON v2（读取 v1 时自动迁移为 v2）；v2 含 Clip、稳定 ID、混音字段、instrument、automation lane
 - `Project` → SMF format 1 导出（`ExportReport`）
 - CLI：`daw_cli midi2json <in.mid> <out.json>`、`daw_cli json2midi <in.json> <out.mid>`
 - 往返一致性：`MIDI → JSON → MIDI → JSON`、`JSON → MIDI → JSON` 语义逐字段相等

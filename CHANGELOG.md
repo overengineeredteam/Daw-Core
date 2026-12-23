@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `Project` 升级为 v2 模型：Clip（事件相对 tick）、稳定 ID（`t`/`c`/`n`/`e`/`a` 前缀 + 全局 `nextId`）、轨道混音字段（gain/pan/mute/solo/route）、`instrument`、automation lane。
+- `daw.project` 格式升级为 version 2，字段顺序固定；读取 version 1 时自动迁移为 v2（并标记 `migratedFromV1`），只写 v2。
+- v2 加载严格校验（ID 格式与全局序号唯一、数值范围、排序、tick 上限、时间线约束），乱序数组按错误拒绝而不再自动排序。
+- MIDI 导入器每轨生成单个 Clip（`startTick` 取该轨最早事件，事件相对 tick）；`midi2json`/`json2midi` 输出 v2 JSON，`json2midi` 读取 v1 文件时向 stderr 输出迁移提示。
+
 ## v0.1.0 - 2026-12-21
 
 ### Added

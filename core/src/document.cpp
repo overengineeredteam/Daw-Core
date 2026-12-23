@@ -1,8 +1,278 @@
 #include "daw/core/document.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <set>
+#include <stdexcept>
+#include <utility>
 
 namespace daw::core {
+namespace {
+
+class Validator {
+public:
+    explicit Validator(const Project& project) : project_(project) {}
+
+    std::vector<std::string> run() {
+        if (project_.ppq != kProjectPpq) {
+            add("ppq must be " + std::to_string(kProjectPpq), "/ppq");
+        }
+        if (project_.nextId < 1) {
+            add("nextId must be at least 1", "/nextId");
+        } else if (project_.nextId > kMaxIdSequence) {
+            add("nextId must not exceed the maximum ID sequence (" +
+                    std::to_string(kMaxIdSequence) + ")",
+                "/nextId");
+        }
+
+        checkTimeline();
+        for (std::size_t ti = 0; ti < project_.tracks.size(); ++ti) {
+            checkTrack(project_.tracks[ti], "/tracks/" + std::to_string(ti));
+        }
+
+        if (maxSequence_ >= project_.nextId) {
+            add("nextId must be greater than the largest assigned ID sequence (" +
+                    std::to_string(maxSequence_) + ")",
+                "/nextId");
+        }
+        return std::move(issues_);
+    }
+
+private:
+    void add(std::string message, const std::string& pointer) {
+        issues_.push_back(std::move(message) + " at " + pointer);
+    }
+
+    void checkTimeline() {
+        if (project_.tempoMap.empty()) add("tempoMap must not be empty", "/tempoMap");
+        Tick last = -1;
+        for (std::size_t i = 0; i < project_.tempoMap.size(); ++i) {
+            const std::string pointer = "/tempoMap/" + std::to_string(i);
+            const auto& tempo = project_.tempoMap[i];
+            if (tempo.tick < 0 || tempo.tick > kMaxTick) add("tempoMap tick out of range", pointer + "/tick");
+            if (i > 0 && tempo.tick <= last) add("tempoMap must be strictly sorted by tick", pointer + "/tick");
+            if (tempo.microsecondsPerQuarter < 1 || tempo.microsecondsPerQuarter > 0xFFFFFF) {
+                add("tempoMap microsecondsPerQuarter out of range", pointer + "/microsecondsPerQuarter");
+            }
+            last = tempo.tick;
+        }
+        if (!project_.tempoMap.empty() && project_.tempoMap.front().tick != 0) {
+            add("tempoMap must start at tick 0", "/tempoMap/0/tick");
+        }
+
+        if (project_.timeSignatures.empty()) {
+            add("timeSignatures must not be empty", "/timeSignatures");
+        }
+        last = -1;
+        for (std::size_t i = 0; i < project_.timeSignatures.size(); ++i) {
+            const std::string pointer = "/timeSignatures/" + std::to_string(i);
+            const auto& signature = project_.timeSignatures[i];
+            if (signature.tick < 0 || signature.tick > kMaxTick) {
+                add("timeSignatures tick out of range", pointer + "/tick");
+            }
+            if (i > 0 && signature.tick <= last) {
+                add("timeSignatures must be strictly sorted by tick", pointer + "/tick");
+            }
+            if (signature.numerator < 1 || signature.numerator > 255) {
+                add("timeSignatures numerator out of range", pointer + "/numerator");
+            }
+            if (signature.denominator < 1 || signature.denominator > 32768 ||
+                (signature.denominator & (signature.denominator - 1)) != 0) {
+                add("timeSignatures denominator must be a power of two in 1..32768",
+                    pointer + "/denominator");
+            }
+            last = signature.tick;
+        }
+        if (!project_.timeSignatures.empty() && project_.timeSignatures.front().tick != 0) {
+            add("timeSignatures must start at tick 0", "/timeSignatures/0/tick");
+        }
+
+        last = -1;
+        for (std::size_t i = 0; i < project_.keySignatures.size(); ++i) {
+            const std::string pointer = "/keySignatures/" + std::to_string(i);
+            const auto& key = project_.keySignatures[i];
+            if (key.tick < 0 || key.tick > kMaxTick) {
+                add("keySignatures tick out of range", pointer + "/tick");
+            }
+            if (i > 0 && key.tick <= last) {
+                add("keySignatures must be strictly sorted by tick", pointer + "/tick");
+            }
+            if (key.sharpsFlats < -7 || key.sharpsFlats > 7) {
+                add("keySignatures sharpsFlats out of range", pointer + "/sharpsFlats");
+            }
+            last = key.tick;
+        }
+    }
+
+    void checkId(const std::string& id, IdKind kind, const std::string& pointer) {
+        if (id.empty()) {
+            add("ID must not be empty", pointer);
+            return;
+        }
+        const auto parsed = parseId(id, kind);
+        if (!parsed) {
+            add("invalid ID '" + id + "'", pointer);
+            return;
+        }
+        if (!seenSequences_.insert(parsed->sequence).second) {
+            add("duplicate ID sequence in '" + id + "'", pointer);
+        }
+        maxSequence_ = std::max(maxSequence_, parsed->sequence);
+    }
+
+    void checkTrack(const Track& track, const std::string& base) {
+        checkId(track.id, IdKind::Track, base + "/id");
+        if (track.name.empty()) add("track name must not be empty", base + "/name");
+        if (track.channel < 0 || track.channel > 15) add("track channel out of range", base + "/channel");
+        if (!std::isfinite(track.gain)) add("track gain must be finite", base + "/gain");
+        if (!(track.pan >= -1.0 && track.pan <= 1.0)) add("track pan out of range", base + "/pan");
+        if (track.route != Track::kRouteMaster) add("track route must be \"master\"", base + "/route");
+        if (track.instrument.id.empty()) add("instrument id must not be empty", base + "/instrument/id");
+        if (track.instrument.preset.empty()) {
+            add("instrument preset must not be empty", base + "/instrument/preset");
+        }
+
+        for (std::size_t ci = 0; ci < track.clips.size(); ++ci) {
+            const std::string clipBase = base + "/clips/" + std::to_string(ci);
+            const Clip& clip = track.clips[ci];
+            if (ci > 0 && clipLess(clip, track.clips[ci - 1])) {
+                add("clips must be sorted by startTick then id", clipBase);
+            }
+            checkClip(clip, clipBase);
+        }
+
+        for (std::size_t ai = 0; ai < track.automation.size(); ++ai) {
+            const std::string laneBase = base + "/automation/" + std::to_string(ai);
+            const AutomationLane& lane = track.automation[ai];
+            if (ai > 0 && lane.parameter < track.automation[ai - 1].parameter) {
+                add("automation must be sorted by parameter", laneBase);
+            }
+            checkAutomationLane(lane, laneBase);
+        }
+    }
+
+    void checkClip(const Clip& clip, const std::string& base) {
+        checkId(clip.id, IdKind::Clip, base + "/id");
+        if (clip.startTick < 0 || clip.startTick > kMaxTick) {
+            add("clip startTick out of range", base + "/startTick");
+        }
+        if (clip.lengthTicks < 0) add("clip lengthTicks must not be negative", base + "/lengthTicks");
+        if (clip.startTick >= 0 && clip.startTick <= kMaxTick &&
+            (clip.lengthTicks < 0 || clip.lengthTicks > kMaxTick - clip.startTick)) {
+            add("clip startTick + lengthTicks out of range", base + "/lengthTicks");
+        }
+
+        for (std::size_t ni = 0; ni < clip.notes.size(); ++ni) {
+            const std::string noteBase = base + "/notes/" + std::to_string(ni);
+            const Note& note = clip.notes[ni];
+            if (ni > 0 && noteLess(note, clip.notes[ni - 1])) {
+                add("notes must be in canonical order", noteBase);
+            }
+            checkNote(note, clip.startTick, noteBase);
+        }
+
+        for (std::size_t ei = 0; ei < clip.controlEvents.size(); ++ei) {
+            const std::string eventBase = base + "/controlEvents/" + std::to_string(ei);
+            const ControlEvent& event = clip.controlEvents[ei];
+            if (ei > 0 && controlEventLess(event, clip.controlEvents[ei - 1])) {
+                add("controlEvents must be in canonical order", eventBase);
+            }
+            checkControlEvent(event, clip.startTick, eventBase);
+        }
+    }
+
+    void checkNote(const Note& note, Tick clipStart, const std::string& base) {
+        checkId(note.id, IdKind::Note, base + "/id");
+        if (note.pitch < 0 || note.pitch > 127) add("note pitch out of range", base + "/pitch");
+        if (note.velocity < 1 || note.velocity > 127) add("note velocity out of range", base + "/velocity");
+        if (note.channel < 0 || note.channel > 15) add("note channel out of range", base + "/channel");
+        if (note.startTick < 0 || note.startTick > kMaxTick) {
+            add("note startTick out of range", base + "/startTick");
+            return;
+        }
+        if (note.durationTicks < 0 || note.durationTicks > kMaxTick) {
+            add("note durationTicks out of range", base + "/durationTicks");
+            return;
+        }
+        if (clipStart < 0 || clipStart > kMaxTick ||
+            note.startTick > kMaxTick - clipStart ||
+            note.durationTicks > kMaxTick - clipStart - note.startTick) {
+            add("clip.startTick + note.startTick + durationTicks out of range", base + "/durationTicks");
+        }
+    }
+
+    void checkControlEvent(const ControlEvent& event, Tick clipStart, const std::string& base) {
+        checkId(event.id, IdKind::ControlEvent, base + "/id");
+        if (event.tick < 0 || event.tick > kMaxTick) {
+            add("control event tick out of range", base + "/tick");
+        } else if (clipStart < 0 || clipStart > kMaxTick || event.tick > kMaxTick - clipStart) {
+            add("clip.startTick + event.tick out of range", base + "/tick");
+        }
+        if (event.channel < 0 || event.channel > 15) {
+            add("control event channel out of range", base + "/channel");
+        }
+        switch (event.type) {
+            case ControlEventType::ControlChange:
+                if (event.number < 0 || event.number > 127) {
+                    add("control_change number out of range", base + "/number");
+                }
+                if (event.value < 0 || event.value > 127) {
+                    add("control_change value out of range", base + "/value");
+                }
+                break;
+            case ControlEventType::ProgramChange:
+                if (event.program < 0 || event.program > 127) {
+                    add("program_change program out of range", base + "/program");
+                }
+                break;
+            case ControlEventType::PitchBend:
+                if (event.value < 0 || event.value > 16383) {
+                    add("pitch_bend value out of range", base + "/value");
+                }
+                break;
+            case ControlEventType::PolyPressure:
+                if (event.number < 0 || event.number > 127) {
+                    add("poly_pressure number out of range", base + "/number");
+                }
+                if (event.value < 0 || event.value > 127) {
+                    add("poly_pressure value out of range", base + "/value");
+                }
+                break;
+            case ControlEventType::ChannelPressure:
+                if (event.value < 0 || event.value > 127) {
+                    add("channel_pressure value out of range", base + "/value");
+                }
+                break;
+        }
+    }
+
+    void checkAutomationLane(const AutomationLane& lane, const std::string& base) {
+        checkId(lane.id, IdKind::AutomationLane, base + "/id");
+        if (!isAutomationParameter(lane.parameter)) {
+            add("automation parameter must be \"gain\" or \"pan\"", base + "/parameter");
+        }
+        for (std::size_t pi = 0; pi < lane.points.size(); ++pi) {
+            const std::string pointBase = base + "/points/" + std::to_string(pi);
+            const AutomationPoint& point = lane.points[pi];
+            if (point.tick < 0 || point.tick > kMaxTick) {
+                add("automation point tick out of range", pointBase + "/tick");
+            }
+            if (pi > 0 && point.tick <= lane.points[pi - 1].tick) {
+                add("automation points must be strictly sorted by tick", pointBase + "/tick");
+            }
+            if (!std::isfinite(point.value)) {
+                add("automation point value must be finite", pointBase + "/value");
+            }
+        }
+    }
+
+    const Project& project_;
+    std::vector<std::string> issues_;
+    std::set<std::uint64_t> seenSequences_;
+    std::uint64_t maxSequence_ = 0;
+};
+
+}  // namespace
 
 std::string_view controlEventTypeName(ControlEventType type) {
     switch (type) {
@@ -52,12 +322,90 @@ bool controlEventLess(const ControlEvent& left, const ControlEvent& right) {
     return left.program < right.program;
 }
 
+bool clipLess(const Clip& left, const Clip& right) {
+    if (left.startTick != right.startTick) return left.startTick < right.startTick;
+    // "c10" sorts before "c9": contract is lexicographic string order, not numeric order.
+    return left.id < right.id;
+}
+
+bool automationPointLess(const AutomationPoint& left, const AutomationPoint& right) {
+    return left.tick < right.tick;
+}
+
+bool automationLaneLess(const AutomationLane& left, const AutomationLane& right) {
+    return left.parameter < right.parameter;
+}
+
 void sortNotes(std::vector<Note>& notes) {
     std::stable_sort(notes.begin(), notes.end(), noteLess);
 }
 
 void sortControlEvents(std::vector<ControlEvent>& controlEvents) {
     std::stable_sort(controlEvents.begin(), controlEvents.end(), controlEventLess);
+}
+
+void sortClips(std::vector<Clip>& clips) {
+    std::stable_sort(clips.begin(), clips.end(), clipLess);
+}
+
+void sortAutomationPoints(std::vector<AutomationPoint>& points) {
+    std::stable_sort(points.begin(), points.end(), automationPointLess);
+}
+
+void sortAutomation(std::vector<AutomationLane>& automation) {
+    std::stable_sort(automation.begin(), automation.end(), automationLaneLess);
+}
+
+void sortProject(Project& project) {
+    for (auto& track : project.tracks) {
+        for (auto& clip : track.clips) {
+            sortNotes(clip.notes);
+            sortControlEvents(clip.controlEvents);
+        }
+        sortClips(track.clips);
+        for (auto& lane : track.automation) sortAutomationPoints(lane.points);
+        sortAutomation(track.automation);
+    }
+}
+
+bool isAutomationParameter(std::string_view parameter) {
+    return parameter == AutomationLane::kParameterGain ||
+           parameter == AutomationLane::kParameterPan;
+}
+
+bool isValidRoute(std::string_view route) {
+    return route == Track::kRouteMaster;
+}
+
+std::optional<ParsedId> parseId(std::string_view id, IdKind kind) {
+    if (id.size() < 2) return std::nullopt;
+    if (id.front() != static_cast<char>(kind)) return std::nullopt;
+    const std::string_view digits = id.substr(1);
+    if (digits.front() == '0') return std::nullopt;
+    std::uint64_t sequence = 0;
+    for (const char ch : digits) {
+        if (ch < '0' || ch > '9') return std::nullopt;
+        const std::uint64_t digit = static_cast<std::uint64_t>(ch - '0');
+        if (sequence > (kMaxIdSequence - digit) / 10) return std::nullopt;
+        sequence = sequence * 10 + digit;
+    }
+    if (sequence == 0) return std::nullopt;
+    return ParsedId{kind, sequence};
+}
+
+std::string formatId(IdKind kind, std::uint64_t sequence) {
+    return std::string(1, static_cast<char>(kind)) + std::to_string(sequence);
+}
+
+std::string allocateId(Project& project, IdKind kind) {
+    if (project.nextId < 1 || project.nextId > kMaxIdSequence) {
+        throw std::out_of_range("ID sequence exhausted");
+    }
+    return formatId(kind, project.nextId++);
+}
+
+std::vector<std::string> validateProject(const Project& project) {
+    return Validator(project).run();
 }
 
 }  // namespace daw::core

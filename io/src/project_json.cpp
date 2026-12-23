@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -74,85 +75,14 @@ std::string quoteString(std::string_view value) {
     return out;
 }
 
-void validateTimeline(const core::Project& project) {
-    if (project.ppq != core::kProjectPpq) {
-        fail("ppq must be " + std::to_string(core::kProjectPpq));
-    }
-    if (project.tempoMap.empty()) fail("tempoMap must not be empty");
-    if (project.timeSignatures.empty()) fail("timeSignatures must not be empty");
-
-    core::Tick last = -1;
-    for (const auto& tempo : project.tempoMap) {
-        if (tempo.tick < 0 || tempo.tick > core::kMaxTick) fail("tempoMap tick out of range");
-        if (tempo.tick <= last) fail("tempoMap must be strictly sorted by tick");
-        if (tempo.microsecondsPerQuarter < 1 || tempo.microsecondsPerQuarter > 0xFFFFFF) {
-            fail("tempoMap microsecondsPerQuarter out of range");
-        }
-        last = tempo.tick;
-    }
-    if (project.tempoMap.front().tick != 0) fail("tempoMap must start at tick 0");
-
-    last = -1;
-    for (const auto& signature : project.timeSignatures) {
-        if (signature.tick < 0 || signature.tick > core::kMaxTick) {
-            fail("timeSignatures tick out of range");
-        }
-        if (signature.tick <= last) fail("timeSignatures must be strictly sorted by tick");
-        if (signature.numerator < 1 || signature.numerator > 255) {
-            fail("timeSignatures numerator out of range");
-        }
-        if (signature.denominator < 1 || signature.denominator > 32768 ||
-            (signature.denominator & (signature.denominator - 1)) != 0) {
-            fail("timeSignatures denominator must be a power of two in 1..32768");
-        }
-        last = signature.tick;
-    }
-    if (project.timeSignatures.front().tick != 0) fail("timeSignatures must start at tick 0");
-
-    last = -1;
-    for (const auto& key : project.keySignatures) {
-        if (key.tick < 0 || key.tick > core::kMaxTick) fail("keySignatures tick out of range");
-        if (key.tick <= last) fail("keySignatures must be strictly sorted by tick");
-        if (key.sharpsFlats < -7 || key.sharpsFlats > 7) fail("keySignatures sharpsFlats out of range");
-        last = key.tick;
-    }
-}
-
-void validateNote(const core::Note& note) {
-    if (note.pitch < 0 || note.pitch > 127) fail("note pitch out of range");
-    if (note.velocity < 1 || note.velocity > 127) fail("note velocity out of range");
-    if (note.channel < 0 || note.channel > 15) fail("note channel out of range");
-    if (note.startTick < 0 || note.startTick > core::kMaxTick) fail("note startTick out of range");
-    if (note.durationTicks < 0) fail("note durationTicks must not be negative");
-    if (note.durationTicks > core::kMaxTick - note.startTick) fail("note end tick out of range");
-}
-
-void validateControlEvent(const core::ControlEvent& event) {
-    if (event.tick < 0 || event.tick > core::kMaxTick) fail("control event tick out of range");
-    if (event.channel < 0 || event.channel > 15) fail("control event channel out of range");
-    switch (event.type) {
-        case core::ControlEventType::ControlChange:
-            if (event.number < 0 || event.number > 127) fail("control_change number out of range");
-            if (event.value < 0 || event.value > 127) fail("control_change value out of range");
-            break;
-        case core::ControlEventType::ProgramChange:
-            if (event.program < 0 || event.program > 127) fail("program_change program out of range");
-            break;
-        case core::ControlEventType::PitchBend:
-            if (event.value < 0 || event.value > 16383) fail("pitch_bend value out of range");
-            break;
-        case core::ControlEventType::PolyPressure:
-            if (event.number < 0 || event.number > 127) fail("poly_pressure number out of range");
-            if (event.value < 0 || event.value > 127) fail("poly_pressure value out of range");
-            break;
-        case core::ControlEventType::ChannelPressure:
-            if (event.value < 0 || event.value > 127) fail("channel_pressure value out of range");
-            break;
-    }
+// Shortest round-trip form (nlohmann uses to_chars), so doubles survive serialize/parse exactly.
+std::string formatNumber(double value) {
+    return ordered_json(value).dump();
 }
 
 void writeNote(std::ostringstream& out, const core::Note& note) {
-    out << "{ \"pitch\": " << note.pitch
+    out << "{ \"id\": " << quoteString(note.id)
+        << ", \"pitch\": " << note.pitch
         << ", \"velocity\": " << note.velocity
         << ", \"channel\": " << note.channel
         << ", \"startTick\": " << note.startTick
@@ -160,7 +90,8 @@ void writeNote(std::ostringstream& out, const core::Note& note) {
 }
 
 void writeControlEvent(std::ostringstream& out, const core::ControlEvent& event) {
-    out << "{ \"tick\": " << event.tick
+    out << "{ \"id\": " << quoteString(event.id)
+        << ", \"tick\": " << event.tick
         << ", \"type\": " << quoteString(core::controlEventTypeName(event.type))
         << ", \"channel\": " << event.channel;
     switch (event.type) {
@@ -180,13 +111,7 @@ void writeControlEvent(std::ostringstream& out, const core::ControlEvent& event)
     out << " }";
 }
 
-std::string formatProject(const core::Project& project) {
-    std::ostringstream out;
-    out << "{\n";
-    out << "  \"format\": " << quoteString(ProjectJson::kFormat) << ",\n";
-    out << "  \"version\": " << ProjectJson::kVersion << ",\n";
-    out << "  \"ppq\": " << project.ppq << ",\n";
-
+void writeTimeline(std::ostringstream& out, const core::Project& project) {
     out << "  \"tempoMap\": [";
     for (std::size_t i = 0; i < project.tempoMap.size(); ++i) {
         const auto& tempo = project.tempoMap[i];
@@ -206,66 +131,151 @@ std::string formatProject(const core::Project& project) {
     }
     out << "\n  ],\n";
 
-    if (project.keySignatures.empty()) {
-        out << "  \"keySignatures\": [],\n";
-    } else {
-        out << "  \"keySignatures\": [";
-        for (std::size_t i = 0; i < project.keySignatures.size(); ++i) {
-            const auto& key = project.keySignatures[i];
-            out << (i == 0 ? "\n" : ",\n")
-                << "    { \"tick\": " << key.tick
-                << ", \"sharpsFlats\": " << key.sharpsFlats
-                << ", \"minor\": " << (key.minor ? "true" : "false") << " }";
-        }
-        out << "\n  ],\n";
+    out << "  \"keySignatures\": [";
+    for (std::size_t i = 0; i < project.keySignatures.size(); ++i) {
+        const auto& key = project.keySignatures[i];
+        out << (i == 0 ? "\n" : ",\n")
+            << "    { \"tick\": " << key.tick
+            << ", \"sharpsFlats\": " << key.sharpsFlats
+            << ", \"minor\": " << (key.minor ? "true" : "false") << " }";
     }
+    out << "\n  ],\n";
+}
+
+void writeClip(std::ostringstream& out, const core::Clip& clip) {
+    out << "        {\n";
+    out << "          \"id\": " << quoteString(clip.id) << ",\n";
+    out << "          \"startTick\": " << clip.startTick << ",\n";
+    out << "          \"lengthTicks\": " << clip.lengthTicks << ",\n";
+    if (clip.notes.empty()) {
+        out << "          \"notes\": [],\n";
+    } else {
+        out << "          \"notes\": [";
+        for (std::size_t ni = 0; ni < clip.notes.size(); ++ni) {
+            out << (ni == 0 ? "\n" : ",\n") << "            ";
+            writeNote(out, clip.notes[ni]);
+        }
+        out << "\n          ],\n";
+    }
+    if (clip.controlEvents.empty()) {
+        out << "          \"controlEvents\": []\n";
+    } else {
+        out << "          \"controlEvents\": [";
+        for (std::size_t ei = 0; ei < clip.controlEvents.size(); ++ei) {
+            out << (ei == 0 ? "\n" : ",\n") << "            ";
+            writeControlEvent(out, clip.controlEvents[ei]);
+        }
+        out << "\n          ]\n";
+    }
+    out << "        }";
+}
+
+void writeAutomationLane(std::ostringstream& out, const core::AutomationLane& lane) {
+    out << "        {\n";
+    out << "          \"id\": " << quoteString(lane.id) << ",\n";
+    out << "          \"parameter\": " << quoteString(lane.parameter) << ",\n";
+    if (lane.points.empty()) {
+        out << "          \"points\": []\n";
+    } else {
+        out << "          \"points\": [";
+        for (std::size_t pi = 0; pi < lane.points.size(); ++pi) {
+            out << (pi == 0 ? "\n" : ",\n")
+                << "            { \"tick\": " << lane.points[pi].tick
+                << ", \"value\": " << formatNumber(lane.points[pi].value) << " }";
+        }
+        out << "\n          ]\n";
+    }
+    out << "        }";
+}
+
+void writeTrack(std::ostringstream& out, const core::Track& track) {
+    out << "    {\n";
+    out << "      \"id\": " << quoteString(track.id) << ",\n";
+    out << "      \"name\": " << quoteString(track.name) << ",\n";
+    out << "      \"channel\": " << track.channel << ",\n";
+    out << "      \"gain\": " << formatNumber(track.gain) << ",\n";
+    out << "      \"pan\": " << formatNumber(track.pan) << ",\n";
+    out << "      \"mute\": " << (track.mute ? "true" : "false") << ",\n";
+    out << "      \"solo\": " << (track.solo ? "true" : "false") << ",\n";
+    out << "      \"route\": " << quoteString(track.route) << ",\n";
+    out << "      \"instrument\": { \"id\": " << quoteString(track.instrument.id)
+        << ", \"preset\": " << quoteString(track.instrument.preset) << " },\n";
+    if (track.clips.empty()) {
+        out << "      \"clips\": [],\n";
+    } else {
+        out << "      \"clips\": [";
+        for (std::size_t ci = 0; ci < track.clips.size(); ++ci) {
+            out << (ci == 0 ? "\n" : ",\n");
+            writeClip(out, track.clips[ci]);
+        }
+        out << "\n      ],\n";
+    }
+    if (track.automation.empty()) {
+        out << "      \"automation\": []\n";
+    } else {
+        out << "      \"automation\": [";
+        for (std::size_t ai = 0; ai < track.automation.size(); ++ai) {
+            out << (ai == 0 ? "\n" : ",\n");
+            writeAutomationLane(out, track.automation[ai]);
+        }
+        out << "\n      ]\n";
+    }
+    out << "    }";
+}
+
+std::string formatProject(const core::Project& project) {
+    std::ostringstream out;
+    out << "{\n";
+    out << "  \"format\": " << quoteString(ProjectJson::kFormat) << ",\n";
+    out << "  \"version\": " << ProjectJson::kVersion << ",\n";
+    out << "  \"ppq\": " << project.ppq << ",\n";
+    out << "  \"nextId\": " << project.nextId << ",\n";
+    writeTimeline(out, project);
 
     if (project.tracks.empty()) {
         out << "  \"tracks\": []\n";
     } else {
         out << "  \"tracks\": [";
         for (std::size_t ti = 0; ti < project.tracks.size(); ++ti) {
-            const auto& track = project.tracks[ti];
             out << (ti == 0 ? "\n" : ",\n");
-            out << "    {\n";
-            out << "      \"name\": " << quoteString(track.name) << ",\n";
-            if (track.notes.empty()) {
-                out << "      \"notes\": [],\n";
-            } else {
-                out << "      \"notes\": [";
-                for (std::size_t ni = 0; ni < track.notes.size(); ++ni) {
-                    out << (ni == 0 ? "\n" : ",\n") << "        ";
-                    writeNote(out, track.notes[ni]);
-                }
-                out << "\n      ],\n";
-            }
-            if (track.controlEvents.empty()) {
-                out << "      \"controlEvents\": []\n";
-            } else {
-                out << "      \"controlEvents\": [";
-                for (std::size_t ei = 0; ei < track.controlEvents.size(); ++ei) {
-                    out << (ei == 0 ? "\n" : ",\n") << "        ";
-                    writeControlEvent(out, track.controlEvents[ei]);
-                }
-                out << "\n      ]\n";
-            }
-            out << "    }";
+            writeTrack(out, project.tracks[ti]);
         }
         out << "\n  ]\n";
     }
-
     out << "}\n";
     return out.str();
 }
 
-// ---- deserialization ----
+// ---- shared parse helpers ----
 
 int requireInt(const ordered_json& parent, const char* key, const std::string& context) {
     const auto it = parent.find(key);
     if (it == parent.end() || !it->is_number_integer()) {
         fail(context + "." + key + " must be an integer");
     }
-    return it->get<int>();
+    if (it->is_number_unsigned()) {
+        const auto raw = it->get<std::uint64_t>();
+        if (raw > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+            fail(context + "." + key + " is out of range");
+        }
+        return static_cast<int>(raw);
+    }
+    const auto raw = it->get<std::int64_t>();
+    if (raw < std::numeric_limits<int>::min() || raw > std::numeric_limits<int>::max()) {
+        fail(context + "." + key + " is out of range");
+    }
+    return static_cast<int>(raw);
+}
+
+std::uint64_t requireUnsigned(const ordered_json& parent, const char* key, const std::string& context) {
+    const auto it = parent.find(key);
+    if (it == parent.end() || !it->is_number_integer()) {
+        fail(context + "." + key + " must be an integer");
+    }
+    if (it->is_number_unsigned()) return it->get<std::uint64_t>();
+    const auto raw = it->get<std::int64_t>();
+    if (raw < 0) fail(context + "." + key + " must not be negative");
+    return static_cast<std::uint64_t>(raw);
 }
 
 core::Tick requireTick(const ordered_json& parent, const char* key, const std::string& context) {
@@ -273,17 +283,26 @@ core::Tick requireTick(const ordered_json& parent, const char* key, const std::s
     if (it == parent.end() || !it->is_number_integer()) {
         fail(context + "." + key + " must be an integer tick");
     }
-    const auto& value = *it;
-    if (value.is_number_unsigned()) {
-        const std::uint64_t raw = value.get<std::uint64_t>();
+    if (it->is_number_unsigned()) {
+        const auto raw = it->get<std::uint64_t>();
         if (raw > static_cast<std::uint64_t>(core::kMaxTick)) {
             fail(context + "." + key + " is out of range");
         }
         return static_cast<core::Tick>(raw);
     }
-    const auto raw = value.get<std::int64_t>();
+    const auto raw = it->get<std::int64_t>();
     if (raw < 0 || raw > core::kMaxTick) fail(context + "." + key + " is out of range");
     return static_cast<core::Tick>(raw);
+}
+
+double requireFiniteNumber(const ordered_json& parent, const char* key, const std::string& context) {
+    const auto it = parent.find(key);
+    if (it == parent.end() || !it->is_number()) {
+        fail(context + "." + key + " must be a number");
+    }
+    const double value = it->get<double>();
+    if (!std::isfinite(value)) fail(context + "." + key + " must be a finite number");
+    return value;
 }
 
 std::string requireString(const ordered_json& parent, const char* key, const std::string& context) {
@@ -313,21 +332,65 @@ const ordered_json& requireArray(
     return *it;
 }
 
-core::Note parseNote(const ordered_json& json, const std::string& context) {
+void parseTimeline(const ordered_json& root, core::Project& project) {
+    const std::string context = "project";
+    const auto& tempos = requireArray(root, "tempoMap", context);
+    if (tempos.empty()) fail("tempoMap must not be empty");
+    for (std::size_t i = 0; i < tempos.size(); ++i) {
+        const std::string itemContext = "tempoMap[" + std::to_string(i) + "]";
+        if (!tempos[i].is_object()) fail(itemContext + " must be an object");
+        core::TempoEvent tempo;
+        tempo.tick = requireTick(tempos[i], "tick", itemContext);
+        tempo.microsecondsPerQuarter = requireInt(tempos[i], "microsecondsPerQuarter", itemContext);
+        project.tempoMap.push_back(tempo);
+    }
+
+    const auto& signatures = requireArray(root, "timeSignatures", context);
+    if (signatures.empty()) fail("timeSignatures must not be empty");
+    for (std::size_t i = 0; i < signatures.size(); ++i) {
+        const std::string itemContext = "timeSignatures[" + std::to_string(i) + "]";
+        if (!signatures[i].is_object()) fail(itemContext + " must be an object");
+        core::TimeSignatureEvent signature;
+        signature.tick = requireTick(signatures[i], "tick", itemContext);
+        signature.numerator = requireInt(signatures[i], "numerator", itemContext);
+        signature.denominator = requireInt(signatures[i], "denominator", itemContext);
+        project.timeSignatures.push_back(signature);
+    }
+
+    const auto keyIt = root.find("keySignatures");
+    if (keyIt != root.end()) {
+        if (!keyIt->is_array()) fail("project.keySignatures must be an array");
+        for (std::size_t i = 0; i < keyIt->size(); ++i) {
+            const std::string itemContext = "keySignatures[" + std::to_string(i) + "]";
+            const auto& item = (*keyIt)[i];
+            if (!item.is_object()) fail(itemContext + " must be an object");
+            core::KeySignatureEvent key;
+            key.tick = requireTick(item, "tick", itemContext);
+            key.sharpsFlats = requireInt(item, "sharpsFlats", itemContext);
+            key.minor = requireBool(item, "minor", itemContext);
+            project.keySignatures.push_back(key);
+        }
+    }
+}
+
+// ---- v2 parsing ----
+
+core::Note parseV2Note(const ordered_json& json, const std::string& context) {
     if (!json.is_object()) fail(context + " must be an object");
     core::Note note;
+    note.id = requireString(json, "id", context);
     note.pitch = requireInt(json, "pitch", context);
     note.velocity = requireInt(json, "velocity", context);
     note.channel = requireInt(json, "channel", context);
     note.startTick = requireTick(json, "startTick", context);
     note.durationTicks = requireTick(json, "durationTicks", context);
-    validateNote(note);
     return note;
 }
 
-core::ControlEvent parseControlEvent(const ordered_json& json, const std::string& context) {
+core::ControlEvent parseV2ControlEvent(const ordered_json& json, const std::string& context) {
     if (!json.is_object()) fail(context + " must be an object");
     core::ControlEvent event;
+    event.id = requireString(json, "id", context);
     event.tick = requireTick(json, "tick", context);
     const std::string type = requireString(json, "type", context);
     const auto parsedType = core::parseControlEventType(type);
@@ -354,111 +417,162 @@ core::ControlEvent parseControlEvent(const ordered_json& json, const std::string
             event.value = requireInt(json, "value", context);
             break;
     }
-    validateControlEvent(event);
     return event;
 }
 
-}  // namespace
-
-std::string ProjectJson::serialize(const core::Project& project) {
-    validateTimeline(project);
-    for (const auto& track : project.tracks) {
-        if (track.name.empty()) fail("track name must not be empty");
-        if (track.notes.empty() && track.controlEvents.empty()) {
-            fail("track must contain at least one note or control event");
-        }
-        for (const auto& note : track.notes) validateNote(note);
-        for (const auto& event : track.controlEvents) validateControlEvent(event);
+core::Clip parseV2Clip(const ordered_json& json, const std::string& context) {
+    if (!json.is_object()) fail(context + " must be an object");
+    core::Clip clip;
+    clip.id = requireString(json, "id", context);
+    clip.startTick = requireTick(json, "startTick", context);
+    clip.lengthTicks = requireTick(json, "lengthTicks", context);
+    const auto& notes = requireArray(json, "notes", context);
+    for (std::size_t i = 0; i < notes.size(); ++i) {
+        clip.notes.push_back(parseV2Note(notes[i], context + ".notes[" + std::to_string(i) + "]"));
     }
-
-    // Emit canonical order even if the caller's vectors are unsorted.
-    core::Project sorted = project;
-    for (auto& track : sorted.tracks) {
-        core::sortNotes(track.notes);
-        core::sortControlEvents(track.controlEvents);
+    const auto& controls = requireArray(json, "controlEvents", context);
+    for (std::size_t i = 0; i < controls.size(); ++i) {
+        clip.controlEvents.push_back(
+            parseV2ControlEvent(controls[i], context + ".controlEvents[" + std::to_string(i) + "]"));
     }
-    return formatProject(sorted);
+    return clip;
 }
 
-core::Project ProjectJson::deserialize(std::string_view json) {
-    ordered_json root;
-    try {
-        root = ordered_json::parse(json.begin(), json.end());
-    } catch (const nlohmann::json::exception& error) {
-        fail(std::string("invalid JSON: ") + error.what());
+core::AutomationLane parseV2AutomationLane(const ordered_json& json, const std::string& context) {
+    if (!json.is_object()) fail(context + " must be an object");
+    core::AutomationLane lane;
+    lane.id = requireString(json, "id", context);
+    lane.parameter = requireString(json, "parameter", context);
+    const auto& points = requireArray(json, "points", context);
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const std::string pointContext = context + ".points[" + std::to_string(i) + "]";
+        if (!points[i].is_object()) fail(pointContext + " must be an object");
+        core::AutomationPoint point;
+        point.tick = requireTick(points[i], "tick", pointContext);
+        point.value = requireFiniteNumber(points[i], "value", pointContext);
+        lane.points.push_back(point);
     }
-    if (!root.is_object()) fail("root must be an object");
+    return lane;
+}
 
+core::Track parseV2Track(const ordered_json& json, const std::string& context) {
+    if (!json.is_object()) fail(context + " must be an object");
+    core::Track track;
+    track.id = requireString(json, "id", context);
+    track.name = requireString(json, "name", context);
+    track.channel = requireInt(json, "channel", context);
+    track.gain = requireFiniteNumber(json, "gain", context);
+    track.pan = requireFiniteNumber(json, "pan", context);
+    track.mute = requireBool(json, "mute", context);
+    track.solo = requireBool(json, "solo", context);
+    track.route = requireString(json, "route", context);
+    const auto instrumentIt = json.find("instrument");
+    if (instrumentIt == json.end() || !instrumentIt->is_object()) {
+        fail(context + ".instrument must be an object");
+    }
+    track.instrument.id = requireString(*instrumentIt, "id", context + ".instrument");
+    track.instrument.preset = requireString(*instrumentIt, "preset", context + ".instrument");
+
+    const auto& clips = requireArray(json, "clips", context);
+    for (std::size_t i = 0; i < clips.size(); ++i) {
+        track.clips.push_back(parseV2Clip(clips[i], context + ".clips[" + std::to_string(i) + "]"));
+    }
+    const auto& automation = requireArray(json, "automation", context);
+    for (std::size_t i = 0; i < automation.size(); ++i) {
+        track.automation.push_back(parseV2AutomationLane(
+            automation[i], context + ".automation[" + std::to_string(i) + "]"));
+    }
+    return track;
+}
+
+core::Project parseV2(const ordered_json& root) {
     const std::string context = "project";
-    if (requireString(root, "format", context) != kFormat) fail("unsupported format");
-    if (requireInt(root, "version", context) != kVersion) fail("unsupported version");
+    core::Project project;
     const int ppq = requireInt(root, "ppq", context);
     if (ppq != core::kProjectPpq) fail("unsupported ppq " + std::to_string(ppq));
+    project.ppq = ppq;
+    // Sequences are bounded by kMaxIdSequence so every allocated ID stays parsable.
+    const std::uint64_t nextId = requireUnsigned(root, "nextId", context);
+    if (nextId < 1 || nextId > core::kMaxIdSequence) fail("nextId is out of range");
+    project.nextId = nextId;
 
+    parseTimeline(root, project);
+
+    const auto& tracks = requireArray(root, "tracks", context);
+    for (std::size_t i = 0; i < tracks.size(); ++i) {
+        project.tracks.push_back(parseV2Track(tracks[i], "tracks[" + std::to_string(i) + "]"));
+    }
+
+    const auto issues = core::validateProject(project);
+    if (!issues.empty()) fail(issues.front());
+    return project;
+}
+
+// ---- v1 parsing and migration ----
+
+core::Note parseV1Note(const ordered_json& json, const std::string& context) {
+    if (!json.is_object()) fail(context + " must be an object");
+    core::Note note;
+    note.pitch = requireInt(json, "pitch", context);
+    note.velocity = requireInt(json, "velocity", context);
+    note.channel = requireInt(json, "channel", context);
+    note.startTick = requireTick(json, "startTick", context);
+    note.durationTicks = requireTick(json, "durationTicks", context);
+    if (note.pitch < 0 || note.pitch > 127) fail(context + ".pitch is out of range");
+    if (note.velocity < 1 || note.velocity > 127) fail(context + ".velocity is out of range");
+    if (note.channel < 0 || note.channel > 15) fail(context + ".channel is out of range");
+    if (note.durationTicks > core::kMaxTick - note.startTick) fail(context + " end tick is out of range");
+    return note;
+}
+
+core::ControlEvent parseV1ControlEvent(const ordered_json& json, const std::string& context) {
+    if (!json.is_object()) fail(context + " must be an object");
+    core::ControlEvent event;
+    event.tick = requireTick(json, "tick", context);
+    const std::string type = requireString(json, "type", context);
+    const auto parsedType = core::parseControlEventType(type);
+    if (!parsedType) fail(context + ".type is not a known event type: " + type);
+    event.type = *parsedType;
+    event.channel = requireInt(json, "channel", context);
+    if (event.channel < 0 || event.channel > 15) fail(context + ".channel is out of range");
+    switch (event.type) {
+        case core::ControlEventType::ControlChange:
+            event.number = requireInt(json, "number", context);
+            event.value = requireInt(json, "value", context);
+            if (event.number < 0 || event.number > 127) fail(context + ".number is out of range");
+            if (event.value < 0 || event.value > 127) fail(context + ".value is out of range");
+            break;
+        case core::ControlEventType::ProgramChange:
+            event.program = requireInt(json, "program", context);
+            if (event.program < 0 || event.program > 127) fail(context + ".program is out of range");
+            break;
+        case core::ControlEventType::PitchBend:
+            event.value = requireInt(json, "value", context);
+            if (event.value < 0 || event.value > 16383) fail(context + ".value is out of range");
+            break;
+        case core::ControlEventType::PolyPressure:
+            event.number = requireInt(json, "number", context);
+            event.value = requireInt(json, "value", context);
+            if (event.number < 0 || event.number > 127) fail(context + ".number is out of range");
+            if (event.value < 0 || event.value > 127) fail(context + ".value is out of range");
+            break;
+        case core::ControlEventType::ChannelPressure:
+            event.value = requireInt(json, "value", context);
+            if (event.value < 0 || event.value > 127) fail(context + ".value is out of range");
+            break;
+    }
+    return event;
+}
+
+// v1 events sit on the absolute timeline; the migrated clip starts at the earliest one.
+core::Project migrateV1(const ordered_json& root) {
+    const std::string context = "project";
     core::Project project;
+    const int ppq = requireInt(root, "ppq", context);
+    if (ppq != core::kProjectPpq) fail("unsupported ppq " + std::to_string(ppq));
     project.ppq = ppq;
 
-    const auto& tempos = requireArray(root, "tempoMap", context);
-    if (tempos.empty()) fail("tempoMap must not be empty");
-    core::Tick lastTick = -1;
-    for (std::size_t i = 0; i < tempos.size(); ++i) {
-        const std::string itemContext = "tempoMap[" + std::to_string(i) + "]";
-        if (!tempos[i].is_object()) fail(itemContext + " must be an object");
-        core::TempoEvent tempo;
-        tempo.tick = requireTick(tempos[i], "tick", itemContext);
-        tempo.microsecondsPerQuarter = requireInt(tempos[i], "microsecondsPerQuarter", itemContext);
-        if (tempo.tick <= lastTick) fail(itemContext + " must be strictly sorted by tick");
-        if (tempo.microsecondsPerQuarter < 1 || tempo.microsecondsPerQuarter > 0xFFFFFF) {
-            fail(itemContext + ".microsecondsPerQuarter is out of range");
-        }
-        lastTick = tempo.tick;
-        project.tempoMap.push_back(tempo);
-    }
-    if (project.tempoMap.front().tick != 0) fail("tempoMap must start at tick 0");
-
-    const auto& signatures = requireArray(root, "timeSignatures", context);
-    if (signatures.empty()) fail("timeSignatures must not be empty");
-    lastTick = -1;
-    for (std::size_t i = 0; i < signatures.size(); ++i) {
-        const std::string itemContext = "timeSignatures[" + std::to_string(i) + "]";
-        if (!signatures[i].is_object()) fail(itemContext + " must be an object");
-        core::TimeSignatureEvent signature;
-        signature.tick = requireTick(signatures[i], "tick", itemContext);
-        signature.numerator = requireInt(signatures[i], "numerator", itemContext);
-        signature.denominator = requireInt(signatures[i], "denominator", itemContext);
-        if (signature.tick <= lastTick) fail(itemContext + " must be strictly sorted by tick");
-        if (signature.numerator < 1 || signature.numerator > 255) {
-            fail(itemContext + ".numerator is out of range");
-        }
-        if (signature.denominator < 1 || signature.denominator > 32768 ||
-            (signature.denominator & (signature.denominator - 1)) != 0) {
-            fail(itemContext + ".denominator must be a power of two in 1..32768");
-        }
-        lastTick = signature.tick;
-        project.timeSignatures.push_back(signature);
-    }
-    if (project.timeSignatures.front().tick != 0) fail("timeSignatures must start at tick 0");
-
-    const auto keyIt = root.find("keySignatures");
-    if (keyIt != root.end()) {
-        if (!keyIt->is_array()) fail("project.keySignatures must be an array");
-        lastTick = -1;
-        for (std::size_t i = 0; i < keyIt->size(); ++i) {
-            const std::string itemContext = "keySignatures[" + std::to_string(i) + "]";
-            const auto& item = (*keyIt)[i];
-            if (!item.is_object()) fail(itemContext + " must be an object");
-            core::KeySignatureEvent key;
-            key.tick = requireTick(item, "tick", itemContext);
-            key.sharpsFlats = requireInt(item, "sharpsFlats", itemContext);
-            key.minor = requireBool(item, "minor", itemContext);
-            if (key.tick <= lastTick) fail(itemContext + " must be strictly sorted by tick");
-            if (key.sharpsFlats < -7 || key.sharpsFlats > 7) {
-                fail(itemContext + ".sharpsFlats is out of range");
-            }
-            lastTick = key.tick;
-            project.keySignatures.push_back(key);
-        }
-    }
+    parseTimeline(root, project);
 
     const auto& tracks = requireArray(root, "tracks", context);
     for (std::size_t ti = 0; ti < tracks.size(); ++ti) {
@@ -470,26 +584,98 @@ core::Project ProjectJson::deserialize(std::string_view json) {
         track.name = requireString(trackJson, "name", trackContext);
         if (track.name.empty()) fail(trackContext + ".name must not be empty");
 
-        const auto& notes = requireArray(trackJson, "notes", trackContext);
-        for (std::size_t ni = 0; ni < notes.size(); ++ni) {
-            track.notes.push_back(parseNote(
-                notes[ni], trackContext + ".notes[" + std::to_string(ni) + "]"));
+        std::vector<core::Note> notes;
+        const auto& noteJson = requireArray(trackJson, "notes", trackContext);
+        for (std::size_t ni = 0; ni < noteJson.size(); ++ni) {
+            notes.push_back(parseV1Note(noteJson[ni], trackContext + ".notes[" + std::to_string(ni) + "]"));
         }
-        const auto& controls = requireArray(trackJson, "controlEvents", trackContext);
-        for (std::size_t ei = 0; ei < controls.size(); ++ei) {
-            track.controlEvents.push_back(parseControlEvent(
-                controls[ei], trackContext + ".controlEvents[" + std::to_string(ei) + "]"));
+        std::vector<core::ControlEvent> controls;
+        const auto& controlJson = requireArray(trackJson, "controlEvents", trackContext);
+        for (std::size_t ei = 0; ei < controlJson.size(); ++ei) {
+            controls.push_back(parseV1ControlEvent(
+                controlJson[ei], trackContext + ".controlEvents[" + std::to_string(ei) + "]"));
         }
-        if (track.notes.empty() && track.controlEvents.empty()) {
+        if (notes.empty() && controls.empty()) {
             fail(trackContext + " must contain at least one note or control event");
         }
+        core::sortNotes(notes);
+        core::sortControlEvents(controls);
 
-        core::sortNotes(track.notes);
-        core::sortControlEvents(track.controlEvents);
+        std::int64_t clipStart = core::kMaxTick;
+        std::int64_t contentEnd = 0;
+        for (const auto& note : notes) {
+            clipStart = std::min(clipStart, note.startTick);
+            contentEnd = std::max(contentEnd, note.startTick + note.durationTicks);
+        }
+        for (const auto& control : controls) {
+            clipStart = std::min(clipStart, control.tick);
+            contentEnd = std::max(contentEnd, control.tick);
+        }
+        std::int64_t lengthTicks = contentEnd - clipStart;
+        if (lengthTicks == 0) lengthTicks = 1;
+        lengthTicks = std::min(lengthTicks, core::kMaxTick - clipStart);
+
+        track.id = core::allocateId(project, core::IdKind::Track);
+        core::Clip clip;
+        clip.id = core::allocateId(project, core::IdKind::Clip);
+        clip.startTick = clipStart;
+        clip.lengthTicks = lengthTicks;
+        for (auto& note : notes) {
+            note.id = core::allocateId(project, core::IdKind::Note);
+            note.startTick -= clipStart;
+            clip.notes.push_back(std::move(note));
+        }
+        for (auto& control : controls) {
+            control.id = core::allocateId(project, core::IdKind::ControlEvent);
+            control.tick -= clipStart;
+            clip.controlEvents.push_back(std::move(control));
+        }
+        track.clips.push_back(std::move(clip));
         project.tracks.push_back(std::move(track));
     }
 
+    core::sortProject(project);
+    const auto issues = core::validateProject(project);
+    if (!issues.empty()) fail(issues.front());
     return project;
+}
+
+}  // namespace
+
+std::string ProjectJson::serialize(const core::Project& project) {
+    const auto issues = core::validateProject(project);
+    if (!issues.empty()) fail(issues.front());
+    return formatProject(project);
+}
+
+LoadResult ProjectJson::read(std::string_view json) {
+    ordered_json root;
+    try {
+        root = ordered_json::parse(json.begin(), json.end());
+    } catch (const nlohmann::json::exception& error) {
+        fail(std::string("invalid JSON: ") + error.what());
+    }
+    if (!root.is_object()) fail("root must be an object");
+
+    if (requireString(root, "format", "project") != kFormat) fail("unsupported format");
+    const int version = requireInt(root, "version", "project");
+    if (version == 1) {
+        LoadResult result;
+        result.project = migrateV1(root);
+        result.migratedFromV1 = true;
+        return result;
+    }
+    if (version == kVersion) {
+        LoadResult result;
+        result.project = parseV2(root);
+        result.migratedFromV1 = false;
+        return result;
+    }
+    fail("unsupported version " + std::to_string(version));
+}
+
+core::Project ProjectJson::deserialize(std::string_view json) {
+    return read(json).project;
 }
 
 void ProjectJson::save(const core::Project& project, const std::filesystem::path& path) {
@@ -526,13 +712,17 @@ void ProjectJson::save(const core::Project& project, const std::filesystem::path
     }
 }
 
-core::Project ProjectJson::load(const std::filesystem::path& path) {
+LoadResult ProjectJson::loadFile(const std::filesystem::path& path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) throw ProjectJsonError("Project JSON: cannot open file: " + pathToUtf8(path));
     std::string text(
         (std::istreambuf_iterator<char>(input)),
         std::istreambuf_iterator<char>());
-    return deserialize(text);
+    return read(text);
+}
+
+core::Project ProjectJson::load(const std::filesystem::path& path) {
+    return loadFile(path).project;
 }
 
 }  // namespace daw::io

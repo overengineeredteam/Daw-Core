@@ -80,9 +80,12 @@ void writeBytesAtomically(const std::filesystem::path& path, const std::vector<s
 }
 
 int jsonToMidi(const std::filesystem::path& inPath, const std::filesystem::path& outPath) {
-    const daw::core::Project project = daw::io::ProjectJson::load(inPath);
+    const daw::io::LoadResult loaded = daw::io::ProjectJson::loadFile(inPath);
+    if (loaded.migratedFromV1) {
+        std::cerr << "note: migrated project from version 1 to version 2\n";
+    }
     daw::io::ExportReport report;
-    const std::vector<std::uint8_t> bytes = daw::io::exportSmf(project, report);
+    const std::vector<std::uint8_t> bytes = daw::io::exportSmf(loaded.project, report);
     writeBytesAtomically(outPath, bytes);
 
     std::cout << "tracks=" << report.tracks

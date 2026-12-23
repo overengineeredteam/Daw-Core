@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <sstream>
 #include <string>
@@ -34,6 +35,26 @@ int runCli(std::vector<std::string> args) {
     argv.reserve(args.size());
     for (auto& arg : args) argv.push_back(arg.data());
     return daw::cli::run(static_cast<int>(argv.size()), argv.data());
+}
+
+struct CapturedRun {
+    int exitCode = 0;
+    std::string stderrText;
+};
+
+// Redirects std::cerr for the duration of the call so diagnostics can be asserted.
+CapturedRun runCliCapturingStderr(std::vector<std::string> args) {
+    std::ostringstream captured;
+    std::streambuf* original = std::cerr.rdbuf(captured.rdbuf());
+    int exitCode = 0;
+    try {
+        exitCode = runCli(std::move(args));
+    } catch (...) {
+        std::cerr.rdbuf(original);
+        throw;
+    }
+    std::cerr.rdbuf(original);
+    return CapturedRun{exitCode, captured.str()};
 }
 
 Bytes simpleMidi() {
@@ -143,7 +164,9 @@ TEST_CASE(cliJsonToMidiMigratesV1Input) {
                "{\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":480,\"durationTicks\":480}"
                "],\"controlEvents\":[]}]}";
     }
-    CHECK(runCli({"daw_cli", "json2midi", v1Path.string(), midiPath.string()}) == 0);
+    const CapturedRun migratedRun = runCliCapturingStderr({"daw_cli", "json2midi", v1Path.string(), midiPath.string()});
+    CHECK(migratedRun.exitCode == 0);
+    CHECK(migratedRun.stderrText.find("note: migrated project from version 1 to version 2") != std::string::npos);
     CHECK(std::filesystem::exists(midiPath));
     // Save that migrated project and check it is written as v2.
     const daw::io::LoadResult migrated = daw::io::ProjectJson::loadFile(v1Path);
@@ -153,4 +176,10 @@ TEST_CASE(cliJsonToMidiMigratesV1Input) {
     CHECK(v2Text.find("\"version\": 2,") != std::string::npos);
     CHECK(v2Text.find("\"startTick\": 480,") != std::string::npos);
     CHECK(v2Text.find("\"startTick\": 0,") != std::string::npos);
+
+    const auto v2MidiPath = dir / "v2_back.mid";
+    std::filesystem::remove(v2MidiPath);
+    const CapturedRun v2Run = runCliCapturingStderr({"daw_cli", "json2midi", v2Path.string(), v2MidiPath.string()});
+    CHECK(v2Run.exitCode == 0);
+    CHECK(v2Run.stderrText.find("migrated") == std::string::npos);
 }

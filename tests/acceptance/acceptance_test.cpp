@@ -1,7 +1,8 @@
-// Black-box acceptance tests for daw_cli midi2json / json2midi.
-// Written only from docs/requirements.md and docs/data-models.md.
-// Build: g++ -std=c++20 -I third_party tests/acceptance/acceptance_test.cpp -o build/acceptance_test.exe
+// Black-box acceptance tests for daw_cli (midi2json / json2midi / edit / show / notes / controls).
+// Written only from docs/requirements.md, docs/data-models.md and observed CLI behavior.
+// Build: g++ -std=c++20 -static -I third_party tests/acceptance/acceptance_test.cpp -o build/acceptance_test.exe
 // Run:   build/acceptance_test.exe build/dev/bin/daw_cli.exe
+// Run from the repository root: the real-file check resolves testdata/midi/ relative to the current directory.
 
 #include <nlohmann/json.hpp>
 
@@ -26,6 +27,7 @@
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
+using ojson = nlohmann::ordered_json;
 
 template <typename T>
 std::ostream& operator<<(std::ostream& os, const std::vector<T>& values) {
@@ -217,11 +219,20 @@ void writeTextFile(const fs::path& path, const std::string& text) {
     out << text;
 }
 
+std::string normalizeNewlines(std::string text) {
+    std::string out;
+    out.reserve(text.size());
+    for (char ch : text) {
+        if (ch != '\r') out.push_back(ch);
+    }
+    return out;
+}
+
 fs::path gCliPath;
 fs::path gTmpDir;
 
 std::string shellQuote(const std::string& s) {
-    // Paths are plain ASCII; double quotes keep spaces intact under cmd.exe.
+    // Paths are plain ASCII or UTF-8; double quotes keep spaces intact under cmd.exe.
     std::string out = "\"";
     for (char ch : s) {
         if (ch == '"') out.push_back('"');
@@ -271,34 +282,12 @@ RunResult runCli(const std::vector<std::string>& args) {
     exitCode = std::system(fullCommand.c_str());
 #endif
     result.exitCode = exitCode;
-    result.out = readTextFile(outFile);
-    result.err = readTextFile(errFile);
+    result.out = normalizeNewlines(readTextFile(outFile));
+    result.err = normalizeNewlines(readTextFile(errFile));
     return result;
 }
 
-// ---------- JSON helpers ----------
-
-json findNote(const json& project, const std::string& trackName, int pitch, int velocity,
-              int channel, int startTick, int durationTicks) {
-    if (!project.contains("tracks")) return json();
-    for (const auto& track : project["tracks"]) {
-        if (track.value("name", "") != trackName) continue;
-        for (const auto& note : track["notes"]) {
-            if (note.value("pitch", -1) == pitch && note.value("velocity", -1) == velocity &&
-                note.value("channel", -1) == channel && note.value("startTick", -1) == startTick &&
-                note.value("durationTicks", -1) == durationTicks) {
-                return note;
-            }
-        }
-    }
-    return json();
-}
-
-bool hasNote(const json& project, const std::string& trackName, int pitch, int velocity,
-             int channel, int startTick, int durationTicks) {
-    return !findNote(project, trackName, pitch, velocity, channel, startTick, durationTicks)
-                .is_null();
-}
+// ---------- JSON helpers (v2 model: notes/controlEvents live in clips with relative ticks) ----------
 
 const json* findTrack(const json& project, const std::string& trackName) {
     if (!project.contains("tracks") || !project["tracks"].is_array()) return nullptr;
@@ -308,15 +297,107 @@ const json* findTrack(const json& project, const std::string& trackName) {
     return nullptr;
 }
 
-json findControl(const json* track, const std::string& type, int tick, int channel) {
-    if (track == nullptr || !track->contains("controlEvents")) return json();
-    for (const auto& control : (*track)["controlEvents"]) {
-        if (control.value("type", "") == type && control.value("tick", -1) == tick &&
-            control.value("channel", -1) == channel) {
-            return control;
+const json* findClipInTrack(const json* track, const std::string& clipId) {
+    if (track == nullptr || !track->contains("clips") || !(*track)["clips"].is_array()) return nullptr;
+    for (const auto& clip : (*track)["clips"]) {
+        if (clip.is_object() && clip.value("id", "") == clipId) return &clip;
+    }
+    return nullptr;
+}
+
+const json* findClip(const json& project, const std::string& clipId) {
+    if (!project.contains("tracks") || !project["tracks"].is_array()) return nullptr;
+    for (const auto& track : project["tracks"]) {
+        if (const json* clip = findClipInTrack(&track, clipId)) return clip;
+    }
+    return nullptr;
+}
+
+// Notes are stored relative to Clip.startTick; this helper matches by absolute tick.
+json findNoteAbs(const json& project, const std::string& trackName, int pitch, int velocity,
+                 int channel, long long absStartTick, int durationTicks) {
+    const json* track = findTrack(project, trackName);
+    if (track == nullptr || !track->contains("clips") || !(*track)["clips"].is_array()) return json();
+    for (const auto& clip : (*track)["clips"]) {
+        const long long clipStart = clip.value("startTick", -1LL);
+        if (!clip.contains("notes") || !clip["notes"].is_array()) continue;
+        for (const auto& note : clip["notes"]) {
+            if (note.value("pitch", -1) == pitch && note.value("velocity", -1) == velocity &&
+                note.value("channel", -1) == channel &&
+                clipStart + note.value("startTick", -1LL) == absStartTick &&
+                note.value("durationTicks", -1) == durationTicks) {
+                return note;
+            }
         }
     }
     return json();
+}
+
+bool hasNote(const json& project, const std::string& trackName, int pitch, int velocity,
+             int channel, long long absStartTick, int durationTicks) {
+    return !findNoteAbs(project, trackName, pitch, velocity, channel, absStartTick, durationTicks)
+                .is_null();
+}
+
+json findControlAbs(const json& project, const std::string& trackName, const std::string& type,
+                    long long absTick, int channel) {
+    const json* track = findTrack(project, trackName);
+    if (track == nullptr || !track->contains("clips") || !(*track)["clips"].is_array()) return json();
+    for (const auto& clip : (*track)["clips"]) {
+        const long long clipStart = clip.value("startTick", -1LL);
+        if (!clip.contains("controlEvents") || !clip["controlEvents"].is_array()) continue;
+        for (const auto& control : clip["controlEvents"]) {
+            if (control.value("type", "") == type &&
+                clipStart + control.value("tick", -1LL) == absTick &&
+                control.value("channel", -1) == channel) {
+                return control;
+            }
+        }
+    }
+    return json();
+}
+
+// The first clip of a track (imported projects always have exactly one clip per track).
+const json* firstClipOfTrack(const json& project, const std::string& trackName) {
+    const json* track = findTrack(project, trackName);
+    if (track == nullptr || !track->contains("clips") || !(*track)["clips"].is_array()) return nullptr;
+    if ((*track)["clips"].empty()) return nullptr;
+    return &(*track)["clips"][0];
+}
+
+std::vector<std::string> topLevelKeys(const std::string& text) {
+    std::vector<std::string> keys;
+    try {
+        const ojson parsed = ojson::parse(text);
+        for (auto it = parsed.begin(); it != parsed.end(); ++it) keys.push_back(it.key());
+    } catch (...) {
+    }
+    return keys;
+}
+
+std::vector<std::string> objectKeys(const std::string& text, const std::string& pointerTokens) {
+    std::vector<std::string> keys;
+    try {
+        const ojson parsed = ojson::parse(text);
+        const ojson* node = &parsed;
+        std::istringstream tokens(pointerTokens);
+        std::string token;
+        while (std::getline(tokens, token, '/')) {
+            if (token.empty()) continue;
+            if (node->is_array()) {
+                node = &(*node)[std::stoul(token)];
+            } else if (node->is_object()) {
+                node = &(*node)[token];
+            } else {
+                return {};
+            }
+        }
+        if (node->is_object()) {
+            for (auto it = node->begin(); it != node->end(); ++it) keys.push_back(it.key());
+        }
+    } catch (...) {
+    }
+    return keys;
 }
 
 // Convert MIDI bytes to parsed JSON using the CLI. Returns nullopt-like empty json on failure.
@@ -335,9 +416,53 @@ json midiToJson(const std::string& name, const Bytes& midi, RunResult* outRun = 
     }
 }
 
+json parseJsonOrNull(const std::string& text) {
+    try {
+        return json::parse(text);
+    } catch (...) {
+        return json();
+    }
+}
+
+json cmd(const std::string& op, const json& args = json::object()) {
+    return json{{"op", op}, {"args", args}};
+}
+
+json noteObj(int pitch, int velocity, int startTick, int durationTicks, int channel = -1) {
+    json note{{"pitch", pitch}, {"velocity", velocity}, {"startTick", startTick}, {"durationTicks", durationTicks}};
+    if (channel >= 0) note["channel"] = channel;
+    return note;
+}
+
+template <typename... Ts>
+json listOf(Ts... values) {
+    json out = json::array();
+    (out.push_back(values), ...);
+    return out;
+}
+
+json commandFile(const json& commands) {
+    return json{{"schema", 1}, {"baseVersion", 0}, {"commands", commands}};
+}
+
+RunResult runEditText(const std::string& name, const fs::path& projectPath,
+                      const std::string& commandsText, const fs::path& outPath) {
+    const fs::path cmdPath = gTmpDir / (name + ".commands.json");
+    writeTextFile(cmdPath, commandsText);
+    return runCli({"edit", projectPath.string(), cmdPath.string(), outPath.string()});
+}
+
+RunResult runEdit(const std::string& name, const fs::path& projectPath, const json& commands,
+                  const fs::path& outPath) {
+    return runEditText(name, projectPath, commandFile(commands).dump(), outPath);
+}
+
+
 // ---------- Test cases ----------
 
 const char* kF1 = "FR-1 SMF parse";
+
+// ---------- v1 midi2json tests (updated to v2 JSON expectations) ----------
 
 void testFormatAndDivisionErrors() {
     Bytes endTrack;
@@ -428,10 +553,21 @@ void testFormat0AndVlqRunningStatus() {
     const json project = midiToJson("format0_vlq", file);
     CHECK_TRUE(kF1, "format 0 with running status parses", project.is_object());
     if (!project.is_object()) return;
+    // Single clip per track; earliest event tick 0 -> clip start 0, events relative.
+    const json* clip = firstClipOfTrack(project, "Track 1");
+    CHECK_TRUE("FR-2 clip", "import generates one clip per track", clip != nullptr);
+    if (!clip) return;
+    CHECK_EQ("FR-2 clip", "clip startTick is earliest event tick", clip->value("startTick", -1), 0);
+    CHECK_EQ("FR-2 clip", "clip lengthTicks covers last note end", clip->value("lengthTicks", -1), (255 + 0x3FFF) * 2);
+    CHECK_EQ("FR-2 clip", "one clip only", findTrack(project, "Track 1")->value("clips", json::array()).size(), 1U);
     CHECK_TRUE("FR-2 note pairing", "NoteOn 60 is present with tick-scaled duration",
                hasNote(project, "Track 1", 60, 100, 0, 0, 510));
     CHECK_TRUE("FR-2 note pairing", "running status NoteOn 64 is present",
                hasNote(project, "Track 1", 64, 90, 0, 0, (255 + 0x3FFF) * 2));
+    const json note60 = findNoteAbs(project, "Track 1", 60, 100, 0, 0, 510);
+    const json note64 = findNoteAbs(project, "Track 1", 64, 90, 0, 0, (255 + 0x3FFF) * 2);
+    CHECK_EQ("FR-2 ids", "first note id n3 (global sequence after t1, c2)", note60.value("id", ""), std::string("n3"));
+    CHECK_EQ("FR-2 ids", "second note id n4", note64.value("id", ""), std::string("n4"));
 }
 
 void testRunningStatusResetByMetaFails() {
@@ -463,6 +599,10 @@ void testEndOfTrackStopsParsing() {
                hasNote(project, "Track 1", 60, 100, 0, 0, 0));
     CHECK_TRUE("FR-1 meta", "note after 0x2F is absent",
                !hasNote(project, "Track 1", 64, 100, 0, 0, 20));
+    // Zero-length content at tick 0: lengthTicks from the formula is 0, leaving a valid 0-length clip.
+    const json* clip = firstClipOfTrack(project, "Track 1");
+    CHECK_TRUE("FR-2 clip", "EOF-truncated track clip present", clip != nullptr);
+    if (clip) CHECK_EQ("FR-2 clip", "zero span clip length 0", clip->value("lengthTicks", -1), 0);
 }
 
 void testTrackNameLastWinsAndFallback() {
@@ -484,6 +624,9 @@ void testTrackNameLastWinsAndFallback() {
     CHECK_TRUE("FR-1 meta", "repeated 0x03 takes last name", findTrack(project, "Second") != nullptr);
     CHECK_TRUE("FR-2 track", "unnamed first track stays unnamed Track 1 with source ordinal",
                findTrack(project, "Track 2") != nullptr);
+    // ID order for the second track: previous track has t1, c2, n3 -> next track t4, c5, n6.
+    CHECK_EQ("FR-2 ids", "ids follow document order", project["tracks"][1].value("id", ""), std::string("t4"));
+    CHECK_EQ("FR-2 ids", "nextId after two tracks", project.value("nextId", -1), 7);
 }
 
 void testNotePairingSemantics() {
@@ -504,7 +647,7 @@ void testNotePairingSemantics() {
     addEvent(track, 0, channelMessage(0x80, 64, 50));
     // Unmatched NoteOn (pitch 66) closes at track lastTick.
     addEvent(track, 48, channelMessage(0x90, 66, 110));
-    addEndOfTrack(track, 48);  // absolute lastTick = 192+48+48+48 = 336? computed below
+    addEndOfTrack(track, 48);
 
     const json project = midiToJson("pairing", smf(1, 480, {track}));
     CHECK_TRUE("FR-2 note pairing", "pairing project parsed", project.is_object());
@@ -520,10 +663,11 @@ void testNotePairingSemantics() {
                hasNote(project, "Piano", 62, 80, 0, 288 * 2, 240 * 2));
     CHECK_TRUE("FR-2 note pairing", "channel 1 note pairing independent of channel 0",
                hasNote(project, "Piano", 60, 90, 1, 528 * 2, 192 * 2));
+    const json* piano = findTrack(project, "Piano");
     bool anyPitch64 = false;
-    if (const json* piano = findTrack(project, "Piano")) {
-        if (piano->contains("notes")) {
-            for (const auto& note : (*piano)["notes"]) {
+    if (piano != nullptr && piano->contains("clips") && (*piano)["clips"].is_array()) {
+        for (const auto& clip : (*piano)["clips"]) {
+            for (const auto& note : clip["notes"]) {
                 if (note.value("pitch", -1) == 64) anyPitch64 = true;
             }
         }
@@ -532,6 +676,10 @@ void testNotePairingSemantics() {
                !anyPitch64);
     CHECK_TRUE("FR-2 note pairing", "unmatched NoteOn closes at track lastTick (816-768)",
                hasNote(project, "Piano", 66, 110, 0, 768 * 2, 48 * 2));
+    // Single clip starts at 0 (first note), length covers the last end (816*2).
+    const json* clip = firstClipOfTrack(project, "Piano");
+    CHECK_TRUE("FR-2 clip", "note pairing clip present", clip != nullptr);
+    if (clip) CHECK_EQ("FR-2 clip", "clip length covers last note end", clip->value("lengthTicks", -1), 816 * 2);
 }
 
 void testAllControlEventsMapping() {
@@ -543,7 +691,6 @@ void testAllControlEventsMapping() {
     addEvent(track, 10, channelMessage(0xE3, 0x00, 0x40));   // bend center ch3
     addEvent(track, 0, channelMessage(0xA4, 60, 40));        // poly ch4
     addEvent(track, 0, channelMessage(0xD5, 50));            // chan pressure ch5
-    // Note so track is non-empty (controls already make it non-empty, this adds note).
     addEvent(track, 0, channelMessage(0x90, 60, 100));
     addEvent(track, 0, channelMessage(0x80, 60, 0));
     addEvent(track, 480, channelMessage(0xB7, 7, 100));      // CC ch7 at scaled tick 960
@@ -556,43 +703,50 @@ void testAllControlEventsMapping() {
     CHECK_TRUE("FR-2 controls", "track Mix exists", tr != nullptr);
     if (!tr) return;
 
-    const json cc = findControl(tr, "control_change", 0, 0);
+    const json cc = findControlAbs(project, "Mix", "control_change", 0, 0);
     CHECK_TRUE("FR-2 controls", "CC event exists at tick 0 ch0", !cc.is_null());
     if (!cc.is_null()) {
         CHECK_EQ("FR-2 controls", "CC number", cc.value("number", -1), 64);
         CHECK_EQ("FR-2 controls", "CC value", cc.value("value", -1), 127);
     }
-    const json prog = findControl(tr, "program_change", 20, 2);
+    const json prog = findControlAbs(project, "Mix", "program_change", 20, 2);
     CHECK_TRUE("FR-2 controls", "ProgramChange exists at scaled tick 20 ch2", !prog.is_null());
     if (!prog.is_null()) CHECK_EQ("FR-2 controls", "program value", prog.value("program", -1), 5);
 
-    const json bendMax = findControl(tr, "pitch_bend", 40, 3);
+    const json bendMax = findControlAbs(project, "Mix", "pitch_bend", 40, 3);
     CHECK_TRUE("FR-2 controls", "pitch_bend max exists at scaled tick 40", !bendMax.is_null());
     if (!bendMax.is_null()) {
         CHECK_EQ("FR-2 controls", "pitch_bend max (0x7F<<7)|0x7F", bendMax.value("value", -1), 16383);
     }
-    const json bendCenter = findControl(tr, "pitch_bend", 60, 3);
+    const json bendCenter = findControlAbs(project, "Mix", "pitch_bend", 60, 3);
     CHECK_TRUE("FR-2 controls", "pitch_bend center exists at scaled tick 60", !bendCenter.is_null());
     if (!bendCenter.is_null()) {
         CHECK_EQ("FR-2 controls", "pitch_bend center (data2<<7)|data1", bendCenter.value("value", -1), 8192);
     }
 
-    const json poly = findControl(tr, "poly_pressure", 60, 4);
+    const json poly = findControlAbs(project, "Mix", "poly_pressure", 60, 4);
     CHECK_TRUE("FR-2 controls", "poly_pressure exists at tick 60 ch4", !poly.is_null());
     if (!poly.is_null()) {
         CHECK_EQ("FR-2 controls", "poly_pressure number", poly.value("number", -1), 60);
         CHECK_EQ("FR-2 controls", "poly_pressure value", poly.value("value", -1), 40);
     }
-    const json chanPress = findControl(tr, "channel_pressure", 60, 5);
+    const json chanPress = findControlAbs(project, "Mix", "channel_pressure", 60, 5);
     CHECK_TRUE("FR-2 controls", "channel_pressure exists at tick 60 ch5", !chanPress.is_null());
     if (!chanPress.is_null()) {
         CHECK_EQ("FR-2 controls", "channel_pressure value", chanPress.value("value", -1), 50);
     }
-    const json lateCc = findControl(tr, "control_change", 1020, 7);
+    const json lateCc = findControlAbs(project, "Mix", "control_change", 1020, 7);
     CHECK_TRUE("FR-2 controls", "late CC at scaled tick 1020 exists ch7", !lateCc.is_null());
     if (!lateCc.is_null()) {
         CHECK_EQ("FR-2 controls", "late CC number", lateCc.value("number", -1), 7);
         CHECK_EQ("FR-2 controls", "late CC value", lateCc.value("value", -1), 100);
+    }
+    // All events keep relative ticks inside the single clip (clip starts at absolute tick 0).
+    const json* clip = firstClipOfTrack(project, "Mix");
+    CHECK_TRUE("FR-2 clip", "Mix clip exists", clip != nullptr);
+    if (clip) {
+        CHECK_EQ("FR-2 clip", "clip start 0", clip->value("startTick", -1), 0);
+        CHECK_EQ("FR-2 clip", "clip length 1020", clip->value("lengthTicks", -1), 1020);
     }
 }
 
@@ -613,10 +767,17 @@ void testPitchBendCombinationExhaustive() {
         CHECK_TRUE("FR-2 controls", "bend track exists", false);
         return;
     }
+    const json* clip = firstClipOfTrack(project, "Bend");
+    if (!clip) {
+        CHECK_TRUE("FR-2 controls", "bend clip exists", false);
+        return;
+    }
     std::vector<int> values;
-    for (const auto& ev : (*tr)["controlEvents"]) values.push_back(ev.value("value", -1));
+    for (const auto& ev : (*clip)["controlEvents"]) values.push_back(ev.value("value", -1));
     const std::vector<int> expected = {0, 127, (0x2A << 7) | 0x55, 8193, 16383};
     CHECK_EQ("FR-2 controls", "pitch bend values (sorted canonical order)", values, expected);
+    // Control events all at tick 0: the import clip length is max end - start = 0.
+    CHECK_EQ("FR-2 clip", "controls-only clip length is 0 when span is 0", clip->value("lengthTicks", -1), 0);
 }
 
 void testTimelineDefaultsAndScaling() {
@@ -630,14 +791,14 @@ void testTimelineDefaultsAndScaling() {
     const json project = midiToJson("defaults", smf(0, 480, {track}));
     CHECK_TRUE("FR-2 timeline", "defaults project parsed", project.is_object());
     if (!project.is_object()) return;
-    CHECK_EQ("FR-2 timeline", "tempoMap size default 1", project["tempoMap"].size(), 1);
+    CHECK_EQ("FR-2 timeline", "tempoMap size default 1", project["tempoMap"].size(), 1U);
     CHECK_EQ("FR-2 timeline", "default tempo tick", project["tempoMap"][0].value("tick", -1), 0);
     CHECK_EQ("FR-2 timeline", "default tempo value",
              project["tempoMap"][0].value("microsecondsPerQuarter", -1), 500000);
-    CHECK_EQ("FR-2 timeline", "timeSignatures size default 1", project["timeSignatures"].size(), 1);
+    CHECK_EQ("FR-2 timeline", "timeSignatures size default 1", project["timeSignatures"].size(), 1U);
     CHECK_EQ("FR-2 timeline", "default numerator", project["timeSignatures"][0].value("numerator", -1), 4);
     CHECK_EQ("FR-2 timeline", "default denominator", project["timeSignatures"][0].value("denominator", -1), 4);
-    CHECK_EQ("FR-2 timeline", "keySignatures not defaulted", project["keySignatures"].size(), 0);
+    CHECK_EQ("FR-2 timeline", "keySignatures not defaulted", project["keySignatures"].size(), 0U);
 
     // PPQ 480 -> 960 doubling, with explicit timeline meta and same-tick later-wins.
     Bytes conductor;
@@ -668,26 +829,26 @@ void testTimelineDefaultsAndScaling() {
     CHECK_TRUE("FR-2 timeline", "rich project parsed", rich.is_object());
     if (!rich.is_object()) return;
 
-    CHECK_EQ("FR-2 timeline", "tempoMap entries", rich["tempoMap"].size(), 2);
+    CHECK_EQ("FR-2 timeline", "tempoMap entries", rich["tempoMap"].size(), 2U);
     CHECK_EQ("FR-2 timeline", "tempo[0] tick", rich["tempoMap"][0].value("tick", -1), 0);
     CHECK_EQ("FR-2 timeline", "tempo[0] later track wins", rich["tempoMap"][0].value("microsecondsPerQuarter", -1), 600000);
     CHECK_EQ("FR-2 timeline", "tempo[1] tick scaled", rich["tempoMap"][1].value("tick", -1), 1920);
     CHECK_EQ("FR-2 timeline", "tempo[1] value", rich["tempoMap"][1].value("microsecondsPerQuarter", -1), 400000);
 
-    CHECK_EQ("FR-2 timeline", "timeSignatures entries", rich["timeSignatures"].size(), 2);
+    CHECK_EQ("FR-2 timeline", "timeSignatures entries", rich["timeSignatures"].size(), 2U);
     CHECK_EQ("FR-2 timeline", "timeSig[0] numerator", rich["timeSignatures"][0].value("numerator", -1), 4);
     CHECK_EQ("FR-2 timeline", "timeSig[0] denominator from exponent", rich["timeSignatures"][0].value("denominator", -1), 4);
     CHECK_EQ("FR-2 timeline", "timeSig[1] tick scaled", rich["timeSignatures"][1].value("tick", -1), 2880 * 2);
     CHECK_EQ("FR-2 timeline", "timeSig[1] numerator 3", rich["timeSignatures"][1].value("numerator", -1), 3);
 
-    CHECK_EQ("FR-2 timeline", "keySignatures entries", rich["keySignatures"].size(), 2);
+    CHECK_EQ("FR-2 timeline", "keySignatures entries", rich["keySignatures"].size(), 2U);
     CHECK_EQ("FR-2 timeline", "key[0] sharpsFlats same-tick later wins", rich["keySignatures"][0].value("sharpsFlats", -99), 2);
     CHECK_EQ("FR-2 timeline", "key[0] minor true", rich["keySignatures"][0].value("minor", false), true);
     CHECK_EQ("FR-2 timeline", "key[1] tick scaled", rich["keySignatures"][1].value("tick", -1), 960 * 2);
     CHECK_EQ("FR-2 timeline", "key[1] sharpsFlats negative two", rich["keySignatures"][1].value("sharpsFlats", -99), -2);
     CHECK_EQ("FR-2 timeline", "key[1] minor false", rich["keySignatures"][1].value("minor", true), false);
 
-    CHECK_EQ("FR-2 tracks", "empty conductor skipped -> 2 tracks", rich["tracks"].size(), 2);
+    CHECK_EQ("FR-2 tracks", "empty conductor skipped -> 2 tracks", rich["tracks"].size(), 2U);
     CHECK_TRUE("FR-2 scaling", "piano tick 480 scales to 960",
                hasNote(rich, "Piano", 60, 100, 0, 0, 960));
     CHECK_TRUE("FR-2 scaling", "overlay tick 240 scales to 480 duration",
@@ -706,7 +867,7 @@ void testDefaultInsertedWhenFirstTempoAfterTickZero() {
     const json project = midiToJson("late_tempo", smf(0, 480, {track}));
     CHECK_TRUE("FR-2 timeline", "late tempo parsed", project.is_object());
     if (!project.is_object()) return;
-    CHECK_EQ("FR-2 timeline", "tempo size 2", project["tempoMap"].size(), 2);
+    CHECK_EQ("FR-2 timeline", "tempo size 2", project["tempoMap"].size(), 2U);
     CHECK_EQ("FR-2 timeline", "tick 0 tempo default 500000",
              project["tempoMap"][0].value("microsecondsPerQuarter", -1), 500000);
     CHECK_EQ("FR-2 timeline", "tempo[1] tick scaled 1920",
@@ -756,20 +917,21 @@ void testArrangementRules() {
     const json project = midiToJson("arrange", smf(1, 480, {empty, multi, second}));
     CHECK_TRUE("FR-2 tracks", "arrange parsed", project.is_object());
     if (!project.is_object()) return;
-    CHECK_EQ("FR-2 tracks", "empty track produces no Track", project["tracks"].size(), 2);
-    if (project["tracks"].size() == 2) {
+    CHECK_EQ("FR-2 tracks", "empty track produces no Track", project["tracks"].size(), 2U);
+    if (project["tracks"].size() == 2U) {
         CHECK_EQ("FR-2 tracks", "first output track is Band", project["tracks"][0].value("name", ""), std::string("Band"));
         CHECK_EQ("FR-2 tracks", "second output track is Bass", project["tracks"][1].value("name", ""), std::string("Bass"));
-        CHECK_EQ("FR-2 tracks", "multi-channel notes stay in one track",
-                 project["tracks"][0]["notes"].size(), 2);
+        const json* bandClip = firstClipOfTrack(project, "Band");
+        CHECK_TRUE("FR-2 tracks", "multi-channel notes stay in one track clip",
+                   bandClip != nullptr && bandClip->value("notes", json::array()).size() == 2U);
     }
     // Canonical note order: startTick, pitch, channel, duration, velocity.
-    const json* band = findTrack(project, "Band");
-    if (band && band->contains("notes") && (*band)["notes"].size() == 2) {
+    const json* bandClip = firstClipOfTrack(project, "Band");
+    if (bandClip && bandClip->contains("notes") && (*bandClip)["notes"].size() == 2U) {
         CHECK_EQ("FR-2 ordering", "notes sorted by pitch (48 before 60)",
-                 (*band)["notes"][0].value("pitch", -1), 48);
-        CHECK_EQ("FR-2 ordering", "channel 1 note", (*band)["notes"][0].value("channel", -1), 1);
-        CHECK_EQ("FR-2 ordering", "second note pitch 60", (*band)["notes"][1].value("pitch", -1), 60);
+                 (*bandClip)["notes"][0].value("pitch", -1), 48);
+        CHECK_EQ("FR-2 ordering", "channel 1 note", (*bandClip)["notes"][0].value("channel", -1), 1);
+        CHECK_EQ("FR-2 ordering", "second note pitch 60", (*bandClip)["notes"][1].value("pitch", -1), 60);
     } else {
         CHECK_TRUE("FR-2 ordering", "Band track has 2 notes", false);
     }
@@ -784,6 +946,8 @@ void testCanonicalControlOrder() {
     addEvent(track, 0, channelMessage(0xE0, 0x00, 0x40));    // pitch_bend
     addEvent(track, 0, channelMessage(0xC0, 1));             // program_change
     addEvent(track, 0, channelMessage(0xB0, 7, 100));        // control_change
+    addEvent(track, 0, channelMessage(0x90, 60, 100));       // note so clip length > 0
+    addEvent(track, 480, channelMessage(0x80, 60, 0));
     addEndOfTrack(track, 0);
     const json project = midiToJson("control_order", smf(0, 480, {track}));
     CHECK_TRUE("FR-2 ordering", "control order parsed", project.is_object());
@@ -793,11 +957,22 @@ void testCanonicalControlOrder() {
         CHECK_TRUE("FR-2 ordering", "control order track exists", false);
         return;
     }
+    const json* clip = firstClipOfTrack(project, "Order");
+    if (!clip) {
+        CHECK_TRUE("FR-2 ordering", "control order clip exists", false);
+        return;
+    }
     std::vector<std::string> types;
-    for (const auto& ev : (*tr)["controlEvents"]) types.push_back(ev.value("type", ""));
+    for (const auto& ev : (*clip)["controlEvents"]) types.push_back(ev.value("type", ""));
     const std::vector<std::string> expected = {
         "control_change", "program_change", "pitch_bend", "poly_pressure", "channel_pressure"};
     CHECK_EQ("FR-2 ordering", "canonical control event type order", types, expected);
+    // Import assigns IDs after canonical ordering: t1, c2, n3, then e4..e8.
+    std::vector<std::string> ids;
+    for (const auto& ev : (*clip)["controlEvents"]) ids.push_back(ev.value("id", ""));
+    const std::vector<std::string> expectedIds = {"e4", "e5", "e6", "e7", "e8"};
+    CHECK_EQ("FR-2 ids", "control event ids follow canonical order", ids, expectedIds);
+    CHECK_EQ("FR-2 ids", "nextId after control order import", project.value("nextId", -1), 9);
 }
 
 void testJsonShape() {
@@ -808,40 +983,99 @@ void testJsonShape() {
     addEvent(track, 480, channelMessage(0x80, 60, 0));
     addEvent(track, 0, channelMessage(0xB0, 64, 127));
     addEndOfTrack(track, 0);
+    const fs::path jsonPath = gTmpDir / "shape.json";
     const json project = midiToJson("shape", smf(0, 480, {track}));
     CHECK_TRUE("FR-3 shape", "shape project parsed", project.is_object());
     if (!project.is_object()) return;
     CHECK_EQ("FR-3 shape", "format field", project.value("format", ""), std::string("daw.project"));
-    CHECK_EQ("FR-3 shape", "version field", project.value("version", -1), 1);
+    CHECK_EQ("FR-3 shape", "version field", project.value("version", -1), 2);
     CHECK_EQ("FR-3 shape", "ppq field", project.value("ppq", -1), 960);
+    CHECK_EQ("FR-3 shape", "nextId field", project.value("nextId", -1), 6);
+
+    const std::string text = readTextFile(jsonPath);
+    const std::vector<std::string> topKeys = {
+        "format", "version", "ppq", "nextId", "tempoMap", "timeSignatures", "keySignatures", "tracks"};
+    CHECK_EQ("FR-3 shape", "top-level key order", topLevelKeys(text), topKeys);
+    CHECK_EQ("FR-3 shape", "tempo key order", objectKeys(text, "tempoMap/0"),
+             (std::vector<std::string>{"tick", "microsecondsPerQuarter"}));
+    CHECK_EQ("FR-3 shape", "time signature key order", objectKeys(text, "timeSignatures/0"),
+             (std::vector<std::string>{"tick", "numerator", "denominator"}));
+
+    const std::vector<std::string> trackKeys = {
+        "id", "name", "channel", "gain", "pan", "mute", "solo", "route", "instrument", "clips", "automation"};
+    CHECK_EQ("FR-3 shape", "track key order", objectKeys(text, "tracks/0"), trackKeys);
+    CHECK_EQ("FR-3 shape", "instrument key order", objectKeys(text, "tracks/0/instrument"),
+             (std::vector<std::string>{"id", "preset"}));
+    CHECK_EQ("FR-3 shape", "clip key order", objectKeys(text, "tracks/0/clips/0"),
+             (std::vector<std::string>{"id", "startTick", "lengthTicks", "notes", "controlEvents"}));
+
     const json* tr = findTrack(project, "Shape");
     CHECK_TRUE("FR-3 shape", "track present", tr != nullptr);
     if (!tr) return;
-    CHECK_EQ("FR-3 shape", "track has exactly the required keys", tr->size(), 3U);
-    const json* note = tr->contains("notes") && (*tr)["notes"].size() == 1 ? &(*tr)["notes"][0] : nullptr;
+    CHECK_EQ("FR-3 shape", "track has exactly the required keys", tr->size(), 11U);
+    CHECK_EQ("FR-3 shape", "track id", tr->value("id", ""), std::string("t1"));
+    CHECK_EQ("FR-3 shape", "track name", tr->value("name", ""), std::string("Shape"));
+    CHECK_EQ("FR-3 shape", "track channel default", tr->value("channel", -1), 0);
+    CHECK_EQ("FR-3 shape", "track gain default", tr->value("gain", -1.0), 1.0);
+    CHECK_EQ("FR-3 shape", "track pan default", tr->value("pan", -99.0), 0.0);
+    CHECK_EQ("FR-3 shape", "track mute default", tr->value("mute", true), false);
+    CHECK_EQ("FR-3 shape", "track solo default", tr->value("solo", true), false);
+    CHECK_EQ("FR-3 shape", "track route default", tr->value("route", ""), std::string("master"));
+    CHECK_EQ("FR-3 shape", "track instrument id", tr->value("instrument", json()).value("id", ""),
+             std::string("builtin.synth"));
+    CHECK_EQ("FR-3 shape", "track instrument preset", tr->value("instrument", json()).value("preset", ""),
+             std::string("default"));
+    CHECK_EQ("FR-3 shape", "track automation default empty", tr->value("automation", json::array()).size(), 0U);
+    CHECK_EQ("FR-3 shape", "track clips count", tr->value("clips", json::array()).size(), 1U);
+
+    const json* clip = firstClipOfTrack(project, "Shape");
+    CHECK_TRUE("FR-3 shape", "one clip", clip != nullptr);
+    if (!clip) return;
+    CHECK_EQ("FR-3 shape", "clip id", clip->value("id", ""), std::string("c2"));
+    CHECK_EQ("FR-3 shape", "clip startTick", clip->value("startTick", -1), 0);
+    CHECK_EQ("FR-3 shape", "clip lengthTicks", clip->value("lengthTicks", -1), 960);
+    CHECK_EQ("FR-3 shape", "clip key count", clip->size(), 5U);
+
+    const json* note = clip->contains("notes") && (*clip)["notes"].size() == 1 ? &(*clip)["notes"][0] : nullptr;
     CHECK_TRUE("FR-3 shape", "one note", note != nullptr);
+    CHECK_EQ("FR-3 shape", "note key order", objectKeys(text, "tracks/0/clips/0/notes/0"),
+             (std::vector<std::string>{"id", "pitch", "velocity", "channel", "startTick", "durationTicks"}));
     if (note) {
-        CHECK_EQ("FR-3 shape", "note keys count", note->size(), 5U);
+        CHECK_EQ("FR-3 shape", "note keys count", note->size(), 6U);
+        CHECK_EQ("FR-3 shape", "note id", note->value("id", ""), std::string("n3"));
         CHECK_EQ("FR-3 shape", "note pitch", note->value("pitch", -1), 60);
         CHECK_EQ("FR-3 shape", "note velocity", note->value("velocity", -1), 100);
         CHECK_EQ("FR-3 shape", "note channel", note->value("channel", -1), 0);
         CHECK_EQ("FR-3 shape", "note startTick", note->value("startTick", -1), 0);
         CHECK_EQ("FR-3 shape", "note durationTicks", note->value("durationTicks", -1), 960);
     }
-    const json cc = findControl(tr, "control_change", 960, 0);
-    if (!cc.is_null()) {
-        CHECK_EQ("FR-3 shape", "control_change keys count", cc.size(), 5U);
-        CHECK_EQ("FR-3 shape", "control_change has no program key", cc.contains("program"), false);
-    } else {
-        CHECK_TRUE("FR-3 shape", "control_change present", false);
-    }
-    const json prog = findControl(tr, "program_change", 0, 0);
-    if (!prog.is_null()) {
-        CHECK_EQ("FR-3 shape", "program_change keys count", prog.size(), 4U);
+
+    // Control events live in the clip; both at relative tick 0 and 960.
+    if (clip->contains("controlEvents") && (*clip)["controlEvents"].size() == 2U) {
+        const json& prog = (*clip)["controlEvents"][0];
+        CHECK_EQ("FR-3 shape", "program_change first at tick 0", prog.value("type", ""), std::string("program_change"));
+        CHECK_EQ("FR-3 shape", "program_change keys count", prog.size(), 5U);
         CHECK_EQ("FR-3 shape", "program_change has no number key", prog.contains("number"), false);
-    } else {
-        CHECK_TRUE("FR-3 shape", "program_change present", false);
+        CHECK_EQ("FR-3 shape", "program_change key order", objectKeys(text, "tracks/0/clips/0/controlEvents/0"),
+                 (std::vector<std::string>{"id", "tick", "type", "channel", "program"}));
+        CHECK_EQ("FR-3 shape", "program_change id", prog.value("id", ""), std::string("e4"));
+        const json& cc = (*clip)["controlEvents"][1];
+        CHECK_EQ("FR-3 shape", "control_change second at tick 960", cc.value("type", ""), std::string("control_change"));
+        CHECK_EQ("FR-3 shape", "control_change tick relative", cc.value("tick", -1), 960);
+        CHECK_EQ("FR-3 shape", "control_change keys count", cc.size(), 6U);
+        CHECK_EQ("FR-3 shape", "control_change has no program key", cc.contains("program"), false);
+        CHECK_EQ("FR-3 shape", "control_change key order", objectKeys(text, "tracks/0/clips/0/controlEvents/1"),
+                 (std::vector<std::string>{"id", "tick", "type", "channel", "number", "value"}));
+        CHECK_EQ("FR-3 shape", "control_change id", cc.value("id", ""), std::string("e5"));
+    } else if (clip->contains("controlEvents")) {
+        CHECK_TRUE("FR-3 shape", "two control events in clip", (*clip)["controlEvents"].size() == 2U);
     }
+    // The CLI's json2midi must accept its own output.
+    const fs::path midOut = gTmpDir / "shape_rebuilt.mid";
+    fs::remove(midOut);
+    const RunResult r2 = runCli({"json2midi", jsonPath.string(), midOut.string()});
+    CHECK_EQ("FR-3 shape", "json2midi accepts v2 output", r2.exitCode, 0);
+    CHECK_TRUE("FR-3 shape", "json2midi writes output", fs::exists(midOut));
 }
 
 Bytes makeRichMidi() {
@@ -938,7 +1172,9 @@ void testUnknownMetaAndSysExDoNotCreateTrack() {
     const json project = midiToJson("meta_only", smf(0, 480, {track}));
     CHECK_TRUE("FR-2 tracks", "meta-only track parsed", project.is_object());
     if (!project.is_object()) return;
-    CHECK_EQ("FR-2 tracks", "meta-only track creates no Track", project["tracks"].size(), 0);
+    CHECK_EQ("FR-2 tracks", "meta-only track creates no Track", project["tracks"].size(), 0U);
+    CHECK_EQ("FR-2 tracks", "meta-only project nextId stays 1", project.value("nextId", -1), 1);
+    CHECK_EQ("FR-2 tracks", "meta-only project has empty keySignatures", project["keySignatures"].size(), 0U);
 }
 
 void testJsonToMidiRejectsPartialOutputWhenInvalid() {
@@ -950,6 +1186,19 @@ void testJsonToMidiRejectsPartialOutputWhenInvalid() {
     const RunResult run = runCli({"json2midi", inJson.string(), out.string()});
     CHECK_TRUE("FR-5 CLI", "invalid JSON returns non-zero", run.exitCode != 0);
     CHECK_TRUE("FR-5 CLI", "invalid JSON does not create output", !fs::exists(out));
+    // Existing output file with sentinel content must remain untouched.
+    writeTextFile(out, "SENTINEL");
+    const RunResult run2 = runCli({"json2midi", inJson.string(), out.string()});
+    CHECK_TRUE("FR-5 CLI", "invalid JSON returns non-zero with existing output", run2.exitCode != 0);
+    CHECK_EQ("FR-5 CLI", "existing output untouched on failure", readTextFile(out), std::string("SENTINEL"));
+    // Same for midi2json on parse failure.
+    const fs::path badMidi = gTmpDir / "partial_in.mid";
+    writeBytesFile(badMidi, bytes({'M', 'T', 'h', 'd', 0, 0}));
+    const fs::path outJson = gTmpDir / "partial_out.json";
+    writeTextFile(outJson, "SENTINEL");
+    const RunResult run3 = runCli({"midi2json", badMidi.string(), outJson.string()});
+    CHECK_TRUE("FR-5 CLI", "midi2json invalid returns non-zero with existing output", run3.exitCode != 0);
+    CHECK_EQ("FR-5 CLI", "existing json output untouched on failure", readTextFile(outJson), std::string("SENTINEL"));
 }
 
 void testRoundTripMidiJsonMidiJson() {
@@ -974,6 +1223,9 @@ void testRoundTripMidiJsonMidiJson() {
     const std::string text1 = readTextFile(json1);
     const std::string text2 = readTextFile(json2);
     CHECK_EQ("FR-6 roundtrip", "MIDI->JSON->MIDI->JSON JSON text identical", text2, text1);
+    const json parsed1 = parseJsonOrNull(text1);
+    CHECK_EQ("FR-6 roundtrip", "output version 2", parsed1.value("version", -1), 2);
+    CHECK_EQ("FR-6 roundtrip", "two tracks (empty conductor dropped)", parsed1["tracks"].size(), 2U);
 
     // Determinism: running the same conversion on the same inputs yields byte-identical output.
     const fs::path json1b = gTmpDir / "rt_1b.json";
@@ -991,63 +1243,121 @@ void testRoundTripMidiJsonMidiJson() {
     const json reloaded = midiToJson("rt_reload", readBytesFile(mid2));
     if (reloaded.is_object()) {
         CHECK_EQ("FR-4 export", "exported file has 2 tracks (empty conductor dropped)",
-                 reloaded["tracks"].size(), 2);
+                 reloaded["tracks"].size(), 2U);
         CHECK_EQ("FR-4 export", "exported ppq 960", reloaded.value("ppq", -1), 960);
+        CHECK_EQ("FR-4 export", "reloaded tracks have one clip each",
+                 reloaded["tracks"][0]["clips"].size(), 1U);
+        // Export converts relative ticks back to absolute: piano clip starts at 0; bass clip at 0.
+        CHECK_EQ("FR-4 export", "piano note absolute start preserved",
+                 reloaded["tracks"][0]["clips"][0].value("startTick", -1), 0);
     } else {
         CHECK_TRUE("FR-4 export", "exported MIDI parses via midi2json", false);
     }
 }
 
-void testRoundTripJsonMidiJson() {
-    const std::string original =
-        "{\n"
-        "  \"format\": \"daw.project\",\n"
-        "  \"version\": 1,\n"
-        "  \"ppq\": 960,\n"
-        "  \"tempoMap\": [\n"
-        "    { \"tick\": 0, \"microsecondsPerQuarter\": 500000 },\n"
-        "    { \"tick\": 960, \"microsecondsPerQuarter\": 400000 }\n"
-        "  ],\n"
-        "  \"timeSignatures\": [\n"
-        "    { \"tick\": 0, \"numerator\": 4, \"denominator\": 4 },\n"
-        "    { \"tick\": 1920, \"numerator\": 3, \"denominator\": 8 }\n"
-        "  ],\n"
-        "  \"keySignatures\": [\n"
-        "    { \"tick\": 0, \"sharpsFlats\": -2, \"minor\": false },\n"
-        "    { \"tick\": 7680, \"sharpsFlats\": 3, \"minor\": true }\n"
-        "  ],\n"
-        "  \"tracks\": [\n"
-        "    {\n"
-        "      \"name\": \"Piano\",\n"
-        "      \"notes\": [\n"
-        "        { \"pitch\": 60, \"velocity\": 100, \"channel\": 0, \"startTick\": 0, \"durationTicks\": 960 },\n"
-        "        { \"pitch\": 62, \"velocity\": 90, \"channel\": 1, \"startTick\": 960, \"durationTicks\": 480 },\n"
-        "        { \"pitch\": 64, \"velocity\": 80, \"channel\": 2, \"startTick\": 960, \"durationTicks\": 0 }\n"
-        "      ],\n"
-        "      \"controlEvents\": [\n"
-        "        { \"tick\": 0, \"type\": \"program_change\", \"channel\": 2, \"program\": 5 },\n"
-        "        { \"tick\": 480, \"type\": \"control_change\", \"channel\": 2, \"number\": 7, \"value\": 100 },\n"
-        "        { \"tick\": 720, \"type\": \"pitch_bend\", \"channel\": 2, \"value\": 8192 },\n"
-        "        { \"tick\": 840, \"type\": \"poly_pressure\", \"channel\": 2, \"number\": 60, \"value\": 40 },\n"
-        "        { \"tick\": 900, \"type\": \"channel_pressure\", \"channel\": 2, \"value\": 50 }\n"
-        "      ]\n"
-        "    },\n"
-        "    {\n"
-        "      \"name\": \"Bass\",\n"
-        "      \"notes\": [\n"
-        "        { \"pitch\": 36, \"velocity\": 90, \"channel\": 2, \"startTick\": 0, \"durationTicks\": 960 }\n"
-        "      ],\n"
-        "      \"controlEvents\": []\n"
-        "    }\n"
-        "  ]\n"
-        "}\n";
+// Canonical v2 project used for round-trip and query tests. Field order matches the
+// documented JSON v2 field order, arrays are in canonical order, and IDs are globally
+// unique with nextId greater than the largest sequence.
+const std::string kCanonicalV2 =
+    "{\n"
+    "  \"format\": \"daw.project\",\n"
+    "  \"version\": 2,\n"
+    "  \"ppq\": 960,\n"
+    "  \"nextId\": 14,\n"
+    "  \"tempoMap\": [\n"
+    "    { \"tick\": 0, \"microsecondsPerQuarter\": 500000 },\n"
+    "    { \"tick\": 960, \"microsecondsPerQuarter\": 400000 }\n"
+    "  ],\n"
+    "  \"timeSignatures\": [\n"
+    "    { \"tick\": 0, \"numerator\": 4, \"denominator\": 4 },\n"
+    "    { \"tick\": 1920, \"numerator\": 3, \"denominator\": 8 }\n"
+    "  ],\n"
+    "  \"keySignatures\": [\n"
+    "    { \"tick\": 0, \"sharpsFlats\": -2, \"minor\": false },\n"
+    "    { \"tick\": 7680, \"sharpsFlats\": 3, \"minor\": true }\n"
+    "  ],\n"
+    "  \"tracks\": [\n"
+    "    {\n"
+    "      \"id\": \"t1\",\n"
+    "      \"name\": \"Piano\",\n"
+    "      \"channel\": 0,\n"
+    "      \"gain\": 1.0,\n"
+    "      \"pan\": 0.0,\n"
+    "      \"mute\": false,\n"
+    "      \"solo\": false,\n"
+    "      \"route\": \"master\",\n"
+    "      \"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"default\" },\n"
+    "      \"clips\": [\n"
+    "        {\n"
+    "          \"id\": \"c2\",\n"
+    "          \"startTick\": 0,\n"
+    "          \"lengthTicks\": 1440,\n"
+    "          \"notes\": [\n"
+    "            { \"id\": \"n3\", \"pitch\": 60, \"velocity\": 100, \"channel\": 0, \"startTick\": 0, \"durationTicks\": 960 },\n"
+    "            { \"id\": \"n4\", \"pitch\": 62, \"velocity\": 90, \"channel\": 1, \"startTick\": 960, \"durationTicks\": 480 },\n"
+    "            { \"id\": \"n5\", \"pitch\": 64, \"velocity\": 80, \"channel\": 2, \"startTick\": 960, \"durationTicks\": 0 }\n"
+    "          ],\n"
+    "          \"controlEvents\": [\n"
+    "            { \"id\": \"e6\", \"tick\": 0, \"type\": \"program_change\", \"channel\": 2, \"program\": 5 },\n"
+    "            { \"id\": \"e7\", \"tick\": 480, \"type\": \"control_change\", \"channel\": 2, \"number\": 7, \"value\": 100 },\n"
+    "            { \"id\": \"e8\", \"tick\": 720, \"type\": \"pitch_bend\", \"channel\": 2, \"value\": 8192 },\n"
+    "            { \"id\": \"e9\", \"tick\": 840, \"type\": \"poly_pressure\", \"channel\": 2, \"number\": 60, \"value\": 40 },\n"
+    "            { \"id\": \"e10\", \"tick\": 900, \"type\": \"channel_pressure\", \"channel\": 2, \"value\": 50 }\n"
+    "          ]\n"
+    "        }\n"
+    "      ],\n"
+    "      \"automation\": []\n"
+    "    },\n"
+    "    {\n"
+    "      \"id\": \"t11\",\n"
+    "      \"name\": \"Bass\",\n"
+    "      \"channel\": 0,\n"
+    "      \"gain\": 1.0,\n"
+    "      \"pan\": 0.0,\n"
+    "      \"mute\": false,\n"
+    "      \"solo\": false,\n"
+    "      \"route\": \"master\",\n"
+    "      \"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"default\" },\n"
+    "      \"clips\": [\n"
+    "        {\n"
+    "          \"id\": \"c12\",\n"
+    "          \"startTick\": 0,\n"
+    "          \"lengthTicks\": 960,\n"
+    "          \"notes\": [\n"
+    "            { \"id\": \"n13\", \"pitch\": 36, \"velocity\": 90, \"channel\": 2, \"startTick\": 0, \"durationTicks\": 960 }\n"
+    "          ],\n"
+    "          \"controlEvents\": []\n"
+    "        }\n"
+    "      ],\n"
+    "      \"automation\": []\n"
+    "    }\n"
+    "  ]\n"
+    "}\n";
 
+const std::string kEmptyV2 =
+    "{\n"
+    "  \"format\": \"daw.project\",\n"
+    "  \"version\": 2,\n"
+    "  \"ppq\": 960,\n"
+    "  \"nextId\": 1,\n"
+    "  \"tempoMap\": [\n"
+    "    { \"tick\": 0, \"microsecondsPerQuarter\": 500000 }\n"
+    "  ],\n"
+    "  \"timeSignatures\": [\n"
+    "    { \"tick\": 0, \"numerator\": 4, \"denominator\": 4 }\n"
+    "  ],\n"
+    "  \"keySignatures\": [\n"
+    "  ],\n"
+    "  \"tracks\": []\n"
+    "}\n";
+
+void testRoundTripJsonMidiJson() {
     const fs::path inJson = gTmpDir / "j2m_in.json";
     const fs::path mid = gTmpDir / "j2m.mid";
     const fs::path outJson = gTmpDir / "j2m_out.json";
     fs::remove(mid);
     fs::remove(outJson);
-    writeTextFile(inJson, original);
+    writeTextFile(inJson, kCanonicalV2);
 
     const RunResult r1 = runCli({"json2midi", inJson.string(), mid.string()});
     CHECK_EQ("FR-4/FR-6 roundtrip", "json2midi exit", r1.exitCode, 0);
@@ -1059,16 +1369,10 @@ void testRoundTripJsonMidiJson() {
     if (!fs::exists(outJson)) return;
 
     const std::string outText = readTextFile(outJson);
-    // The output must describe the same project as the input; the CLI's own
-    // serialization format may reorder keys but the project content must match.
-    try {
-        const json inParsed = json::parse(original);
-        const json outParsed = json::parse(outText);
-        CHECK_EQ("FR-6 roundtrip", "JSON->MIDI->JSON project content identical", outParsed, inParsed);
-    } catch (const std::exception&) {
-        CHECK_TRUE("FR-6 roundtrip", "JSON->MIDI->JSON output parses as JSON", false);
-    }
-    CHECK_EQ("FR-6 roundtrip", "JSON->MIDI->JSON text identical to canonical input", outText, original);
+    CHECK_EQ("FR-6 roundtrip", "JSON->MIDI->JSON text identical to canonical input", outText, kCanonicalV2);
+    CHECK_EQ("FR-6 roundtrip", "JSON->MIDI->JSON project content identical",
+             parseJsonOrNull(outText), parseJsonOrNull(kCanonicalV2));
+
     // Re-running json2midi on the re-imported JSON should reproduce identical bytes -> stable text.
     const fs::path midB = gTmpDir / "j2m_b.mid";
     const fs::path outJsonB = gTmpDir / "j2m_out_b.json";
@@ -1081,31 +1385,435 @@ void testRoundTripJsonMidiJson() {
 }
 
 void testJsonToMidiEmptyProjectAllowed() {
-    // Empty project is rejected by FR-3? No: tracks may be empty; only tempoMap/timeSignatures must be non-empty.
-    const std::string text =
-        "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
-        "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
-        "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],"
-        "\"tracks\":[]}";
+    // tracks may be empty; only tempoMap/timeSignatures must be non-empty.
     const fs::path inJson = gTmpDir / "empty_in.json";
     const fs::path mid = gTmpDir / "empty.mid";
+    const fs::path backJson = gTmpDir / "empty_back.json";
     fs::remove(mid);
-    writeTextFile(inJson, text);
+    fs::remove(backJson);
+    writeTextFile(inJson, kEmptyV2);
     const RunResult r = runCli({"json2midi", inJson.string(), mid.string()});
     CHECK_EQ("FR-4 export", "empty project json2midi exit", r.exitCode, 0);
+    CHECK_TRUE("FR-4 export", "empty project output exists", fs::exists(mid));
     if (fs::exists(mid)) {
-        const json back = midiToJson("empty_back", readBytesFile(mid));
-        CHECK_TRUE("FR-4 export", "empty project MIDI re-imports", back.is_object());
-        if (back.is_object()) {
-            CHECK_EQ("FR-4 export", "empty project still has no tracks", back["tracks"].size(), 0);
-            CHECK_EQ("FR-4 export", "timeline survives", back["tempoMap"][0].value("microsecondsPerQuarter", -1), 500000);
+        const RunResult r2 = runCli({"midi2json", mid.string(), backJson.string()});
+        CHECK_EQ("FR-4 export", "empty project MIDI re-imports", r2.exitCode, 0);
+        if (fs::exists(backJson)) {
+            CHECK_EQ("FR-4 export", "empty project re-import text equals canonical",
+                     readTextFile(backJson), kEmptyV2);
+        } else {
+            CHECK_TRUE("FR-4 export", "empty project re-import output exists", false);
         }
-    } else {
-        CHECK_TRUE("FR-4 export", "empty project output exists", false);
+        const json back = midiToJson("empty_back", readBytesFile(mid));
+        if (back.is_object()) {
+            CHECK_EQ("FR-4 export", "empty project still has no tracks", back["tracks"].size(), 0U);
+            CHECK_EQ("FR-4 export", "timeline survives", back["tempoMap"][0].value("microsecondsPerQuarter", -1), 500000);
+            CHECK_EQ("FR-4 export", "empty project nextId 1", back.value("nextId", -1), 1);
+        } else {
+            CHECK_TRUE("FR-4 export", "empty project MIDI re-imports as JSON", false);
+        }
     }
 }
 
-void testJsonValidationErrors() {
+// ---------- v1 -> v2 migration ----------
+
+const std::string kMigrationV1 =
+    "{\n"
+    "  \"format\": \"daw.project\",\n"
+    "  \"version\": 1,\n"
+    "  \"ppq\": 960,\n"
+    "  \"tempoMap\": [\n"
+    "    { \"tick\": 0, \"microsecondsPerQuarter\": 500000 },\n"
+    "    { \"tick\": 960, \"microsecondsPerQuarter\": 400000 }\n"
+    "  ],\n"
+    "  \"timeSignatures\": [\n"
+    "    { \"tick\": 0, \"numerator\": 4, \"denominator\": 4 },\n"
+    "    { \"tick\": 1920, \"numerator\": 3, \"denominator\": 8 }\n"
+    "  ],\n"
+    "  \"keySignatures\": [\n"
+    "    { \"tick\": 0, \"sharpsFlats\": -2, \"minor\": false },\n"
+    "    { \"tick\": 7680, \"sharpsFlats\": 3, \"minor\": true }\n"
+    "  ],\n"
+    "  \"tracks\": [\n"
+    "    {\n"
+    "      \"name\": \"Piano\",\n"
+    "      \"notes\": [\n"
+    "        { \"pitch\": 62, \"velocity\": 90, \"channel\": 1, \"startTick\": 1440, \"durationTicks\": 480 },\n"
+    "        { \"pitch\": 60, \"velocity\": 100, \"channel\": 0, \"startTick\": 960, \"durationTicks\": 480 }\n"
+    "      ],\n"
+    "      \"controlEvents\": [\n"
+    "        { \"tick\": 1200, \"type\": \"control_change\", \"channel\": 2, \"number\": 7, \"value\": 100 },\n"
+    "        { \"tick\": 960, \"type\": \"program_change\", \"channel\": 2, \"program\": 5 }\n"
+    "      ]\n"
+    "    },\n"
+    "    {\n"
+    "      \"name\": \"Bass\",\n"
+    "      \"notes\": [\n"
+    "        { \"pitch\": 36, \"velocity\": 90, \"channel\": 2, \"startTick\": 0, \"durationTicks\": 960 }\n"
+    "      ],\n"
+    "      \"controlEvents\": []\n"
+    "    }\n"
+    "  ]\n"
+    "}\n";
+
+const std::string kMigrationV2 =
+    "{\n"
+    "  \"format\": \"daw.project\",\n"
+    "  \"version\": 2,\n"
+    "  \"ppq\": 960,\n"
+    "  \"nextId\": 10,\n"
+    "  \"tempoMap\": [\n"
+    "    { \"tick\": 0, \"microsecondsPerQuarter\": 500000 },\n"
+    "    { \"tick\": 960, \"microsecondsPerQuarter\": 400000 }\n"
+    "  ],\n"
+    "  \"timeSignatures\": [\n"
+    "    { \"tick\": 0, \"numerator\": 4, \"denominator\": 4 },\n"
+    "    { \"tick\": 1920, \"numerator\": 3, \"denominator\": 8 }\n"
+    "  ],\n"
+    "  \"keySignatures\": [\n"
+    "    { \"tick\": 0, \"sharpsFlats\": -2, \"minor\": false },\n"
+    "    { \"tick\": 7680, \"sharpsFlats\": 3, \"minor\": true }\n"
+    "  ],\n"
+    "  \"tracks\": [\n"
+    "    {\n"
+    "      \"id\": \"t1\",\n"
+    "      \"name\": \"Piano\",\n"
+    "      \"channel\": 0,\n"
+    "      \"gain\": 1.0,\n"
+    "      \"pan\": 0.0,\n"
+    "      \"mute\": false,\n"
+    "      \"solo\": false,\n"
+    "      \"route\": \"master\",\n"
+    "      \"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"default\" },\n"
+    "      \"clips\": [\n"
+    "        {\n"
+    "          \"id\": \"c2\",\n"
+    "          \"startTick\": 960,\n"
+    "          \"lengthTicks\": 960,\n"
+    "          \"notes\": [\n"
+    "            { \"id\": \"n3\", \"pitch\": 60, \"velocity\": 100, \"channel\": 0, \"startTick\": 0, \"durationTicks\": 480 },\n"
+    "            { \"id\": \"n4\", \"pitch\": 62, \"velocity\": 90, \"channel\": 1, \"startTick\": 480, \"durationTicks\": 480 }\n"
+    "          ],\n"
+    "          \"controlEvents\": [\n"
+    "            { \"id\": \"e5\", \"tick\": 0, \"type\": \"program_change\", \"channel\": 2, \"program\": 5 },\n"
+    "            { \"id\": \"e6\", \"tick\": 240, \"type\": \"control_change\", \"channel\": 2, \"number\": 7, \"value\": 100 }\n"
+    "          ]\n"
+    "        }\n"
+    "      ],\n"
+    "      \"automation\": []\n"
+    "    },\n"
+    "    {\n"
+    "      \"id\": \"t7\",\n"
+    "      \"name\": \"Bass\",\n"
+    "      \"channel\": 0,\n"
+    "      \"gain\": 1.0,\n"
+    "      \"pan\": 0.0,\n"
+    "      \"mute\": false,\n"
+    "      \"solo\": false,\n"
+    "      \"route\": \"master\",\n"
+    "      \"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"default\" },\n"
+    "      \"clips\": [\n"
+    "        {\n"
+    "          \"id\": \"c8\",\n"
+    "          \"startTick\": 0,\n"
+    "          \"lengthTicks\": 960,\n"
+    "          \"notes\": [\n"
+    "            { \"id\": \"n9\", \"pitch\": 36, \"velocity\": 90, \"channel\": 2, \"startTick\": 0, \"durationTicks\": 960 }\n"
+    "          ],\n"
+    "          \"controlEvents\": []\n"
+    "        }\n"
+    "      ],\n"
+    "      \"automation\": []\n"
+    "    }\n"
+    "  ]\n"
+    "}\n";
+
+void testV1MigrationViaCli() {
+    const fs::path inJson = gTmpDir / "mig_v1.json";
+    const fs::path outJson = gTmpDir / "mig_v2.json";
+    fs::remove(outJson);
+    writeTextFile(inJson, kMigrationV1);
+
+    // edit with an empty batch performs the migration and writes canonical v2 text.
+    const RunResult run = runEdit("mig_empty", inJson, json::array(), outJson);
+    CHECK_EQ("FR-7 migration", "edit v1 file exit 0", run.exitCode, 0);
+    CHECK_TRUE("FR-7 migration", "edit v1 file prints migration notice to stderr",
+               run.err.find("migrated project from version 1 to version 2") != std::string::npos);
+    CHECK_EQ("FR-7 migration", "edit v1 stdout summary", run.out,
+             std::string("tracks=2 notes=3 controlEvents=2 created=\n"));
+    CHECK_TRUE("FR-7 migration", "migrated output written", fs::exists(outJson));
+    if (!fs::exists(outJson)) return;
+    const std::string migrated = readTextFile(outJson);
+    CHECK_EQ("FR-7 migration", "migrated v2 text matches expected", migrated, kMigrationV2);
+
+    const json parsed = parseJsonOrNull(migrated);
+    CHECK_EQ("FR-7 migration", "migrated version 2", parsed.value("version", -1), 2);
+    CHECK_EQ("FR-7 migration", "migrated nextId 10", parsed.value("nextId", -1), 10);
+    CHECK_EQ("FR-7 migration", "migratedFromV1 is not written to JSON", parsed.contains("migratedFromV1"), false);
+    CHECK_EQ("FR-7 migration", "timeline tempo preserved", parsed["tempoMap"].size(), 2U);
+    CHECK_EQ("FR-7 migration", "timeline time signatures preserved", parsed["timeSignatures"].size(), 2U);
+    CHECK_EQ("FR-7 migration", "timeline key signatures preserved", parsed["keySignatures"].size(), 2U);
+    CHECK_EQ("FR-7 migration", "key signature value preserved", parsed["keySignatures"][1].value("sharpsFlats", -99), 3);
+
+    // Per-track migration: one clip, start at earliest event, relative ticks, length formula.
+    const json* pianoClip = findClip(parsed, "c2");
+    CHECK_TRUE("FR-7 migration", "piano clip c2 exists", pianoClip != nullptr);
+    if (pianoClip) {
+        CHECK_EQ("FR-7 migration", "piano clip startTick = min event abs tick", pianoClip->value("startTick", -1), 960);
+        CHECK_EQ("FR-7 migration", "piano clip lengthTicks = max end - start", pianoClip->value("lengthTicks", -1), 960);
+        CHECK_EQ("FR-7 migration", "note absolute start: 960 + 0 = 960",
+                 (*pianoClip)["notes"][0].value("startTick", -1), 0);
+        CHECK_EQ("FR-7 migration", "second note absolute start: 960 + 480 = 1440",
+                 (*pianoClip)["notes"][1].value("startTick", -1), 480);
+        CHECK_EQ("FR-7 migration", "control relative tick 0", (*pianoClip)["controlEvents"][0].value("tick", -1), 0);
+        CHECK_EQ("FR-7 migration", "control relative tick 240", (*pianoClip)["controlEvents"][1].value("tick", -1), 240);
+    }
+    // ID order: t1 c2 n3 n4 e5 e6 t7 c8 n9 -> nextId 10.
+    CHECK_EQ("FR-7 migration", "track 1 id", parsed["tracks"][0].value("id", ""), std::string("t1"));
+    CHECK_EQ("FR-7 migration", "track 2 id", parsed["tracks"][1].value("id", ""), std::string("t7"));
+    CHECK_EQ("FR-7 migration", "piano notes ids", parsed["tracks"][0]["clips"][0]["notes"][0].value("id", ""), std::string("n3"));
+    CHECK_EQ("FR-7 migration", "piano second note id", parsed["tracks"][0]["clips"][0]["notes"][1].value("id", ""), std::string("n4"));
+    CHECK_EQ("FR-7 migration", "piano controls ids", parsed["tracks"][0]["clips"][0]["controlEvents"][0].value("id", ""), std::string("e5"));
+    CHECK_EQ("FR-7 migration", "bass clip id", parsed["tracks"][1]["clips"][0].value("id", ""), std::string("c8"));
+    CHECK_EQ("FR-7 migration", "bass note id", parsed["tracks"][1]["clips"][0]["notes"][0].value("id", ""), std::string("n9"));
+    // Default fields on every track.
+    for (const auto& track : parsed["tracks"]) {
+        CHECK_EQ("FR-7 migration", "default gain 1.0", track.value("gain", -1.0), 1.0);
+        CHECK_EQ("FR-7 migration", "default pan 0.0", track.value("pan", -99.0), 0.0);
+        CHECK_EQ("FR-7 migration", "default mute false", track.value("mute", true), false);
+        CHECK_EQ("FR-7 migration", "default solo false", track.value("solo", true), false);
+        CHECK_EQ("FR-7 migration", "default route master", track.value("route", ""), std::string("master"));
+        CHECK_EQ("FR-7 migration", "default instrument id", track["instrument"].value("id", ""), std::string("builtin.synth"));
+        CHECK_EQ("FR-7 migration", "default instrument preset", track["instrument"].value("preset", ""), std::string("default"));
+        CHECK_EQ("FR-7 migration", "default channel 0", track.value("channel", -1), 0);
+        CHECK_EQ("FR-7 migration", "default automation empty", track["automation"].size(), 0U);
+    }
+
+    // show / notes / controls on a v1 file also migrate and print the notice.
+    const RunResult showRun = runCli({"show", inJson.string()});
+    CHECK_EQ("FR-7 migration", "show v1 exit 0", showRun.exitCode, 0);
+    CHECK_EQ("FR-7 migration", "show v1 summary", showRun.out,
+             std::string("ppq=960 tracks=2 clips=2 notes=3 controlEvents=2\n"));
+    CHECK_TRUE("FR-7 migration", "show v1 prints migration notice",
+               showRun.err.find("migrated project from version 1 to version 2") != std::string::npos);
+
+    const RunResult notesRun = runCli({"notes", inJson.string(), "c2"});
+    CHECK_EQ("FR-7 migration", "notes v1 exit 0", notesRun.exitCode, 0);
+    CHECK_TRUE("FR-7 migration", "notes v1 prints migration notice",
+               notesRun.err.find("migrated project from version 1 to version 2") != std::string::npos);
+    CHECK_EQ("FR-7 migration", "notes v1 uses migrated relative ticks and ids", notesRun.out,
+             std::string("[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":480},"
+                         "{\"id\":\"n4\",\"pitch\":62,\"velocity\":90,\"channel\":1,\"startTick\":480,\"durationTicks\":480}]\n"));
+
+    const RunResult controlsRun = runCli({"controls", inJson.string(), "c2"});
+    CHECK_EQ("FR-7 migration", "controls v1 exit 0", controlsRun.exitCode, 0);
+    CHECK_TRUE("FR-7 migration", "controls v1 prints migration notice",
+               controlsRun.err.find("migrated project from version 1 to version 2") != std::string::npos);
+    CHECK_EQ("FR-7 migration", "controls v1 uses migrated events", controlsRun.out,
+             std::string("[{\"id\":\"e5\",\"tick\":0,\"type\":\"program_change\",\"channel\":2,\"program\":5},"
+                         "{\"id\":\"e6\",\"tick\":240,\"type\":\"control_change\",\"channel\":2,\"number\":7,\"value\":100}]\n"));
+
+    // v1 -> migrate -> export -> import: v2 JSON text stable.
+    const fs::path mid1 = gTmpDir / "mig_v1.mid";
+    const fs::path backJson = gTmpDir / "mig_back.json";
+    fs::remove(mid1);
+    fs::remove(backJson);
+    const RunResult exp = runCli({"json2midi", outJson.string(), mid1.string()});
+    CHECK_EQ("FR-7 migration", "migrated v2 export exit 0", exp.exitCode, 0);
+    CHECK_EQ("FR-7 migration", "export of migrated v2 has no migration notice", exp.err, std::string());
+    const RunResult imp = runCli({"midi2json", mid1.string(), backJson.string()});
+    CHECK_EQ("FR-7 migration", "re-import of migrated export exit 0", imp.exitCode, 0);
+    CHECK_EQ("FR-7 migration", "v1->migrate->export->import v2 text stable",
+             fs::exists(backJson) ? readTextFile(backJson) : std::string("<missing>"), migrated);
+
+    // Direct json2midi on v1 also migrates (notice on stderr) and gives same MIDI as migrated export.
+    const fs::path midDirect = gTmpDir / "mig_direct.mid";
+    fs::remove(midDirect);
+    const RunResult direct = runCli({"json2midi", inJson.string(), midDirect.string()});
+    CHECK_EQ("FR-7 migration", "json2midi v1 exit 0", direct.exitCode, 0);
+    CHECK_TRUE("FR-7 migration", "json2midi v1 prints migration notice",
+               direct.err.find("migrated project from version 1 to version 2") != std::string::npos);
+    CHECK_EQ("FR-7 migration", "json2midi on v1 produces same bytes as migrated export",
+             fs::exists(midDirect) ? readTextFile(midDirect) : std::string("<missing>"),
+             fs::exists(mid1) ? readTextFile(mid1) : std::string("<missing>"));
+    CHECK_EQ("FR-7 migration", "json2midi v1 stdout counts", direct.out,
+             std::string("tracks=2 notes=3 controlEvents=2\nsaved: ") + midDirect.string() + "\n");
+}
+
+void testV1MigrationEdgeCases() {
+    // Zero-span content: lengthTicks 0 -> 1. Each track gets exactly one clip; IDs assigned
+    // in track order (t, c, canonical n, canonical e). Track with only control events is allowed.
+    const std::string v1Zero =
+        "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
+        "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+        "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],"
+        "\"tracks\":["
+        "{\"name\":\"One\",\"notes\":[{\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":100,\"durationTicks\":0}],\"controlEvents\":[]},"
+        "{\"name\":\"Two\",\"notes\":[],\"controlEvents\":[{\"tick\":200,\"type\":\"program_change\",\"channel\":0,\"program\":1},{\"tick\":600,\"type\":\"channel_pressure\",\"channel\":0,\"value\":5}]},"
+        "{\"name\":\"Three\",\"notes\":[{\"pitch\":36,\"velocity\":90,\"channel\":2,\"startTick\":0,\"durationTicks\":960}],\"controlEvents\":[]}"
+        "]}";
+    const fs::path inJson = gTmpDir / "mig_zero.json";
+    const fs::path outJson = gTmpDir / "mig_zero_out.json";
+    fs::remove(outJson);
+    writeTextFile(inJson, v1Zero);
+    const RunResult run = runEdit("mig_zero", inJson, json::array(), outJson);
+    CHECK_EQ("FR-7 migration", "zero-span migration exit 0", run.exitCode, 0);
+    CHECK_EQ("FR-7 migration", "zero-span summary", run.out,
+             std::string("tracks=3 notes=2 controlEvents=2 created=\n"));
+    const json parsed = fs::exists(outJson) ? parseJsonOrNull(readTextFile(outJson)) : json();
+    if (!parsed.is_object()) {
+        CHECK_TRUE("FR-7 migration", "zero-span migration output parses", false);
+        return;
+    }
+    CHECK_EQ("FR-7 migration", "zero-span nextId = max sequence + 1", parsed.value("nextId", -1), 11);
+    // One: t1 c2 n3 (zero span length 1)
+    CHECK_EQ("FR-7 migration", "zero-span ids t1", parsed["tracks"][0].value("id", ""), std::string("t1"));
+    CHECK_EQ("FR-7 migration", "zero-span ids c2", parsed["tracks"][0]["clips"][0].value("id", ""), std::string("c2"));
+    CHECK_EQ("FR-7 migration", "zero-span length 0 -> 1", parsed["tracks"][0]["clips"][0].value("lengthTicks", -1), 1);
+    CHECK_EQ("FR-7 migration", "zero-span note relative start 0", parsed["tracks"][0]["clips"][0]["notes"][0].value("startTick", -1), 0);
+    // Two: t4 c5 e6 e7 (no notes)
+    CHECK_EQ("FR-7 migration", "control-only track id t4", parsed["tracks"][1].value("id", ""), std::string("t4"));
+    CHECK_EQ("FR-7 migration", "control-only clip c5", parsed["tracks"][1]["clips"][0].value("id", ""), std::string("c5"));
+    CHECK_EQ("FR-7 migration", "control-only clip start 200", parsed["tracks"][1]["clips"][0].value("startTick", -1), 200);
+    CHECK_EQ("FR-7 migration", "control-only clip length 400", parsed["tracks"][1]["clips"][0].value("lengthTicks", -1), 400);
+    CHECK_EQ("FR-7 migration", "control-only event ids", parsed["tracks"][1]["clips"][0]["controlEvents"][0].value("id", ""), std::string("e6"));
+    CHECK_EQ("FR-7 migration", "control-only second event id", parsed["tracks"][1]["clips"][0]["controlEvents"][1].value("id", ""), std::string("e7"));
+    // Three: t8 c9 n10 -> nextId 11.
+    CHECK_EQ("FR-7 migration", "third track id t8", parsed["tracks"][2].value("id", ""), std::string("t8"));
+    CHECK_EQ("FR-7 migration", "third clip id c9", parsed["tracks"][2]["clips"][0].value("id", ""), std::string("c9"));
+    CHECK_EQ("FR-7 migration", "third note id n10", parsed["tracks"][2]["clips"][0]["notes"][0].value("id", ""), std::string("n10"));
+    
+    // Migration keeps timestamps capped at 0x0FFFFFFF - startTick; longest allowed content survives export/import.
+    const std::string v1Span =
+        "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
+        "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+        "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],"
+        "\"tracks\":[{\"name\":\"Long\",\"notes\":[{\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":268435455}],\"controlEvents\":[]}]}";
+    const fs::path spanIn = gTmpDir / "mig_span.json";
+    const fs::path spanOut = gTmpDir / "mig_span_out.json";
+    fs::remove(spanOut);
+    writeTextFile(spanIn, v1Span);
+    const RunResult spanRun = runEdit("mig_span", spanIn, json::array(), spanOut);
+    CHECK_EQ("FR-7 migration", "max-span migration exit 0", spanRun.exitCode, 0);
+    const json span = fs::exists(spanOut) ? parseJsonOrNull(readTextFile(spanOut)) : json();
+    if (span.is_object()) {
+        CHECK_EQ("FR-7 migration", "max-span start 0", span["tracks"][0]["clips"][0].value("startTick", -1), 0);
+        CHECK_EQ("FR-7 migration", "max-span length capped at 0x0FFFFFFF", span["tracks"][0]["clips"][0].value("lengthTicks", -1), 0x0FFFFFFF);
+    } else {
+        CHECK_TRUE("FR-7 migration", "max-span output parses", false);
+    }
+
+    // 'migratedFromV1' must not leak into JSON, and unknown v1 fields are ignored.
+    const std::string v1Unknown =
+        "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
+        "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+        "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],"
+        "\"tracks\":[{\"id\":\"t99\",\"name\":\"T\",\"future\":true,\"notes\":[{\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":10,\"x\":1}],\"controlEvents\":[]}]}";
+    const fs::path unkIn = gTmpDir / "mig_unknown.json";
+    const fs::path unkOut = gTmpDir / "mig_unknown_out.json";
+    fs::remove(unkOut);
+    writeTextFile(unkIn, v1Unknown);
+    const RunResult unkRun = runEdit("mig_unknown", unkIn, json::array(), unkOut);
+    CHECK_EQ("FR-7 migration", "v1 unknown fields accepted", unkRun.exitCode, 0);
+    const json unk = fs::exists(unkOut) ? parseJsonOrNull(readTextFile(unkOut)) : json();
+    if (unk.is_object()) {
+        CHECK_EQ("FR-7 migration", "v1 id field ignored and re-assigned", unk["tracks"][0].value("id", ""), std::string("t1"));
+        CHECK_EQ("FR-7 migration", "unknown fields dropped from output",
+                 unk["tracks"][0].contains("future") || unk["tracks"][0]["clips"][0]["notes"][0].contains("x"), false);
+        CHECK_EQ("FR-7 migration", "migratedFromV1 not emitted", unk.contains("migratedFromV1"), false);
+    }
+
+    // v1 without keySignatures: allowed, migrated to empty keySignatures.
+    const std::string v1NoKey =
+        "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
+        "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+        "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],"
+        "\"tracks\":[{\"name\":\"T\",\"notes\":[{\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":10}],\"controlEvents\":[]}]}";
+    const fs::path nkIn = gTmpDir / "mig_nokey.json";
+    const fs::path nkOut = gTmpDir / "mig_nokey_out.json";
+    fs::remove(nkOut);
+    writeTextFile(nkIn, v1NoKey);
+    const RunResult nkRun = runEdit("mig_nokey", nkIn, json::array(), nkOut);
+    CHECK_EQ("FR-7 migration", "v1 without keySignatures exit 0", nkRun.exitCode, 0);
+    const json nk = fs::exists(nkOut) ? parseJsonOrNull(readTextFile(nkOut)) : json();
+    if (nk.is_object()) {
+        CHECK_EQ("FR-7 migration", "migrated keySignatures empty array", nk["keySignatures"].size(), 0U);
+    }
+}
+
+// Base v2 project used by validation and edit tests (already in canonical form).
+const std::string kBaseV2 =
+    "{\n"
+    "  \"format\": \"daw.project\",\n"
+    "  \"version\": 2,\n"
+    "  \"ppq\": 960,\n"
+    "  \"nextId\": 10,\n"
+    "  \"tempoMap\": [\n"
+    "    { \"tick\": 0, \"microsecondsPerQuarter\": 500000 },\n"
+    "    { \"tick\": 960, \"microsecondsPerQuarter\": 400000 }\n"
+    "  ],\n"
+    "  \"timeSignatures\": [\n"
+    "    { \"tick\": 0, \"numerator\": 4, \"denominator\": 4 }\n"
+    "  ],\n"
+    "  \"keySignatures\": [\n"
+    "    { \"tick\": 0, \"sharpsFlats\": 0, \"minor\": false }\n"
+    "  ],\n"
+    "  \"tracks\": [\n"
+    "    {\n"
+    "      \"id\": \"t1\",\n"
+    "      \"name\": \"Piano\",\n"
+    "      \"channel\": 0,\n"
+    "      \"gain\": 1.0,\n"
+    "      \"pan\": 0.0,\n"
+    "      \"mute\": false,\n"
+    "      \"solo\": false,\n"
+    "      \"route\": \"master\",\n"
+    "      \"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"default\" },\n"
+    "      \"clips\": [\n"
+    "        {\n"
+    "          \"id\": \"c2\",\n"
+    "          \"startTick\": 100,\n"
+    "          \"lengthTicks\": 1000,\n"
+    "          \"notes\": [\n"
+    "            { \"id\": \"n3\", \"pitch\": 60, \"velocity\": 100, \"channel\": 0, \"startTick\": 0, \"durationTicks\": 480 },\n"
+    "            { \"id\": \"n4\", \"pitch\": 64, \"velocity\": 90, \"channel\": 1, \"startTick\": 480, \"durationTicks\": 200 }\n"
+    "          ],\n"
+    "          \"controlEvents\": [\n"
+    "            { \"id\": \"e5\", \"tick\": 0, \"type\": \"control_change\", \"channel\": 0, \"number\": 7, \"value\": 100 },\n"
+    "            { \"id\": \"e6\", \"tick\": 100, \"type\": \"program_change\", \"channel\": 0, \"program\": 3 }\n"
+    "          ]\n"
+    "        }\n"
+    "      ],\n"
+    "      \"automation\": []\n"
+    "    },\n"
+    "    {\n"
+    "      \"id\": \"t7\",\n"
+    "      \"name\": \"Bass\",\n"
+    "      \"channel\": 2,\n"
+    "      \"gain\": 1.0,\n"
+    "      \"pan\": 0.0,\n"
+    "      \"mute\": false,\n"
+    "      \"solo\": false,\n"
+    "      \"route\": \"master\",\n"
+    "      \"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"default\" },\n"
+    "      \"clips\": [\n"
+    "        {\n"
+    "          \"id\": \"c8\",\n"
+    "          \"startTick\": 0,\n"
+    "          \"lengthTicks\": 500,\n"
+    "          \"notes\": [\n"
+    "            { \"id\": \"n9\", \"pitch\": 36, \"velocity\": 80, \"channel\": 2, \"startTick\": 0, \"durationTicks\": 500 }\n"
+    "          ],\n"
+    "          \"controlEvents\": []\n"
+    "        }\n"
+    "      ],\n"
+    "      \"automation\": []\n"
+    "    }\n"
+    "  ]\n"
+    "}\n";
+
+void testV1JsonValidationErrors() {
+    // version 1 files are still accepted (migrated) but still validated under the v1 rules.
     const std::string prefix =
         "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
@@ -1121,17 +1829,40 @@ void testJsonValidationErrors() {
          "{\"format\":\"other\",\"version\":1,\"ppq\":960,"
          "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
          "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
-        {"wrong version",
-         "{\"format\":\"daw.project\",\"version\":2,\"ppq\":960,"
+        {"unsupported version 3",
+         "{\"format\":\"daw.project\",\"version\":3,\"ppq\":960,"
+         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
+        {"unsupported version 0",
+         "{\"format\":\"daw.project\",\"version\":0,\"ppq\":960,"
+         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
+        {"version non-integer",
+         "{\"format\":\"daw.project\",\"version\":\"2\",\"ppq\":960,"
+         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
+        {"missing version",
+         "{\"format\":\"daw.project\",\"ppq\":960,"
+         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
+        {"missing format",
+         "{\"version\":1,\"ppq\":960,"
          "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
          "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
         {"wrong ppq",
          "{\"format\":\"daw.project\",\"version\":1,\"ppq\":480,"
          "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
          "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
+        {"missing ppq",
+         "{\"format\":\"daw.project\",\"version\":1,"
+         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
         {"empty tempoMap",
          "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
          "\"tempoMap\":[],"
+         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
+        {"missing tempoMap",
+         "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
          "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
         {"empty timeSignatures",
          "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
@@ -1220,6 +1951,9 @@ void testJsonValidationErrors() {
         {"note end tick exceeds 0x0FFFFFFF",
          prefix + "[{\"name\":\"T\",\"notes\":[{\"pitch\":60,\"velocity\":100,\"channel\":0,"
                   "\"startTick\":268435455,\"durationTicks\":1}],\"controlEvents\":[]}]}"},
+        {"note start tick exceeds 0x0FFFFFFF",
+         prefix + "[{\"name\":\"T\",\"notes\":[{\"pitch\":60,\"velocity\":100,\"channel\":0,"
+                  "\"startTick\":268435456,\"durationTicks\":0}],\"controlEvents\":[]}]}"},
         {"note missing velocity",
          prefix + "[{\"name\":\"T\",\"notes\":[{\"pitch\":60,\"channel\":0,"
                   "\"startTick\":0,\"durationTicks\":10}],\"controlEvents\":[]}]}"},
@@ -1253,6 +1987,9 @@ void testJsonValidationErrors() {
         {"control tick negative",
          prefix + "[{\"name\":\"T\",\"notes\":[],\"controlEvents\":[{\"tick\":-1,\"type\":\"channel_pressure\","
                   "\"channel\":0,\"value\":10}]}]}"},
+        {"control tick exceeds 0x0FFFFFFF",
+         prefix + "[{\"name\":\"T\",\"notes\":[],\"controlEvents\":[{\"tick\":268435456,\"type\":\"channel_pressure\","
+                  "\"channel\":0,\"value\":10}]}]}"},
         {"empty track",
          prefix + "[{\"name\":\"T\",\"notes\":[],\"controlEvents\":[]}]}"},
         {"empty track name",
@@ -1262,20 +1999,1293 @@ void testJsonValidationErrors() {
          "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
          "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
          "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}]}"},
+        {"chord symbol key top level format",
+         "{\"format\":\"other\",\"version\":1,\"ppq\":960,"
+         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
     };
 
     for (const auto& c : cases) {
-        const fs::path inJson = gTmpDir / "invalid.json";
-        const fs::path out = gTmpDir / "invalid_out.mid";
+        const fs::path inJson = gTmpDir / "invalid_v1.json";
+        const fs::path out = gTmpDir / "invalid_v1_out.mid";
         fs::remove(out);
         writeTextFile(inJson, c.json);
         const RunResult run = runCli({"json2midi", inJson.string(), out.string()});
-        const std::string group = "FR-3 invalid JSON";
+        const std::string group = "FR-7 invalid v1 JSON";
         CHECK_TRUE(group, std::string(c.name) + ": returns non-zero", run.exitCode != 0);
         CHECK_TRUE(group, std::string(c.name) + ": leaves no output file", !fs::exists(out));
-        CHECK_TRUE(group, std::string(c.name) + ": prints error to stderr", !run.err.empty());
+        CHECK_TRUE(group, std::string(c.name) + ": prints error to stderr",
+                   run.err.rfind("error:", 0) == 0);
     }
 }
+
+void testV2JsonValidationErrors() {
+    using Mutator = void (*)(json&);
+    struct Case {
+        const char* name;
+        Mutator mutate;
+    };
+    const std::vector<Case> invalid = {
+        {"unknown version 3", [](json& o) { o["version"] = 3; }},
+        {"version non-integer", [](json& o) { o["version"] = "2"; }},
+        {"missing version", [](json& o) { o.erase("version"); }},
+        {"wrong format", [](json& o) { o["format"] = "other"; }},
+        {"missing format", [](json& o) { o.erase("format"); }},
+        {"wrong ppq", [](json& o) { o["ppq"] = 480; }},
+        {"missing ppq", [](json& o) { o.erase("ppq"); }},
+        {"missing nextId", [](json& o) { o.erase("nextId"); }},
+        {"nextId 0", [](json& o) { o["nextId"] = 0; }},
+        {"nextId float", [](json& o) { o["nextId"] = 10.5; }},
+        {"nextId string", [](json& o) { o["nextId"] = "10"; }},
+        {"nextId bool", [](json& o) { o["nextId"] = true; }},
+        {"nextId too small (9)", [](json& o) { o["nextId"] = 9; }},
+        {"nextId too big", [](json& o) { o["nextId"] = 4294967296LL; }},
+        {"clips unsorted by startTick", [](json& o) {
+             o["tracks"][0]["clips"].push_back({{"id", "c10"}, {"startTick", 50}, {"lengthTicks", 1},
+                                                {"notes", json::array()}, {"controlEvents", json::array()}});
+             o["nextId"] = 11;
+         }},
+        {"clips same startTick wrong id order", [](json& o) {
+             o["tracks"][0]["clips"].push_back({{"id", "c10"}, {"startTick", 100}, {"lengthTicks", 1},
+                                                {"notes", json::array()}, {"controlEvents", json::array()}});
+             o["nextId"] = 11;
+         }},
+        {"v2 track with v1-shaped notes/controlEvents", [](json& o) {
+             o["tracks"][0].erase("clips");
+             o["tracks"][0]["notes"] = json::array();
+             o["tracks"][0]["controlEvents"] = json::array();
+         }},
+        {"track missing clips", [](json& o) { o["tracks"][0].erase("clips"); }},
+        {"track missing id", [](json& o) { o["tracks"][0].erase("id"); }},
+        {"track missing name", [](json& o) { o["tracks"][0].erase("name"); }},
+        {"track missing channel", [](json& o) { o["tracks"][0].erase("channel"); }},
+        {"track missing gain", [](json& o) { o["tracks"][0].erase("gain"); }},
+        {"track missing pan", [](json& o) { o["tracks"][0].erase("pan"); }},
+        {"track missing mute", [](json& o) { o["tracks"][0].erase("mute"); }},
+        {"track missing solo", [](json& o) { o["tracks"][0].erase("solo"); }},
+        {"track missing route", [](json& o) { o["tracks"][0].erase("route"); }},
+        {"track missing instrument", [](json& o) { o["tracks"][0].erase("instrument"); }},
+        {"track missing automation", [](json& o) { o["tracks"][0].erase("automation"); }},
+        {"track name empty", [](json& o) { o["tracks"][0]["name"] = ""; }},
+        {"track id non-string", [](json& o) { o["tracks"][0]["id"] = 5; }},
+        {"track channel 16", [](json& o) { o["tracks"][0]["channel"] = 16; }},
+        {"track channel float", [](json& o) { o["tracks"][0]["channel"] = 1.5; }},
+        {"track gain string", [](json& o) { o["tracks"][0]["gain"] = "1"; }},
+        {"track gain bool", [](json& o) { o["tracks"][0]["gain"] = false; }},
+        {"track pan 1.01", [](json& o) { o["tracks"][0]["pan"] = 1.01; }},
+        {"track pan bool", [](json& o) { o["tracks"][0]["pan"] = true; }},
+        {"track mute non-bool", [](json& o) { o["tracks"][0]["mute"] = 1; }},
+        {"track solo non-bool", [](json& o) { o["tracks"][0]["solo"] = 0; }},
+        {"track route not master", [](json& o) { o["tracks"][0]["route"] = "bus"; }},
+        {"instrument id empty", [](json& o) { o["tracks"][0]["instrument"]["id"] = ""; }},
+        {"instrument preset empty", [](json& o) { o["tracks"][0]["instrument"]["preset"] = ""; }},
+        {"instrument missing preset", [](json& o) { o["tracks"][0]["instrument"].erase("preset"); }},
+        {"clip missing id", [](json& o) { o["tracks"][0]["clips"][0].erase("id"); }},
+        {"clip missing startTick", [](json& o) { o["tracks"][0]["clips"][0].erase("startTick"); }},
+        {"clip missing lengthTicks", [](json& o) { o["tracks"][0]["clips"][0].erase("lengthTicks"); }},
+        {"clip missing notes", [](json& o) { o["tracks"][0]["clips"][0].erase("notes"); }},
+        {"clip missing controlEvents", [](json& o) { o["tracks"][0]["clips"][0].erase("controlEvents"); }},
+        {"clip negative lengthTicks", [](json& o) { o["tracks"][0]["clips"][0]["lengthTicks"] = -1; }},
+        {"clip float lengthTicks", [](json& o) { o["tracks"][0]["clips"][0]["lengthTicks"] = 100.5; }},
+        {"clip start+length exceeds max", [](json& o) {
+             o["tracks"][0]["clips"][0]["startTick"] = 268435455;
+             o["tracks"][0]["clips"][0]["lengthTicks"] = 1;
+         }},
+        {"clip startTick exceeds max", [](json& o) {
+             o["tracks"][0]["clips"][0]["startTick"] = 268435456;
+             o["tracks"][0]["clips"][0]["lengthTicks"] = 0;
+         }},
+        {"note missing id", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0].erase("id"); }},
+        {"note id non-string", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0]["id"] = 3; }},
+        {"note missing pitch", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0].erase("pitch"); }},
+        {"note missing velocity", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0].erase("velocity"); }},
+        {"note missing channel", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0].erase("channel"); }},
+        {"note missing startTick", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0].erase("startTick"); }},
+        {"note missing durationTicks", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0].erase("durationTicks"); }},
+        {"note pitch 128", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0]["pitch"] = 128; }},
+        {"note pitch -1", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0]["pitch"] = -1; }},
+        {"note pitch float", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0]["pitch"] = 60.5; }},
+        {"note velocity 0", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0]["velocity"] = 0; }},
+        {"note velocity 128", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0]["velocity"] = 128; }},
+        {"note channel 16", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0]["channel"] = 16; }},
+        {"note negative startTick", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0]["startTick"] = -1; }},
+        {"note float startTick", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0]["startTick"] = 0.5; }},
+        {"note negative durationTicks", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0]["durationTicks"] = -1; }},
+        {"note float durationTicks", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0]["durationTicks"] = 1.5; }},
+        {"note abs start+duration exceeds max", [](json& o) {
+             o["tracks"][0]["clips"][0]["notes"][0]["startTick"] = 268435455;
+         }},
+        {"note abs start+duration within max but clip starts at 100 invalid", [](json& o) {
+             o["tracks"][0]["clips"][0]["notes"][0]["startTick"] = 268435355;
+             o["tracks"][0]["clips"][0]["notes"][0]["durationTicks"] = 0;
+         }},
+        {"control missing id", [](json& o) { o["tracks"][0]["clips"][0]["controlEvents"][0].erase("id"); }},
+        {"control missing tick", [](json& o) { o["tracks"][0]["clips"][0]["controlEvents"][0].erase("tick"); }},
+        {"control missing type", [](json& o) { o["tracks"][0]["clips"][0]["controlEvents"][0].erase("type"); }},
+        {"control missing channel", [](json& o) { o["tracks"][0]["clips"][0]["controlEvents"][0].erase("channel"); }},
+        {"control missing number", [](json& o) { o["tracks"][0]["clips"][0]["controlEvents"][0].erase("number"); }},
+        {"control missing value", [](json& o) { o["tracks"][0]["clips"][0]["controlEvents"][0].erase("value"); }},
+        {"control type non-string", [](json& o) { o["tracks"][0]["clips"][0]["controlEvents"][0]["type"] = 5; }},
+        {"control unknown type", [](json& o) { o["tracks"][0]["clips"][0]["controlEvents"][0]["type"] = "bogus"; }},
+        {"control CC number 128", [](json& o) { o["tracks"][0]["clips"][0]["controlEvents"][0]["number"] = 128; }},
+        {"control CC value 128", [](json& o) { o["tracks"][0]["clips"][0]["controlEvents"][0]["value"] = 128; }},
+        {"control program 128", [](json& o) { o["tracks"][0]["clips"][0]["controlEvents"][1]["program"] = 128; }},
+        {"control program missing", [](json& o) { o["tracks"][0]["clips"][0]["controlEvents"][1].erase("program"); }},
+        {"control channel 16", [](json& o) { o["tracks"][0]["clips"][0]["controlEvents"][0]["channel"] = 16; }},
+        {"control tick negative", [](json& o) { o["tracks"][0]["clips"][0]["controlEvents"][0]["tick"] = -1; }},
+        {"control abs tick exceeds max", [](json& o) { o["tracks"][0]["clips"][0]["controlEvents"][0]["tick"] = 268435455; }},
+        {"automation parameter invalid", [](json& o) {
+             o["tracks"][0]["automation"] = {{{"id", "a10"}, {"parameter", "vol"}, {"points", json::array()}}};
+             o["nextId"] = 11;
+         }},
+        {"automation unsorted lanes", [](json& o) {
+             o["tracks"][0]["automation"] = {{{"id", "a10"}, {"parameter", "pan"}, {"points", json::array()}},
+                                              {{"id", "a11"}, {"parameter", "gain"}, {"points", json::array()}}};
+             o["nextId"] = 12;
+         }},
+        {"automation lane missing id", [](json& o) {
+             o["tracks"][0]["automation"] = {{{"parameter", "gain"}, {"points", json::array()}}};
+             o["nextId"] = 11;
+         }},
+        {"automation lane missing parameter", [](json& o) {
+             o["tracks"][0]["automation"] = {{{"id", "a10"}, {"points", json::array()}}};
+             o["nextId"] = 11;
+         }},
+        {"automation lane missing points", [](json& o) {
+             o["tracks"][0]["automation"] = {{{"id", "a10"}, {"parameter", "gain"}}};
+             o["nextId"] = 11;
+         }},
+        {"automation point missing tick", [](json& o) {
+             o["tracks"][0]["automation"] = {{{"id", "a10"}, {"parameter", "gain"}, {"points", {{{"value", 0.5}}}}}};
+             o["nextId"] = 11;
+         }},
+        {"automation point missing value", [](json& o) {
+             o["tracks"][0]["automation"] = {{{"id", "a10"}, {"parameter", "gain"}, {"points", {{{"tick", 0}}}}}};
+             o["nextId"] = 11;
+         }},
+        {"automation point tick negative", [](json& o) {
+             o["tracks"][0]["automation"] = {{{"id", "a10"}, {"parameter", "gain"}, {"points", {{{"tick", -1}, {"value", 0.5}}}}}};
+             o["nextId"] = 11;
+         }},
+        {"automation point tick exceeds max", [](json& o) {
+             o["tracks"][0]["automation"] = {{{"id", "a10"}, {"parameter", "gain"}, {"points", {{{"tick", 268435456}, {"value", 0.5}}}}}};
+             o["nextId"] = 11;
+         }},
+        {"automation point value string", [](json& o) {
+             o["tracks"][0]["automation"] = {{{"id", "a10"}, {"parameter", "gain"}, {"points", {{{"tick", 0}, {"value", "x"}}}}}};
+             o["nextId"] = 11;
+         }},
+        {"automation points descending", [](json& o) {
+             o["tracks"][0]["automation"] = {{{"id", "a10"}, {"parameter", "gain"}, {"points", {{{"tick", 5}, {"value", 1.0}}, {{"tick", 1}, {"value", 2.0}}}}}};
+             o["nextId"] = 11;
+         }},
+        {"automation points duplicate tick", [](json& o) {
+             o["tracks"][0]["automation"] = {{{"id", "a10"}, {"parameter", "gain"}, {"points", {{{"tick", 5}, {"value", 1.0}}, {{"tick", 5}, {"value", 2.0}}}}}};
+             o["nextId"] = 11;
+         }},
+        {"notes unsorted", [](json& o) { std::swap(o["tracks"][0]["clips"][0]["notes"][0], o["tracks"][0]["clips"][0]["notes"][1]); }},
+        {"controlEvents unsorted", [](json& o) { std::swap(o["tracks"][0]["clips"][0]["controlEvents"][0], o["tracks"][0]["clips"][0]["controlEvents"][1]); }},
+        {"duplicate sequence across types (n2)", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0]["id"] = "n2"; }},
+        {"duplicate track id", [](json& o) { o["tracks"][1]["id"] = "t1"; }},
+        {"wrong prefix (analog note id e3)", [](json& o) { o["tracks"][0]["clips"][0]["notes"][0]["id"] = "e3"; }},
+        {"analog id t0", [](json& o) { o["tracks"][0]["id"] = "t0"; }},
+        {"analog id t01", [](json& o) { o["tracks"][0]["id"] = "t01"; }},
+        {"analog id T1", [](json& o) { o["tracks"][0]["id"] = "T1"; }},
+        {"analog id t-1", [](json& o) { o["tracks"][0]["id"] = "t-1"; }},
+        {"analog id t", [](json& o) { o["tracks"][0]["id"] = "t"; }},
+        {"empty tempoMap", [](json& o) { o["tempoMap"] = json::array(); }},
+        {"missing tempoMap", [](json& o) { o.erase("tempoMap"); }},
+        {"tempo first tick not 0", [](json& o) { o["tempoMap"] = {{{"tick", 960}, {"microsecondsPerQuarter", 400000}}}; }},
+        {"tempo tick negative", [](json& o) { o["tempoMap"] = {{{"tick", -1}, {"microsecondsPerQuarter", 500000}}}; }},
+        {"tempo unsorted", [](json& o) {
+             o["tempoMap"] = {{{"tick", 0}, {"microsecondsPerQuarter", 500000}},
+                              {{"tick", 960}, {"microsecondsPerQuarter", 400000}},
+                              {{"tick", 500}, {"microsecondsPerQuarter", 300000}}};
+         }},
+        {"tempo duplicate ticks", [](json& o) {
+             o["tempoMap"] = {{{"tick", 0}, {"microsecondsPerQuarter", 500000}},
+                              {{"tick", 960}, {"microsecondsPerQuarter", 400000}},
+                              {{"tick", 960}, {"microsecondsPerQuarter", 300000}}};
+         }},
+        {"tempo microseconds 0", [](json& o) { o["tempoMap"] = {{{"tick", 0}, {"microsecondsPerQuarter", 0}}}; }},
+        {"tempo float tick", [](json& o) { o["tempoMap"] = {{{"tick", 0.5}, {"microsecondsPerQuarter", 500000}}}; }},
+        {"empty timeSignatures", [](json& o) { o["timeSignatures"] = json::array(); }},
+        {"missing timeSignatures", [](json& o) { o.erase("timeSignatures"); }},
+        {"time signature first tick not 0", [](json& o) { o["timeSignatures"] = {{{"tick", 5}, {"numerator", 4}, {"denominator", 4}}}; }},
+        {"time signature unsorted", [](json& o) {
+             o["timeSignatures"] = {{{"tick", 0}, {"numerator", 4}, {"denominator", 4}},
+                                    {{"tick", 960}, {"numerator", 3}, {"denominator", 4}},
+                                    {{"tick", 500}, {"numerator", 2}, {"denominator", 4}}};
+         }},
+        {"time signature duplicate ticks", [](json& o) {
+             o["timeSignatures"] = {{{"tick", 0}, {"numerator", 4}, {"denominator", 4}},
+                                    {{"tick", 0}, {"numerator", 3}, {"denominator", 4}}};
+         }},
+        {"time signature numerator 0", [](json& o) { o["timeSignatures"] = {{{"tick", 0}, {"numerator", 0}, {"denominator", 4}}}; }},
+        {"time signature numerator 256", [](json& o) { o["timeSignatures"] = {{{"tick", 0}, {"numerator", 256}, {"denominator", 4}}}; }},
+        {"time signature denominator 3", [](json& o) { o["timeSignatures"] = {{{"tick", 0}, {"numerator", 4}, {"denominator", 3}}}; }},
+        {"time signature denominator 65536", [](json& o) { o["timeSignatures"] = {{{"tick", 0}, {"numerator", 4}, {"denominator", 65536}}}; }},
+        {"key signature sharpsFlats 8", [](json& o) { o["keySignatures"] = {{{"tick", 0}, {"sharpsFlats", 8}, {"minor", false}}}; }},
+        {"key signature sharpsFlats -8", [](json& o) { o["keySignatures"] = {{{"tick", 0}, {"sharpsFlats", -8}, {"minor", false}}}; }},
+        {"key signature unsorted", [](json& o) {
+             o["keySignatures"] = {{{"tick", 10}, {"sharpsFlats", 0}, {"minor", false}},
+                                   {{"tick", 0}, {"sharpsFlats", 0}, {"minor", false}}};
+         }},
+        {"key signature minor non-bool", [](json& o) { o["keySignatures"] = {{{"tick", 0}, {"sharpsFlats", 0}, {"minor", 0}}}; }},
+        {"key signature missing minor", [](json& o) { o["keySignatures"] = {{{"tick", 0}, {"sharpsFlats", 0}}}; }},
+        {"missing tracks", [](json& o) { o.erase("tracks"); }},
+        {"root not object", [](json& o) { o = json::array(); }},
+    };
+
+    for (const auto& c : invalid) {
+        json obj = parseJsonOrNull(kBaseV2);
+        c.mutate(obj);
+        const fs::path inJson = gTmpDir / "invalid_v2.json";
+        const fs::path outMid = gTmpDir / "invalid_v2.mid";
+        fs::remove(outMid);
+        writeTextFile(inJson, obj.dump());
+        const RunResult showRun = runCli({"show", inJson.string()});
+        const std::string group = "FR-7 invalid v2 JSON";
+        CHECK_TRUE(group, std::string(c.name) + ": show returns non-zero", showRun.exitCode != 0);
+        CHECK_TRUE(group, std::string(c.name) + ": show error on stderr",
+                   showRun.err.rfind("error:", 0) == 0);
+        const RunResult midiRun = runCli({"json2midi", inJson.string(), outMid.string()});
+        CHECK_TRUE(group, std::string(c.name) + ": json2midi returns non-zero", midiRun.exitCode != 0);
+        CHECK_TRUE(group, std::string(c.name) + ": json2midi leaves no output", !fs::exists(outMid));
+    }
+
+    // Invalid raw text still rejected.
+    {
+        const fs::path inJson = gTmpDir / "invalid_v2_text.json";
+        writeTextFile(inJson, "{ not json");
+        const RunResult run = runCli({"show", inJson.string()});
+        CHECK_TRUE("FR-7 invalid v2 JSON", "invalid JSON text returns non-zero", run.exitCode != 0);
+        CHECK_TRUE("FR-7 invalid v2 JSON", "invalid JSON text error on stderr", run.err.rfind("error:", 0) == 0);
+    }
+
+    // Valid variants accepted: keySignatures optional, unknown fields ignored, empty clips/tracks ok,
+    // nextId at max bound, global ID numbers up to uint32 max, clip same tick ordered by id string.
+    struct ValidCase {
+        const char* name;
+        Mutator mutate;
+    };
+    const std::vector<ValidCase> valid = {
+        {"keySignatures omitted", [](json& o) { o.erase("keySignatures"); }},
+        {"unknown fields ignored", [](json& o) {
+             o["extra"] = 1;
+             o["tracks"][0]["future"] = true;
+             o["tracks"][0]["clips"][0]["notes"][0]["x"] = 1;
+             o["tracks"][0]["clips"][0]["controlEvents"][0]["y"] = 2;
+         }},
+        {"clips empty allowed", [](json& o) { o["tracks"][0]["clips"] = json::array(); }},
+        {"tracks empty allowed", [](json& o) {
+             o["tracks"] = json::array();
+             o["nextId"] = 1;
+         }},
+        {"nextId at max bound", [](json& o) { o["nextId"] = 4294967295LL; }},
+        {"large id sequence allowed", [](json& o) {
+             o["tracks"][0]["id"] = "t4294967294";
+             o["nextId"] = 4294967295LL;
+         }},
+        {"same tick clips ordered by id string (c10 before c2)", [](json& o) {
+             o["tracks"][0]["clips"].insert(
+                 o["tracks"][0]["clips"].begin(),
+                 json{{"id", "c10"}, {"startTick", 100}, {"lengthTicks", 1},
+                      {"notes", json::array()}, {"controlEvents", json::array()}});
+             o["nextId"] = 11;
+         }},
+        {"automation lanes sorted by parameter", [](json& o) {
+             o["tracks"][0]["automation"] = {
+                 {{"id", "a10"}, {"parameter", "gain"}, {"points", {{{"tick", 0}, {"value", 0.5}}}}},
+                 {{"id", "a11"}, {"parameter", "pan"}, {"points", json::array()}}};
+             o["nextId"] = 12;
+         }},
+    };
+    for (const auto& c : valid) {
+        json obj = parseJsonOrNull(kBaseV2);
+        c.mutate(obj);
+        const fs::path inJson = gTmpDir / "valid_v2.json";
+        writeTextFile(inJson, obj.dump());
+        const RunResult run = runCli({"show", inJson.string()});
+        CHECK_EQ("FR-7 valid v2 JSON", std::string(c.name) + ": show exit 0", run.exitCode, 0);
+        CHECK_EQ("FR-7 valid v2 JSON", std::string(c.name) + ": no stderr", run.err, std::string());
+    }
+}
+
+// ---------- v0.2.0 CLI query commands: show / notes / controls ----------
+
+void testCliShowSummary() {
+    const fs::path projectPath = gTmpDir / "show_canon.json";
+    writeTextFile(projectPath, kCanonicalV2);
+
+    const RunResult run = runCli({"show", projectPath.string()});
+    CHECK_EQ("FR-5 show", "show exit 0", run.exitCode, 0);
+    CHECK_EQ("FR-5 show", "show prints exact summary line", run.out,
+             std::string("ppq=960 tracks=2 clips=2 notes=4 controlEvents=5\n"));
+    CHECK_EQ("FR-5 show", "show v2 project has no stderr", run.err, std::string());
+
+    const fs::path basePath = gTmpDir / "show_base.json";
+    writeTextFile(basePath, kBaseV2);
+    const RunResult baseRun = runCli({"show", basePath.string()});
+    CHECK_EQ("FR-5 show", "show base exit 0", baseRun.exitCode, 0);
+    CHECK_EQ("FR-5 show", "show base exact line", baseRun.out,
+             std::string("ppq=960 tracks=2 clips=2 notes=3 controlEvents=2\n"));
+
+    const fs::path emptyPath = gTmpDir / "show_empty.json";
+    writeTextFile(emptyPath, kEmptyV2);
+    const RunResult emptyRun = runCli({"show", emptyPath.string()});
+    CHECK_EQ("FR-5 show", "show empty exit 0", emptyRun.exitCode, 0);
+    CHECK_EQ("FR-5 show", "show empty exact line", emptyRun.out,
+             std::string("ppq=960 tracks=0 clips=0 notes=0 controlEvents=0\n"));
+
+    const fs::path missing = gTmpDir / "show_missing.json";
+    fs::remove(missing);
+    const RunResult missingRun = runCli({"show", missing.string()});
+    CHECK_TRUE("FR-5 show", "show missing file non-zero", missingRun.exitCode != 0);
+    CHECK_TRUE("FR-5 show", "show missing file error prefix",
+               missingRun.err.rfind("error:", 0) == 0);
+    CHECK_EQ("FR-5 show", "show missing file no stdout", missingRun.out, std::string());
+
+    const fs::path bad = gTmpDir / "show_bad.json";
+    writeTextFile(bad, "{not json");
+    const RunResult badRun = runCli({"show", bad.string()});
+    CHECK_TRUE("FR-5 show", "show invalid JSON non-zero", badRun.exitCode != 0);
+    CHECK_TRUE("FR-5 show", "show invalid JSON error prefix",
+               badRun.err.rfind("error:", 0) == 0);
+    CHECK_EQ("FR-5 show", "show invalid JSON no stdout", badRun.out, std::string());
+}
+
+void testCliNotesOutput() {
+    const fs::path projectPath = gTmpDir / "query_canon.json";
+    writeTextFile(projectPath, kCanonicalV2);
+
+    const RunResult run = runCli({"notes", projectPath.string(), "c2"});
+    CHECK_EQ("FR-5 notes", "notes exit 0", run.exitCode, 0);
+    CHECK_EQ("FR-5 notes", "notes stderr empty for v2", run.err, std::string());
+    CHECK_EQ("FR-5 notes", "notes c2 exact compact JSON",
+             run.out,
+             std::string("[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":960},"
+                         "{\"id\":\"n4\",\"pitch\":62,\"velocity\":90,\"channel\":1,\"startTick\":960,\"durationTicks\":480},"
+                         "{\"id\":\"n5\",\"pitch\":64,\"velocity\":80,\"channel\":2,\"startTick\":960,\"durationTicks\":0}]\n"));
+
+    const RunResult runBass = runCli({"notes", projectPath.string(), "c12"});
+    CHECK_EQ("FR-5 notes", "notes c12 exit 0", runBass.exitCode, 0);
+    CHECK_EQ("FR-5 notes", "notes c12 exact compact JSON", runBass.out,
+             std::string("[{\"id\":\"n13\",\"pitch\":36,\"velocity\":90,\"channel\":2,\"startTick\":0,\"durationTicks\":960}]\n"));
+
+    // Element key order is fixed: id, pitch, velocity, channel, startTick, durationTicks.
+    std::vector<std::string> firstNoteKeys;
+    try {
+        const ojson parsed = ojson::parse(run.out);
+        for (auto it = parsed.at(0).begin(); it != parsed.at(0).end(); ++it) firstNoteKeys.push_back(it.key());
+    } catch (...) {
+    }
+    CHECK_EQ("FR-5 notes", "notes element key order", firstNoteKeys,
+             (std::vector<std::string>{"id", "pitch", "velocity", "channel", "startTick", "durationTicks"}));
+
+    // Clip with no notes: empty JSON array, exit 0.
+    const fs::path emptyClipProj = gTmpDir / "query_empty_clip.json";
+    json withEmptyClip = parseJsonOrNull(kCanonicalV2);
+    withEmptyClip["tracks"][1]["clips"].push_back(
+        {{"id", "c14"}, {"startTick", 1000}, {"lengthTicks", 10}, {"notes", json::array()}, {"controlEvents", json::array()}});
+    withEmptyClip["nextId"] = 15;
+    writeTextFile(emptyClipProj, withEmptyClip.dump());
+    const RunResult notesEmpty = runCli({"notes", emptyClipProj.string(), "c14"});
+    CHECK_EQ("FR-5 notes", "notes on empty clip exit 0", notesEmpty.exitCode, 0);
+    CHECK_EQ("FR-5 notes", "notes on empty clip prints []", notesEmpty.out, std::string("[]\n"));
+    const RunResult controlsEmpty = runCli({"controls", emptyClipProj.string(), "c14"});
+    CHECK_EQ("FR-5 controls", "controls on empty clip exit 0", controlsEmpty.exitCode, 0);
+    CHECK_EQ("FR-5 controls", "controls on empty clip prints []", controlsEmpty.out, std::string("[]\n"));
+
+    // Unknown clip id: exact message, exit non-zero, nothing on stdout.
+    const RunResult unknown = runCli({"notes", projectPath.string(), "c999"});
+    CHECK_TRUE("FR-5 notes", "notes unknown clip non-zero", unknown.exitCode != 0);
+    CHECK_EQ("FR-5 notes", "notes unknown clip exact stderr", unknown.err,
+             std::string("error: clip 'c999' does not exist\n"));
+    CHECK_EQ("FR-5 notes", "notes unknown clip no stdout", unknown.out, std::string());
+}
+
+void testCliControlsOutput() {
+    const fs::path projectPath = gTmpDir / "query_controls.json";
+    writeTextFile(projectPath, kCanonicalV2);
+
+    const RunResult run = runCli({"controls", projectPath.string(), "c2"});
+    CHECK_EQ("FR-5 controls", "controls exit 0", run.exitCode, 0);
+    CHECK_EQ("FR-5 controls", "controls stderr empty for v2", run.err, std::string());
+    CHECK_EQ("FR-5 controls", "controls c2 exact compact JSON", run.out,
+             std::string("[{\"id\":\"e6\",\"tick\":0,\"type\":\"program_change\",\"channel\":2,\"program\":5},"
+                         "{\"id\":\"e7\",\"tick\":480,\"type\":\"control_change\",\"channel\":2,\"number\":7,\"value\":100},"
+                         "{\"id\":\"e8\",\"tick\":720,\"type\":\"pitch_bend\",\"channel\":2,\"value\":8192},"
+                         "{\"id\":\"e9\",\"tick\":840,\"type\":\"poly_pressure\",\"channel\":2,\"number\":60,\"value\":40},"
+                         "{\"id\":\"e10\",\"tick\":900,\"type\":\"channel_pressure\",\"channel\":2,\"value\":50}]\n"));
+
+    const RunResult empty = runCli({"controls", projectPath.string(), "c12"});
+    CHECK_EQ("FR-5 controls", "controls empty clip exit 0", empty.exitCode, 0);
+    CHECK_EQ("FR-5 controls", "controls empty clip output", empty.out, std::string("[]\n"));
+
+    const RunResult unknown = runCli({"controls", projectPath.string(), "c999"});
+    CHECK_TRUE("FR-5 controls", "controls unknown clip non-zero", unknown.exitCode != 0);
+    CHECK_EQ("FR-5 controls", "controls unknown clip exact stderr", unknown.err,
+             std::string("error: clip 'c999' does not exist\n"));
+    CHECK_EQ("FR-5 controls", "controls unknown clip no stdout", unknown.out, std::string());
+
+    // Per-type key order in control event JSON.
+    const std::string text = readTextFile(projectPath);
+    CHECK_EQ("FR-5 controls", "program_change keys", objectKeys(text, "tracks/0/clips/0/controlEvents/0"),
+             (std::vector<std::string>{"id", "tick", "type", "channel", "program"}));
+    CHECK_EQ("FR-5 controls", "control_change keys", objectKeys(text, "tracks/0/clips/0/controlEvents/1"),
+             (std::vector<std::string>{"id", "tick", "type", "channel", "number", "value"}));
+    CHECK_EQ("FR-5 controls", "pitch_bend keys", objectKeys(text, "tracks/0/clips/0/controlEvents/2"),
+             (std::vector<std::string>{"id", "tick", "type", "channel", "value"}));
+    CHECK_EQ("FR-5 controls", "poly_pressure keys", objectKeys(text, "tracks/0/clips/0/controlEvents/3"),
+             (std::vector<std::string>{"id", "tick", "type", "channel", "number", "value"}));
+    CHECK_EQ("FR-5 controls", "channel_pressure keys", objectKeys(text, "tracks/0/clips/0/controlEvents/4"),
+             (std::vector<std::string>{"id", "tick", "type", "channel", "value"}));
+}
+
+// ---------- v0.2.0 CLI edit ----------
+
+void testCliEditEmptyBatchAndSummary() {
+    const fs::path basePath = gTmpDir / "edit_base.json";
+    const fs::path outPath = gTmpDir / "edit_base_out.json";
+    fs::remove(outPath);
+    writeTextFile(basePath, kBaseV2);
+
+    const json cmds = listOf(cmd("set_track_name", json{{"trackId", "t1"}, {"name", "Keys"}}));
+    const RunResult run = runEdit("edit_simple", basePath, cmds, outPath);
+    CHECK_EQ("FR-5 edit", "edit exit 0", run.exitCode, 0);
+    CHECK_EQ("FR-5 edit", "edit stdout summary line", run.out,
+             std::string("tracks=2 notes=3 controlEvents=2 created=\n"));
+    CHECK_EQ("FR-5 edit", "edit v2 project has no stderr", run.err, std::string());
+    CHECK_TRUE("FR-5 edit", "edit writes output file", fs::exists(outPath));
+    if (!fs::exists(outPath)) return;
+    const json out = parseJsonOrNull(readTextFile(outPath));
+    CHECK_EQ("FR-5 edit", "output track renamed", out["tracks"][0].value("name", ""), std::string("Keys"));
+    CHECK_EQ("FR-5 edit", "output version 2", out.value("version", -1), 2);
+    CHECK_EQ("FR-5 edit", "nextId unchanged when no created ids", out.value("nextId", -1), 10);
+    const RunResult showRun = runCli({"show", outPath.string()});
+    CHECK_EQ("FR-5 show", "show edited output", showRun.out,
+             std::string("ppq=960 tracks=2 clips=2 notes=3 controlEvents=2\n"));
+    const RunResult notesRun = runCli({"notes", outPath.string(), "c2"});
+    CHECK_EQ("FR-5 notes", "notes edited output", notesRun.out,
+             std::string("[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":480},"
+                         "{\"id\":\"n4\",\"pitch\":64,\"velocity\":90,\"channel\":1,\"startTick\":480,\"durationTicks\":200}]\n"));
+    const RunResult controlsRun = runCli({"controls", outPath.string(), "c2"});
+    CHECK_EQ("FR-5 controls", "controls edited output", controlsRun.out,
+             std::string("[{\"id\":\"e5\",\"tick\":0,\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":100},"
+                         "{\"id\":\"e6\",\"tick\":100,\"type\":\"program_change\",\"channel\":0,\"program\":3}]\n"));
+
+    // Empty batch is a valid no-op transaction; output text equals canonical input.
+    const fs::path outEmpty = gTmpDir / "edit_empty_out.json";
+    fs::remove(outEmpty);
+    const RunResult runEmpty = runEdit("edit_empty", basePath, json::array(), outEmpty);
+    CHECK_EQ("FR-5 edit", "empty batch exit 0", runEmpty.exitCode, 0);
+    CHECK_EQ("FR-5 edit", "empty batch summary", runEmpty.out,
+             std::string("tracks=2 notes=3 controlEvents=2 created=\n"));
+    CHECK_EQ("FR-5 edit", "empty batch output equals canonical input",
+             fs::exists(outEmpty) ? readTextFile(outEmpty) : std::string("<missing>"), kBaseV2);
+}
+
+void testCliEditAllCommandsBatch() {
+    // One batch exercising all 31 ops of FR-3 in a dependency-valid order.
+    const fs::path basePath = gTmpDir / "all31_base.json";
+    const fs::path outPath = gTmpDir / "all31_out.json";
+    fs::remove(outPath);
+    writeTextFile(basePath, kBaseV2);
+    const json instrumentPad = json{{"id", "builtin.synth"}, {"preset", "pad"}};
+    const json instrumentLead = json{{"id", "builtin.synth"}, {"preset", "lead"}};
+    const json points = listOf(json{{"tick", 0}, {"value", 0.25}}, json{{"tick", 960}, {"value", 1.0}});
+    const json cmds = listOf(
+        cmd("add_track", json{{"name", "Lead"}, {"channel", 3}, {"gain", 0.5}, {"pan", -0.25}, {"instrument", instrumentPad}}),
+        cmd("set_track_name", json{{"trackId", "t10"}, {"name", "Lead2"}}),
+        cmd("set_track_channel", json{{"trackId", "t10"}, {"channel", 4}}),
+        cmd("set_track_instrument", json{{"trackId", "t10"}, {"instrument", instrumentLead}}),
+        cmd("set_track_gain", json{{"trackId", "t10"}, {"value", 0.75}}),
+        cmd("set_track_pan", json{{"trackId", "t10"}, {"value", 0.5}}),
+        cmd("set_track_mute", json{{"trackId", "t10"}, {"value", true}}),
+        cmd("set_track_solo", json{{"trackId", "t10"}, {"value", true}}),
+        cmd("add_clip", json{{"trackId", "t10"}, {"startTick", 480}, {"lengthTicks", 1920}}),
+        cmd("add_notes", json{{"clipId", "c11"}, {"notes", listOf(noteObj(60, 100, 0, 480), noteObj(64, 90, 480, 240, 5))}}),
+        cmd("add_control_events", json{{"clipId", "c11"}, {"events", listOf(
+            json{{"tick", 10}, {"type", "control_change"}, {"channel", 3}, {"number", 7}, {"value", 90}},
+            json{{"tick", 20}, {"type", "pitch_bend"}, {"channel", 3}, {"value", 8192}})}}),
+        cmd("set_control_event", json{{"clipId", "c11"}, {"eventId", "e14"}, {"value", 80}}),
+        cmd("remove_control_events", json{{"clipId", "c11"}, {"eventIds", json::array({"e15"})}}),
+        cmd("remove_notes", json{{"clipId", "c11"}, {"noteIds", json::array({"n12"})}}),
+        cmd("move_notes", json{{"clipId", "c11"}, {"noteIds", json::array({"n13"})}, {"deltaTicks", 10}}),
+        cmd("set_note_velocity", json{{"clipId", "c11"}, {"noteIds", json::array({"n13"})}, {"value", 120}}),
+        cmd("set_note_duration", json{{"clipId", "c11"}, {"noteIds", json::array({"n13"})}, {"durationTicks", 240}}),
+        cmd("move_clip", json{{"clipId", "c11"}, {"startTick", 960}}),
+        cmd("resize_clip", json{{"clipId", "c11"}, {"lengthTicks", 1000}}),
+        cmd("set_tempo", json{{"tick", 0}, {"microsecondsPerQuarter", 480000}}),
+        cmd("remove_tempo", json{{"tick", 960}}),
+        cmd("set_time_signature", json{{"tick", 960}, {"numerator", 3}, {"denominator", 4}}),
+        cmd("remove_time_signature", json{{"tick", 960}}),
+        cmd("set_key_signature", json{{"tick", 0}, {"sharpsFlats", 2}, {"minor", false}}),
+        cmd("remove_key_signature", json{{"tick", 0}}),
+        cmd("add_automation_points", json{{"trackId", "t10"}, {"parameter", "gain"}, {"points", points}}),
+        cmd("set_automation_point", json{{"trackId", "t10"}, {"parameter", "gain"}, {"tick", 500}, {"value", 0.5}}),
+        cmd("remove_automation_points", json{{"trackId", "t10"}, {"parameter", "gain"}, {"ticks", json::array({0})}}),
+        cmd("remove_automation_lane", json{{"trackId", "t10"}, {"parameter", "gain"}}),
+        cmd("remove_clip", json{{"clipId", "c8"}}),
+        cmd("remove_track", json{{"trackId", "t7"}}));
+    CHECK_EQ("FR-3 commands", "batch covers all 31 ops", cmds.size(), 31U);
+    const RunResult run = runEdit("all31", basePath, cmds, outPath);
+    CHECK_EQ("FR-3 commands", "all-31 batch exit 0", run.exitCode, 0);
+    CHECK_EQ("FR-3 commands", "all-31 batch stderr empty", run.err, std::string());
+    CHECK_EQ("FR-3 commands", "all-31 batch summary includes created ids", run.out,
+             std::string("tracks=2 notes=3 controlEvents=3 created=t10,c11,n12,n13,e14,e15,a16\n"));
+    if (!fs::exists(outPath)) {
+        CHECK_TRUE("FR-3 commands", "all-31 output exists", false);
+        return;
+    }
+    const json out = parseJsonOrNull(readTextFile(outPath));
+    CHECK_EQ("FR-3 commands", "nextId after batch", out.value("nextId", -1), 17);
+    CHECK_EQ("FR-3 commands", "two tracks remain", out["tracks"].size(), 2U);
+    if (out["tracks"].size() != 2U) return;
+    CHECK_EQ("FR-3 commands", "t1 preserved", out["tracks"][0].value("id", ""), std::string("t1"));
+    CHECK_EQ("FR-3 commands", "t10 appended after t1", out["tracks"][1].value("id", ""), std::string("t10"));
+
+    const json& t10 = out["tracks"][1];
+    CHECK_EQ("FR-3 commands", "t10 name", t10.value("name", ""), std::string("Lead2"));
+    CHECK_EQ("FR-3 commands", "t10 channel", t10.value("channel", -1), 4);
+    CHECK_EQ("FR-3 commands", "t10 gain", t10.value("gain", -1.0), 0.75);
+    CHECK_EQ("FR-3 commands", "t10 pan", t10.value("pan", -99.0), 0.5);
+    CHECK_EQ("FR-3 commands", "t10 mute", t10.value("mute", false), true);
+    CHECK_EQ("FR-3 commands", "t10 solo", t10.value("solo", false), true);
+    CHECK_EQ("FR-3 commands", "t10 instrument id", t10["instrument"].value("id", ""), std::string("builtin.synth"));
+    CHECK_EQ("FR-3 commands", "t10 instrument preset", t10["instrument"].value("preset", ""), std::string("lead"));
+    CHECK_EQ("FR-3 commands", "t10 automation removed", t10["automation"].size(), 0U);
+    CHECK_EQ("FR-3 commands", "t10 one clip", t10["clips"].size(), 1U);
+    if (t10["clips"].size() == 1U) {
+        const json& clip = t10["clips"][0];
+        CHECK_EQ("FR-3 commands", "clip id c11", clip.value("id", ""), std::string("c11"));
+        CHECK_EQ("FR-3 commands", "clip moved to 960", clip.value("startTick", -1), 960);
+        CHECK_EQ("FR-3 commands", "clip resized to 1000", clip.value("lengthTicks", -1), 1000);
+        CHECK_EQ("FR-3 commands", "one note remains after removal", clip["notes"].size(), 1U);
+        if (clip["notes"].size() == 1U) {
+            const json& note = clip["notes"][0];
+            CHECK_EQ("FR-3 commands", "note id n13", note.value("id", ""), std::string("n13"));
+            CHECK_EQ("FR-3 commands", "note moved by +10 relative", note.value("startTick", -1), 490);
+            CHECK_EQ("FR-3 commands", "note velocity set 120", note.value("velocity", -1), 120);
+            CHECK_EQ("FR-3 commands", "note duration set 240", note.value("durationTicks", -1), 240);
+            CHECK_EQ("FR-3 commands", "note keeps explicit channel 5", note.value("channel", -1), 5);
+        }
+        CHECK_EQ("FR-3 commands", "one control remains", clip["controlEvents"].size(), 1U);
+        if (clip["controlEvents"].size() == 1U) {
+            const json& ce = clip["controlEvents"][0];
+            CHECK_EQ("FR-3 commands", "control id e14", ce.value("id", ""), std::string("e14"));
+            CHECK_EQ("FR-3 commands", "control value updated", ce.value("value", -1), 80);
+            CHECK_EQ("FR-3 commands", "control number kept", ce.value("number", -1), 7);
+        }
+    }
+    CHECK_EQ("FR-3 commands", "tempoMap only tick 0", out["tempoMap"].size(), 1U);
+    if (out["tempoMap"].size() == 1U) {
+        CHECK_EQ("FR-3 commands", "tempo tick 0 upserted", out["tempoMap"][0].value("microsecondsPerQuarter", -1), 480000);
+    }
+    CHECK_EQ("FR-3 commands", "timeSignatures only tick 0", out["timeSignatures"].size(), 1U);
+    if (out["timeSignatures"].size() == 1U) {
+        CHECK_EQ("FR-3 commands", "time signature unchanged", out["timeSignatures"][0].value("numerator", -1), 4);
+    }
+    CHECK_EQ("FR-3 commands", "keySignatures emptied", out["keySignatures"].size(), 0U);
+
+    const RunResult showRun = runCli({"show", outPath.string()});
+    CHECK_EQ("FR-5 show", "show after all-31 batch", showRun.out,
+             std::string("ppq=960 tracks=2 clips=2 notes=3 controlEvents=3\n"));
+    const RunResult notesRun = runCli({"notes", outPath.string(), "c11"});
+    CHECK_EQ("FR-5 notes", "notes c11 after batch", notesRun.out,
+             std::string("[{\"id\":\"n13\",\"pitch\":64,\"velocity\":120,\"channel\":5,\"startTick\":490,\"durationTicks\":240}]\n"));
+    const RunResult controlsRun = runCli({"controls", outPath.string(), "c11"});
+    CHECK_EQ("FR-5 controls", "controls c11 after batch", controlsRun.out,
+             std::string("[{\"id\":\"e14\",\"tick\":10,\"type\":\"control_change\",\"channel\":3,\"number\":7,\"value\":80}]\n"));
+
+    const fs::path out2 = gTmpDir / "all31_out2.json";
+    fs::remove(out2);
+    const RunResult run2 = runEdit("all31_again", outPath, json::array(), out2);
+    CHECK_EQ("FR-3 commands", "re-edit of all-31 output exit 0", run2.exitCode, 0);
+    CHECK_EQ("FR-3 commands", "all-31 output canonical/idempotent",
+             fs::exists(out2) ? readTextFile(out2) : std::string("<missing>"), readTextFile(outPath));
+}
+
+void testCliEditCommandSemantics() {
+    const fs::path basePath = gTmpDir / "sem_base.json";
+    writeTextFile(basePath, kBaseV2);
+
+    auto editWith = [&](const std::string& name, const json& cmds) -> json {
+        const fs::path outPath = gTmpDir / (name + ".out.json");
+        fs::remove(outPath);
+        const RunResult run = runEdit(name, basePath, cmds, outPath);
+        CHECK_EQ("FR-3 semantics", name + ": exit 0", run.exitCode, 0);
+        return fs::exists(outPath) ? parseJsonOrNull(readTextFile(outPath)) : json();
+    };
+
+    // add_track defaults.
+    {
+        const json out = editWith("add_track_defaults", listOf(cmd("add_track", json{{"name", "Plain"}})));
+        if (out.is_object() && out["tracks"].size() == 3U) {
+            const json& t = out["tracks"][2];
+            CHECK_EQ("FR-3 semantics", "add_track id t10", t.value("id", ""), std::string("t10"));
+            CHECK_EQ("FR-3 semantics", "add_track channel default 0", t.value("channel", -1), 0);
+            CHECK_EQ("FR-3 semantics", "add_track gain default 1.0", t.value("gain", -1.0), 1.0);
+            CHECK_EQ("FR-3 semantics", "add_track pan default 0.0", t.value("pan", -99.0), 0.0);
+            CHECK_EQ("FR-3 semantics", "add_track mute default false", t.value("mute", true), false);
+            CHECK_EQ("FR-3 semantics", "add_track solo default false", t.value("solo", true), false);
+            CHECK_EQ("FR-3 semantics", "add_track route default", t.value("route", ""), std::string("master"));
+            CHECK_EQ("FR-3 semantics", "add_track instrument id default", t["instrument"].value("id", ""), std::string("builtin.synth"));
+            CHECK_EQ("FR-3 semantics", "add_track instrument preset default", t["instrument"].value("preset", ""), std::string("default"));
+            CHECK_EQ("FR-3 semantics", "add_track clips empty", t["clips"].size(), 0U);
+            CHECK_EQ("FR-3 semantics", "add_track automation empty", t["automation"].size(), 0U);
+            CHECK_EQ("FR-3 semantics", "add_track nextId", out.value("nextId", -1), 11);
+        } else {
+            CHECK_TRUE("FR-3 semantics", "add_track_defaults has 3 tracks", false);
+        }
+    }
+    // add_track explicit options.
+    {
+        const json args = json{{"name", "Lead"}, {"channel", 3}, {"gain", 0.5}, {"pan", -0.25},
+                               {"mute", true}, {"solo", true},
+                               {"instrument", json{{"id", "x.sampler"}, {"preset", "piano"}}}};
+        const json out = editWith("add_track_explicit", listOf(cmd("add_track", args)));
+        if (out.is_object() && out["tracks"].size() == 3U) {
+            const json& t = out["tracks"][2];
+            CHECK_EQ("FR-3 semantics", "add_track explicit name", t.value("name", ""), std::string("Lead"));
+            CHECK_EQ("FR-3 semantics", "add_track explicit channel", t.value("channel", -1), 3);
+            CHECK_EQ("FR-3 semantics", "add_track explicit gain", t.value("gain", -1.0), 0.5);
+            CHECK_EQ("FR-3 semantics", "add_track explicit pan", t.value("pan", -99.0), -0.25);
+            CHECK_EQ("FR-3 semantics", "add_track explicit mute", t.value("mute", false), true);
+            CHECK_EQ("FR-3 semantics", "add_track explicit solo", t.value("solo", false), true);
+            CHECK_EQ("FR-3 semantics", "add_track explicit instrument id", t["instrument"].value("id", ""), std::string("x.sampler"));
+            CHECK_EQ("FR-3 semantics", "add_track explicit instrument preset", t["instrument"].value("preset", ""), std::string("piano"));
+        } else {
+            CHECK_TRUE("FR-3 semantics", "add_track_explicit has 3 tracks", false);
+        }
+    }
+    // add_notes channel default uses owning track channel; explicit channel kept; canonical sort after add.
+    {
+        const json out = editWith("add_notes_defaults", listOf(
+            cmd("set_track_channel", json{{"trackId", "t1"}, {"channel", 4}}),
+            cmd("add_notes", json{{"clipId", "c2"}, {"notes", listOf(noteObj(67, 70, 0, 50))}})));
+        if (out.is_object() && out["tracks"].size() == 2U) {
+            const json& clip = out["tracks"][0]["clips"][0];
+            // Sorted: n3 (60), n10 (67 start 0), n4 (64 start 480).
+            if (clip["notes"].size() == 3U) {
+                CHECK_EQ("FR-3 semantics", "default channel follows track channel", clip["notes"][1].value("channel", -1), 4);
+                CHECK_EQ("FR-3 semantics", "notes canonical order after add", clip["notes"][1].value("pitch", -1), 67);
+                CHECK_EQ("FR-3 semantics", "notes canonical order keeps n3 first", clip["notes"][0].value("id", ""), std::string("n3"));
+                CHECK_EQ("FR-3 semantics", "notes canonical order keeps n4 last", clip["notes"][2].value("id", ""), std::string("n4"));
+            } else {
+                CHECK_TRUE("FR-3 semantics", "add_notes_defaults three notes", false);
+            }
+        }
+    }
+    // add_notes on bass track (channel 2) uses track channel.
+    {
+        const json out = editWith("add_notes_bass_channel",
+            listOf(cmd("add_notes", json{{"clipId", "c8"}, {"notes", listOf(noteObj(60, 100, 100, 10))}})));
+        if (out.is_object() && out["tracks"].size() == 2U) {
+            const json& notes = out["tracks"][1]["clips"][0]["notes"];
+            if (notes.size() == 2U) {
+                CHECK_EQ("FR-3 semantics", "bass default channel 2", notes[1].value("channel", -1), 2);
+                CHECK_EQ("FR-3 semantics", "bass new note id n10", notes[1].value("id", ""), std::string("n10"));
+            } else {
+                CHECK_TRUE("FR-3 semantics", "bass add note size 2", false);
+            }
+        }
+    }
+    // resize_clip shorter keeps all events.
+    {
+        const json out = editWith("resize_shorter",
+            listOf(cmd("resize_clip", json{{"clipId", "c2"}, {"lengthTicks", 10}})));
+        if (out.is_object()) {
+            const json& clip = out["tracks"][0]["clips"][0];
+            CHECK_EQ("FR-3 semantics", "shorter clip keeps length 10", clip.value("lengthTicks", -1), 10);
+            CHECK_EQ("FR-3 semantics", "shorter clip keeps both notes", clip["notes"].size(), 2U);
+            CHECK_EQ("FR-3 semantics", "shorter clip keeps both controls", clip["controlEvents"].size(), 2U);
+        }
+    }
+    // resize_clip longer.
+    {
+        const json out = editWith("resize_longer",
+            listOf(cmd("resize_clip", json{{"clipId", "c2"}, {"lengthTicks", 5000}})));
+        if (out.is_object()) {
+            CHECK_EQ("FR-3 semantics", "longer clip length 5000", out["tracks"][0]["clips"][0].value("lengthTicks", -1), 5000);
+        }
+    }
+    // move_clip reorders clips: after adding c10 at tick 100, moving c2 to 5000 leaves c10 first.
+    {
+        const json out = editWith("move_clip_reorder", listOf(
+            cmd("add_clip", json{{"trackId", "t1"}, {"startTick", 100}, {"lengthTicks", 5}}),
+            cmd("move_clip", json{{"clipId", "c2"}, {"startTick", 5000}})));
+        if (out.is_object() && out["tracks"][0]["clips"].size() == 2U) {
+            CHECK_EQ("FR-3 semantics", "moved clip c2 now second", out["tracks"][0]["clips"][1].value("id", ""), std::string("c2"));
+            CHECK_EQ("FR-3 semantics", "moved clip c2 at 5000", out["tracks"][0]["clips"][1].value("startTick", -1), 5000);
+            CHECK_EQ("FR-3 semantics", "c10 first at tick 100", out["tracks"][0]["clips"][0].value("id", ""), std::string("c10"));
+        }
+    }
+    // add_clip at exact max tick with zero length allowed.
+    {
+        const json out = editWith("clip_max_tick",
+            listOf(cmd("add_clip", json{{"trackId", "t1"}, {"startTick", 268435455}, {"lengthTicks", 0}})));
+        if (out.is_object()) {
+            CHECK_EQ("FR-3 semantics", "add_clip at max tick accepted", out["tracks"][0]["clips"].size(), 2U);
+            CHECK_EQ("FR-3 semantics", "clip at max tick creates c10", out["tracks"][0]["clips"][1].value("id", ""), std::string("c10"));
+        }
+    }
+    // remove_track cascades clips/notes/controls/automation and does not recycle IDs.
+    {
+        const json out = editWith("remove_track_cascade", listOf(
+            cmd("add_automation_points", json{{"trackId", "t7"}, {"parameter", "gain"},
+                {"points", listOf(json{{"tick", 0}, {"value", 0.5}})}}),
+            cmd("remove_track", json{{"trackId", "t7"}})));
+        if (out.is_object()) {
+            CHECK_EQ("FR-3 semantics", "remove_track leaves one track", out["tracks"].size(), 1U);
+            CHECK_EQ("FR-3 semantics", "remove_track keeps nextId", out.value("nextId", -1), 11);
+        }
+    }
+    // remove_clip leaves track with no clips and does not recycle IDs.
+    {
+        const json out = editWith("remove_clip_cascade",
+            listOf(cmd("remove_clip", json{{"clipId", "c8"}})));
+        if (out.is_object() && out["tracks"].size() == 2U) {
+            CHECK_EQ("FR-3 semantics", "removed clip leaves tracking track", out["tracks"][1]["clips"].size(), 0U);
+            CHECK_EQ("FR-3 semantics", "remove_clip keeps nextId", out.value("nextId", -1), 10);
+        }
+    }
+    // set_note_velocity applies to all listed ids; remove_notes and remove_control_events accept multiple ids.
+    {
+        const json out = editWith("multi_set_velocity",
+            listOf(cmd("set_note_velocity", json{{"clipId", "c2"}, {"noteIds", json::array({"n3", "n4"})}, {"value", 50}})));
+        if (out.is_object()) {
+            const json& notes = out["tracks"][0]["clips"][0]["notes"];
+            CHECK_EQ("FR-3 semantics", "set velocity applies to first id", notes[0].value("velocity", -1), 50);
+            CHECK_EQ("FR-3 semantics", "set velocity applies to second id", notes[1].value("velocity", -1), 50);
+        }
+        const json out2 = editWith("remove_multi",
+            listOf(cmd("remove_notes", json{{"clipId", "c2"}, {"noteIds", json::array({"n3", "n4"})}})));
+        if (out2.is_object()) {
+            CHECK_EQ("FR-3 semantics", "remove both notes leaves none", out2["tracks"][0]["clips"][0]["notes"].size(), 0U);
+        }
+        const json out3 = editWith("remove_controls_multi",
+            listOf(cmd("remove_control_events", json{{"clipId", "c2"}, {"eventIds", json::array({"e5", "e6"})}})));
+        if (out3.is_object()) {
+            CHECK_EQ("FR-3 semantics", "remove both controls leaves none", out3["tracks"][0]["clips"][0]["controlEvents"].size(), 0U);
+        }
+    }
+    // move_notes with negative delta.
+    {
+        const json out = editWith("move_notes_negative",
+            listOf(cmd("move_notes", json{{"clipId", "c2"}, {"noteIds", json::array({"n4"})}, {"deltaTicks", -10}})));
+        if (out.is_object()) {
+            CHECK_EQ("FR-3 semantics", "negative move 480 -> 470", out["tracks"][0]["clips"][0]["notes"][1].value("startTick", -1), 470);
+        }
+    }
+    // set_control_event: change fields; change type clears old fields; type change requires new field; tick move re-sorts.
+    {
+        const json out = editWith("set_control_fields",
+            listOf(cmd("set_control_event", json{{"clipId", "c2"}, {"eventId", "e5"}, {"tick", 20}, {"channel", 3}, {"number", 64}, {"value", 127}})));
+        if (out.is_object()) {
+            const json& ce = out["tracks"][0]["clips"][0]["controlEvents"][0];
+            CHECK_EQ("FR-3 semantics", "set_control_event tick", ce.value("tick", -1), 20);
+            CHECK_EQ("FR-3 semantics", "set_control_event channel", ce.value("channel", -1), 3);
+            CHECK_EQ("FR-3 semantics", "set_control_event number", ce.value("number", -1), 64);
+            CHECK_EQ("FR-3 semantics", "set_control_event value", ce.value("value", -1), 127);
+        }
+        const json out2 = editWith("set_control_type_change",
+            listOf(cmd("set_control_event", json{{"clipId", "c2"}, {"eventId", "e5"}, {"type", "pitch_bend"}, {"value", 9000}})));
+        if (out2.is_object()) {
+            const json& ce = out2["tracks"][0]["clips"][0]["controlEvents"][0];
+            CHECK_EQ("FR-3 semantics", "type changed to pitch_bend", ce.value("type", ""), std::string("pitch_bend"));
+            CHECK_EQ("FR-3 semantics", "old number field cleared", ce.contains("number"), false);
+            CHECK_EQ("FR-3 semantics", "new value applied", ce.value("value", -1), 9000);
+        }
+        const json out3 = editWith("set_control_tick_reorder",
+            listOf(cmd("set_control_event", json{{"clipId", "c2"}, {"eventId", "e6"}, {"tick", 0}})));
+        if (out3.is_object()) {
+            const json& events = out3["tracks"][0]["clips"][0]["controlEvents"];
+            CHECK_EQ("FR-3 semantics", "re-sorted same tick: control_change first", events[0].value("type", ""), std::string("control_change"));
+            CHECK_EQ("FR-3 semantics", "re-sorted same tick: program_change second", events[1].value("type", ""), std::string("program_change"));
+        }
+    }
+    // add_control_events all five types; canonical order by type within same tick.
+    {
+        const json events = listOf(
+            json{{"tick", 50}, {"type", "control_change"}, {"channel", 1}, {"number", 10}, {"value", 20}},
+            json{{"tick", 50}, {"type", "program_change"}, {"channel", 1}, {"program", 30}},
+            json{{"tick", 50}, {"type", "pitch_bend"}, {"channel", 1}, {"value", 9000}},
+            json{{"tick", 50}, {"type", "poly_pressure"}, {"channel", 1}, {"number", 60}, {"value", 40}},
+            json{{"tick", 50}, {"type", "channel_pressure"}, {"channel", 1}, {"value", 50}});
+        const json out = editWith("add_controls_all_types",
+            listOf(cmd("add_control_events", json{{"clipId", "c2"}, {"events", events}})));
+        if (out.is_object()) {
+            std::vector<std::string> types;
+            for (const auto& ce : out["tracks"][0]["clips"][0]["controlEvents"]) types.push_back(ce.value("type", ""));
+            const std::vector<std::string> expected = {
+                "control_change", "control_change", "program_change", "pitch_bend", "poly_pressure", "channel_pressure", "program_change"};
+            CHECK_EQ("FR-3 semantics", "new controls inserted in canonical order", types, expected);
+            CHECK_EQ("FR-3 semantics", "new control ids follow add order",
+                     out["tracks"][0]["clips"][0]["controlEvents"][1].value("id", ""), std::string("e10"));
+        }
+    }
+    // Timeline upsert/remove/sort.
+    {
+        const json out = editWith("timeline_ops", listOf(
+            cmd("set_tempo", json{{"tick", 0}, {"microsecondsPerQuarter", 480000}}),
+            cmd("set_tempo", json{{"tick", 1920}, {"microsecondsPerQuarter", 300000}}),
+            cmd("remove_tempo", json{{"tick", 960}}),
+            cmd("set_time_signature", json{{"tick", 960}, {"numerator", 3}, {"denominator", 4}}),
+            cmd("set_time_signature", json{{"tick", 0}, {"numerator", 6}, {"denominator", 8}}),
+            cmd("set_key_signature", json{{"tick", 1920}, {"sharpsFlats", 2}, {"minor", true}}),
+            cmd("remove_key_signature", json{{"tick", 0}})));
+        if (out.is_object()) {
+            CHECK_EQ("FR-3 semantics", "tempo upsert + remove + append sorted", out["tempoMap"].size(), 2U);
+            CHECK_EQ("FR-3 semantics", "tempo tick 0 upsert", out["tempoMap"][0].value("microsecondsPerQuarter", -1), 480000);
+            CHECK_EQ("FR-3 semantics", "tempo tick 1920 appended", out["tempoMap"][1].value("tick", -1), 1920);
+            CHECK_EQ("FR-3 semantics", "time signatures two entries", out["timeSignatures"].size(), 2U);
+            CHECK_EQ("FR-3 semantics", "time sig tick 0 upsert", out["timeSignatures"][0].value("numerator", -1), 6);
+            CHECK_EQ("FR-3 semantics", "time sig tick 0 denominator", out["timeSignatures"][0].value("denominator", -1), 8);
+            CHECK_EQ("FR-3 semantics", "time sig appended at 960", out["timeSignatures"][1].value("tick", -1), 960);
+            CHECK_EQ("FR-3 semantics", "key signature tick 0 removed, 1920 kept", out["keySignatures"].size(), 1U);
+            if (out["keySignatures"].size() == 1U) {
+                CHECK_EQ("FR-3 semantics", "key signature 1920 sharps 2", out["keySignatures"][0].value("sharpsFlats", -99), 2);
+                CHECK_EQ("FR-3 semantics", "key signature 1920 minor true", out["keySignatures"][0].value("minor", false), true);
+            }
+        }
+    }
+    // Automation: lanes sorted by parameter; upsert same tick; set creates lane; remove points leaves lane; remove lane.
+    {
+        const json out = editWith("automation_ops", listOf(
+            cmd("add_automation_points", json{{"trackId", "t1"}, {"parameter", "pan"},
+                {"points", listOf(json{{"tick", 100}, {"value", -0.5}})}}),
+            cmd("add_automation_points", json{{"trackId", "t1"}, {"parameter", "gain"},
+                {"points", listOf(json{{"tick", 0}, {"value", 0.25}}, json{{"tick", 960}, {"value", 1.0}},
+                                  json{{"tick", 960}, {"value", 0.75}})}}),
+            cmd("set_automation_point", json{{"trackId", "t1"}, {"parameter", "gain"}, {"tick", 500}, {"value", 0.5}})));
+        if (out.is_object()) {
+            CHECK_EQ("FR-3 semantics", "automation lanes sorted gain then pan", out["tracks"][0]["automation"].size(), 2U);
+            if (out["tracks"][0]["automation"].size() == 2U) {
+                const json& gain = out["tracks"][0]["automation"][0];
+                const json& pan = out["tracks"][0]["automation"][1];
+                CHECK_EQ("FR-3 semantics", "gain lane first id a11", gain.value("id", ""), std::string("a11"));
+                CHECK_EQ("FR-3 semantics", "pan lane second id a10", pan.value("id", ""), std::string("a10"));
+                CHECK_EQ("FR-3 semantics", "gain points upsert + inserted", gain["points"].size(), 3U);
+                if (gain["points"].size() == 3U) {
+                    CHECK_EQ("FR-3 semantics", "gain point tick 0", gain["points"][0].value("tick", -1), 0);
+                    CHECK_EQ("FR-3 semantics", "gain point tick 500 set", gain["points"][1].value("tick", -1), 500);
+                    CHECK_EQ("FR-3 semantics", "gain point tick 500 value", gain["points"][1].value("value", -99.0), 0.5);
+                    CHECK_EQ("FR-3 semantics", "gain point tick 960 overwritten", gain["points"][2].value("value", -99.0), 0.75);
+                }
+            }
+        }
+        const json out2 = editWith("automation_set_creates",
+            listOf(cmd("set_automation_point", json{{"trackId", "t7"}, {"parameter", "pan"}, {"tick", 50}, {"value", 0.25}})));
+        if (out2.is_object()) {
+            CHECK_EQ("FR-3 semantics", "set_automation_point creates lane", out2["tracks"][1]["automation"].size(), 1U);
+            if (out2["tracks"][1]["automation"].size() == 1U) {
+                CHECK_EQ("FR-3 semantics", "created lane id a10", out2["tracks"][1]["automation"][0].value("id", ""), std::string("a10"));
+                CHECK_EQ("FR-3 semantics", "created lane parameter pan", out2["tracks"][1]["automation"][0].value("parameter", ""), std::string("pan"));
+            }
+        }
+        const json out3 = editWith("automation_remove_points_all", listOf(
+            cmd("add_automation_points", json{{"trackId", "t1"}, {"parameter", "gain"},
+                {"points", listOf(json{{"tick", 0}, {"value", 0.25}}, json{{"tick", 100}, {"value", 0.5}})}}),
+            cmd("remove_automation_points", json{{"trackId", "t1"}, {"parameter", "gain"}, {"ticks", json::array({0, 100})}})));
+        if (out3.is_object()) {
+            CHECK_EQ("FR-3 semantics", "removing all points leaves empty lane", out3["tracks"][0]["automation"].size(), 1U);
+            if (out3["tracks"][0]["automation"].size() == 1U) {
+                CHECK_EQ("FR-3 semantics", "lane points empty", out3["tracks"][0]["automation"][0]["points"].size(), 0U);
+            }
+        }
+        const json out4 = editWith("automation_remove_lane", listOf(
+            cmd("add_automation_points", json{{"trackId", "t1"}, {"parameter", "pan"},
+                {"points", listOf(json{{"tick", 100}, {"value", -0.5}})}}),
+            cmd("add_automation_points", json{{"trackId", "t1"}, {"parameter", "gain"},
+                {"points", listOf(json{{"tick", 0}, {"value", 0.25}})}}),
+            cmd("remove_automation_lane", json{{"trackId", "t1"}, {"parameter", "pan"}})));
+        if (out4.is_object()) {
+            CHECK_EQ("FR-3 semantics", "remove pan lane leaves gain", out4["tracks"][0]["automation"].size(), 1U);
+            if (out4["tracks"][0]["automation"].size() == 1U) {
+                CHECK_EQ("FR-3 semantics", "remaining lane is gain", out4["tracks"][0]["automation"][0].value("parameter", ""), std::string("gain"));
+            }
+            CHECK_EQ("FR-3 semantics", "removed lane sequence not recycled in nextId", out4.value("nextId", -1), 12);
+        }
+    }
+}
+
+void testCliEditCommandErrors() {
+    const fs::path basePath = gTmpDir / "err_base.json";
+    writeTextFile(basePath, kBaseV2);
+    const fs::path outPath = gTmpDir / "err_out.json";
+
+    auto expectFailure = [&](const std::string& name, const json& commands, const std::string& errNeedle) {
+        fs::remove(outPath);
+        const RunResult run = runEdit(name, basePath, commands, outPath);
+        const std::string group = "FR-3 command errors";
+        CHECK_TRUE(group, name + ": non-zero exit", run.exitCode != 0);
+        CHECK_TRUE(group, name + ": error prefix on stderr", run.err.rfind("error:", 0) == 0);
+        CHECK_TRUE(group, name + ": stderr mentions " + errNeedle,
+                   errNeedle.empty() || run.err.find(errNeedle) != std::string::npos);
+        CHECK_TRUE(group, name + ": no output file", !fs::exists(outPath));
+        CHECK_EQ(group, name + ": stdout empty", run.out, std::string());
+    };
+
+    // --- ids and references ---
+    expectFailure("remove_track missing", json::array({json{{"op", "remove_track"}, {"args", {{"trackId", "t999"}}}}}), "t999");
+    expectFailure("remove_clip missing", json::array({json{{"op", "remove_clip"}, {"args", {{"clipId", "c999"}}}}}), "c999");
+    expectFailure("add_clip missing track", json::array({json{{"op", "add_clip"}, {"args", {{"trackId", "t999"}, {"startTick", 0}, {"lengthTicks", 10}}}}}), "t999");
+    expectFailure("add_notes missing clip", json::array({json{{"op", "add_notes"}, {"args", {{"clipId", "c999"}, {"notes", json::array({json{{"pitch", 60}, {"velocity", 100}, {"startTick", 0}, {"durationTicks", 10}}})}}}}}), "c999");
+    expectFailure("remove_notes missing note", json::array({json{{"op", "remove_notes"}, {"args", {{"clipId", "c2"}, {"noteIds", json::array({"n99"})}}}}}), "n99");
+    expectFailure("remove_notes note in other clip", json::array({json{{"op", "remove_notes"}, {"args", {{"clipId", "c8"}, {"noteIds", json::array({"n3"})}}}}}), "n3");
+    expectFailure("remove_control_events missing", json::array({json{{"op", "remove_control_events"}, {"args", {{"clipId", "c2"}, {"eventIds", json::array({"e99"})}}}}}), "e99");
+    expectFailure("remove_control_events other clip", json::array({json{{"op", "remove_control_events"}, {"args", {{"clipId", "c8"}, {"eventIds", json::array({"e5"})}}}}}), "e5");
+    expectFailure("set_control_event missing", json::array({json{{"op", "set_control_event"}, {"args", {{"clipId", "c2"}, {"eventId", "e99"}, {"value", 10}}}}}), "e99");
+    expectFailure("set_track_name missing track", json::array({json{{"op", "set_track_name"}, {"args", {{"trackId", "t99"}, {"name", "X"}}}}}), "t99");
+    expectFailure("set_track_channel missing track", json::array({json{{"op", "set_track_channel"}, {"args", {{"trackId", "t99"}, {"channel", 1}}}}}), "t99");
+    expectFailure("move_notes missing note", json::array({json{{"op", "move_notes"}, {"args", {{"clipId", "c2"}, {"noteIds", json::array({"n99"})}, {"deltaTicks", 1}}}}}), "n99");
+    expectFailure("set_note_velocity missing note", json::array({json{{"op", "set_note_velocity"}, {"args", {{"clipId", "c2"}, {"noteIds", json::array({"n99"})}, {"value", 50}}}}}), "n99");
+    expectFailure("set_note_duration missing note", json::array({json{{"op", "set_note_duration"}, {"args", {{"clipId", "c2"}, {"noteIds", json::array({"n99"})}, {"durationTicks", 10}}}}}), "n99");
+    expectFailure("add_automation missing track", json::array({json{{"op", "add_automation_points"}, {"args", {{"trackId", "t99"}, {"parameter", "gain"}, {"points", json::array()}}}}}), "t99");
+    expectFailure("remove_automation_lane missing", json::array({json{{"op", "remove_automation_lane"}, {"args", {{"trackId", "t1"}, {"parameter", "pan"}}}}}), "");
+
+    // --- value ranges (core validation) ---
+    expectFailure("add_track name empty", json::array({json{{"op", "add_track"}, {"args", {{"name", ""}}}}}), "");
+    expectFailure("add_track channel 16", json::array({json{{"op", "add_track"}, {"args", {{"name", "X"}, {"channel", 16}}}}}), "");
+    expectFailure("add_track pan 2", json::array({json{{"op", "add_track"}, {"args", {{"name", "X"}, {"pan", 2.0}}}}}), "");
+    expectFailure("add_track instrument id empty", json::array({json{{"op", "add_track"}, {"args", {{"name", "X"}, {"instrument", {{"id", ""}, {"preset", "default"}}}}}}}), "");
+    expectFailure("add_track instrument preset empty", json::array({json{{"op", "add_track"}, {"args", {{"name", "X"}, {"instrument", {{"id", "builtin.synth"}, {"preset", ""}}}}}}}), "");
+    expectFailure("set_track_name empty", json::array({json{{"op", "set_track_name"}, {"args", {{"trackId", "t1"}, {"name", ""}}}}}), "");
+    expectFailure("set_track_channel 16", json::array({json{{"op", "set_track_channel"}, {"args", {{"trackId", "t1"}, {"channel", 16}}}}}), "");
+    expectFailure("set_track_instrument empty id", json::array({json{{"op", "set_track_instrument"}, {"args", {{"trackId", "t1"}, {"instrument", {{"id", ""}, {"preset", "default"}}}}}}}), "");
+    expectFailure("set_track_instrument empty preset", json::array({json{{"op", "set_track_instrument"}, {"args", {{"trackId", "t1"}, {"instrument", {{"id", "x"}, {"preset", ""}}}}}}}), "");
+    expectFailure("set_track_pan -1.1", json::array({json{{"op", "set_track_pan"}, {"args", {{"trackId", "t1"}, {"value", -1.1}}}}}), "");
+    expectFailure("set_track_pan 1.1", json::array({json{{"op", "set_track_pan"}, {"args", {{"trackId", "t1"}, {"value", 1.1}}}}}), "");
+    expectFailure("add_clip negative start", json::array({json{{"op", "add_clip"}, {"args", {{"trackId", "t1"}, {"startTick", -1}, {"lengthTicks", 10}}}}}), "");
+    expectFailure("add_clip negative length", json::array({json{{"op", "add_clip"}, {"args", {{"trackId", "t1"}, {"startTick", 0}, {"lengthTicks", -1}}}}}), "");
+    expectFailure("add_clip overflow", json::array({json{{"op", "add_clip"}, {"args", {{"trackId", "t1"}, {"startTick", 268435455}, {"lengthTicks", 1}}}}}), "");
+    expectFailure("move_clip negative", json::array({json{{"op", "move_clip"}, {"args", {{"clipId", "c2"}, {"startTick", -1}}}}}), "");
+    expectFailure("move_clip overflow", json::array({json{{"op", "move_clip"}, {"args", {{"clipId", "c2"}, {"startTick", 268435000}}}}}), "");
+    expectFailure("resize_clip negative", json::array({json{{"op", "resize_clip"}, {"args", {{"clipId", "c2"}, {"lengthTicks", -1}}}}}), "");
+    expectFailure("resize_clip overflow", json::array({json{{"op", "resize_clip"}, {"args", {{"clipId", "c2"}, {"lengthTicks", 268435400}}}}}), "");
+    expectFailure("add_notes pitch 128", json::array({json{{"op", "add_notes"}, {"args", {{"clipId", "c2"}, {"notes", json::array({json{{"pitch", 128}, {"velocity", 100}, {"startTick", 0}, {"durationTicks", 10}}})}}}}}), "");
+    expectFailure("add_notes velocity 0", json::array({json{{"op", "add_notes"}, {"args", {{"clipId", "c2"}, {"notes", json::array({json{{"pitch", 60}, {"velocity", 0}, {"startTick", 0}, {"durationTicks", 10}}})}}}}}), "");
+    expectFailure("add_notes velocity 128", json::array({json{{"op", "add_notes"}, {"args", {{"clipId", "c2"}, {"notes", json::array({json{{"pitch", 60}, {"velocity", 128}, {"startTick", 0}, {"durationTicks", 10}}})}}}}}), "");
+    expectFailure("add_notes channel 16", json::array({json{{"op", "add_notes"}, {"args", {{"clipId", "c2"}, {"notes", json::array({json{{"pitch", 60}, {"velocity", 100}, {"channel", 16}, {"startTick", 0}, {"durationTicks", 10}}})}}}}}), "");
+    expectFailure("add_notes negative start", json::array({json{{"op", "add_notes"}, {"args", {{"clipId", "c2"}, {"notes", json::array({json{{"pitch", 60}, {"velocity", 100}, {"startTick", -1}, {"durationTicks", 10}}})}}}}}), "");
+    expectFailure("add_notes negative duration", json::array({json{{"op", "add_notes"}, {"args", {{"clipId", "c2"}, {"notes", json::array({json{{"pitch", 60}, {"velocity", 100}, {"startTick", 0}, {"durationTicks", -1}}})}}}}}), "");
+    expectFailure("add_notes abs overflow", json::array({json{{"op", "add_notes"}, {"args", {{"clipId", "c2"}, {"notes", json::array({json{{"pitch", 60}, {"velocity", 100}, {"startTick", 268435400}, {"durationTicks", 100}}})}}}}}), "");
+    expectFailure("move_notes negative result", json::array({json{{"op", "move_notes"}, {"args", {{"clipId", "c2"}, {"noteIds", json::array({"n3"})}, {"deltaTicks", -1}}}}}), "");
+    expectFailure("set_note_velocity 128", json::array({json{{"op", "set_note_velocity"}, {"args", {{"clipId", "c2"}, {"noteIds", json::array({"n3"})}, {"value", 128}}}}}), "");
+    expectFailure("set_note_velocity 0", json::array({json{{"op", "set_note_velocity"}, {"args", {{"clipId", "c2"}, {"noteIds", json::array({"n3"})}, {"value", 0}}}}}), "");
+    expectFailure("set_note_duration negative", json::array({json{{"op", "set_note_duration"}, {"args", {{"clipId", "c2"}, {"noteIds", json::array({"n3"})}, {"durationTicks", -1}}}}}), "");
+    expectFailure("set_note_duration overflow", json::array({json{{"op", "set_note_duration"}, {"args", {{"clipId", "c2"}, {"noteIds", json::array({"n3"})}, {"durationTicks", 268435455}}}}}), "");
+
+    // --- control event required fields per type & ranges ---
+    auto controlError = [&](const std::string& name, const json& event, const std::string& needle) {
+        expectFailure(name, json::array({json{{"op", "add_control_events"}, {"args", {{"clipId", "c2"}, {"events", json::array({event})}}}}}), needle);
+    };
+    controlError("cc missing number", {{"tick", 0}, {"type", "control_change"}, {"channel", 0}, {"value", 5}}, "");
+    controlError("cc missing value", {{"tick", 0}, {"type", "control_change"}, {"channel", 0}, {"number", 7}}, "");
+    controlError("program missing program", {{"tick", 0}, {"type", "program_change"}, {"channel", 0}}, "");
+    controlError("pitch_bend missing value", {{"tick", 0}, {"type", "pitch_bend"}, {"channel", 0}}, "");
+    controlError("poly_pressure missing number", {{"tick", 0}, {"type", "poly_pressure"}, {"channel", 0}, {"value", 5}}, "");
+    controlError("poly_pressure missing value", {{"tick", 0}, {"type", "poly_pressure"}, {"channel", 0}, {"number", 5}}, "");
+    controlError("channel_pressure missing value", {{"tick", 0}, {"type", "channel_pressure"}, {"channel", 0}}, "");
+    controlError("event missing tick", {{"type", "channel_pressure"}, {"channel", 0}, {"value", 5}}, "");
+    controlError("event missing type", {{"tick", 0}, {"channel", 0}, {"value", 5}}, "");
+    controlError("event missing channel", {{"tick", 0}, {"type", "channel_pressure"}, {"value", 5}}, "");
+    controlError("event unknown type", {{"tick", 0}, {"type", "bogus"}, {"channel", 0}, {"value", 5}}, "bogus");
+    controlError("event channel 16", {{"tick", 0}, {"type", "channel_pressure"}, {"channel", 16}, {"value", 5}}, "");
+    controlError("event tick negative", {{"tick", -1}, {"type", "channel_pressure"}, {"channel", 0}, {"value", 5}}, "");
+    controlError("event tick abs overflow", {{"tick", 268435400}, {"type", "channel_pressure"}, {"channel", 0}, {"value", 5}}, "");
+    controlError("cc number 128", {{"tick", 0}, {"type", "control_change"}, {"channel", 0}, {"number", 128}, {"value", 5}}, "");
+    controlError("cc value 128", {{"tick", 0}, {"type", "control_change"}, {"channel", 0}, {"number", 7}, {"value", 128}}, "");
+    controlError("program 128", {{"tick", 0}, {"type", "program_change"}, {"channel", 0}, {"program", 128}}, "");
+    controlError("pitch_bend 16384", {{"tick", 0}, {"type", "pitch_bend"}, {"channel", 0}, {"value", 16384}}, "");
+    controlError("pitch_bend -1", {{"tick", 0}, {"type", "pitch_bend"}, {"channel", 0}, {"value", -1}}, "");
+    controlError("poly_pressure number 128", {{"tick", 0}, {"type", "poly_pressure"}, {"channel", 0}, {"number", 128}, {"value", 5}}, "");
+    controlError("poly_pressure value 128", {{"tick", 0}, {"type", "poly_pressure"}, {"channel", 0}, {"number", 60}, {"value", 128}}, "");
+    controlError("channel_pressure value 128", {{"tick", 0}, {"type", "channel_pressure"}, {"channel", 0}, {"value", 128}}, "");
+    expectFailure("set_control_event unknown type", json::array({json{{"op", "set_control_event"}, {"args", {{"clipId", "c2"}, {"eventId", "e5"}, {"type", "bogus"}}}}}), "bogus");
+    expectFailure("set_control_event value 128", json::array({json{{"op", "set_control_event"}, {"args", {{"clipId", "c2"}, {"eventId", "e5"}, {"value", 128}}}}}), "");
+    expectFailure("set_control_event type change missing value", json::array({json{{"op", "set_control_event"}, {"args", {{"clipId", "c2"}, {"eventId", "e5"}, {"type", "pitch_bend"}}}}}), "");
+    expectFailure("set_control_event type change missing program", json::array({json{{"op", "set_control_event"}, {"args", {{"clipId", "c2"}, {"eventId", "e5"}, {"type", "program_change"}}}}}), "");
+    expectFailure("set_control_event type change missing number", json::array({json{{"op", "set_control_event"}, {"args", {{"clipId", "c2"}, {"eventId", "e6"}, {"type", "control_change"}}}}}), "");
+    expectFailure("set_control_event tick negative", json::array({json{{"op", "set_control_event"}, {"args", {{"clipId", "c2"}, {"eventId", "e5"}, {"tick", -1}}}}}), "");
+    expectFailure("set_control_event tick overflow", json::array({json{{"op", "set_control_event"}, {"args", {{"clipId", "c2"}, {"eventId", "e5"}, {"tick", 268435455}}}}}), "");
+
+    // --- timeline errors ---
+    expectFailure("set_tempo tick -1", json::array({json{{"op", "set_tempo"}, {"args", {{"tick", -1}, {"microsecondsPerQuarter", 500000}}}}}), "");
+    expectFailure("set_tempo tick max+1", json::array({json{{"op", "set_tempo"}, {"args", {{"tick", 268435456}, {"microsecondsPerQuarter", 500000}}}}}), "");
+    expectFailure("set_tempo value 0", json::array({json{{"op", "set_tempo"}, {"args", {{"tick", 0}, {"microsecondsPerQuarter", 0}}}}}), "");
+    expectFailure("set_tempo value too big", json::array({json{{"op", "set_tempo"}, {"args", {{"tick", 0}, {"microsecondsPerQuarter", 16777216}}}}}), "");
+    expectFailure("remove_tempo tick 0", json::array({json{{"op", "remove_tempo"}, {"args", {{"tick", 0}}}}}), "");
+    expectFailure("remove_tempo missing tick", json::array({json{{"op", "remove_tempo"}, {"args", {{"tick", 5}}}}}), "");
+    expectFailure("set_time_signature numerator 0", json::array({json{{"op", "set_time_signature"}, {"args", {{"tick", 0}, {"numerator", 0}, {"denominator", 4}}}}}), "");
+    expectFailure("set_time_signature numerator 256", json::array({json{{"op", "set_time_signature"}, {"args", {{"tick", 0}, {"numerator", 256}, {"denominator", 4}}}}}), "");
+    expectFailure("set_time_signature denominator 3", json::array({json{{"op", "set_time_signature"}, {"args", {{"tick", 0}, {"numerator", 4}, {"denominator", 3}}}}}), "");
+    expectFailure("set_time_signature denominator 65536", json::array({json{{"op", "set_time_signature"}, {"args", {{"tick", 0}, {"numerator", 4}, {"denominator", 65536}}}}}), "");
+    expectFailure("set_time_signature tick negative", json::array({json{{"op", "set_time_signature"}, {"args", {{"tick", -1}, {"numerator", 4}, {"denominator", 4}}}}}), "");
+    expectFailure("remove_time_signature tick 0", json::array({json{{"op", "remove_time_signature"}, {"args", {{"tick", 0}}}}}), "");
+    expectFailure("remove_time_signature missing tick", json::array({json{{"op", "remove_time_signature"}, {"args", {{"tick", 5}}}}}), "");
+    // time signature 960 does not exist in base; setting then removing is in the success test. Removing a missing tick here:
+    expectFailure("remove_time_signature 960 missing", json::array({json{{"op", "remove_time_signature"}, {"args", {{"tick", 960}}}}}), "");
+    expectFailure("set_key_signature 8", json::array({json{{"op", "set_key_signature"}, {"args", {{"tick", 0}, {"sharpsFlats", 8}, {"minor", false}}}}}), "");
+    expectFailure("set_key_signature -8", json::array({json{{"op", "set_key_signature"}, {"args", {{"tick", 0}, {"sharpsFlats", -8}, {"minor", false}}}}}), "");
+    expectFailure("set_key_signature tick negative", json::array({json{{"op", "set_key_signature"}, {"args", {{"tick", -1}, {"sharpsFlats", 0}, {"minor", false}}}}}), "");
+    expectFailure("remove_key_signature missing", json::array({json{{"op", "remove_key_signature"}, {"args", {{"tick", 5}}}}}), "");
+
+    // --- automation errors ---
+    expectFailure("automation unknown parameter", json::array({json{{"op", "add_automation_points"}, {"args", {{"trackId", "t1"}, {"parameter", "volume"}, {"points", json::array({json{{"tick", 0}, {"value", 1.0}}})}}}}}), "");
+    expectFailure("automation tick negative", json::array({json{{"op", "add_automation_points"}, {"args", {{"trackId", "t1"}, {"parameter", "gain"}, {"points", json::array({json{{"tick", -1}, {"value", 1.0}}})}}}}}), "");
+    expectFailure("automation tick max+1", json::array({json{{"op", "add_automation_points"}, {"args", {{"trackId", "t1"}, {"parameter", "gain"}, {"points", json::array({json{{"tick", 268435456}, {"value", 1.0}}})}}}}}), "");
+    expectFailure("automation set unknown parameter", json::array({json{{"op", "set_automation_point"}, {"args", {{"trackId", "t1"}, {"parameter", "vol"}, {"tick", 0}, {"value", 1.0}}}}}), "");
+    expectFailure("automation remove points missing tick", json::array({
+        json{{"op", "add_automation_points"}, {"args", {{"trackId", "t1"}, {"parameter", "gain"}, {"points", json::array({json{{"tick", 0}, {"value", 0.5}}})}}}},
+        json{{"op", "remove_automation_points"}, {"args", {{"trackId", "t1"}, {"parameter", "gain"}, {"ticks", json::array({5})}}}}}), "");
+    expectFailure("automation remove lane missing", json::array({json{{"op", "remove_automation_lane"}, {"args", {{"trackId", "t1"}, {"parameter", "gain"}}}}}), "");
+
+    // --- command JSON schema errors ---
+    expectFailure("unknown op", json::array({json{{"op", "bogus"}, {"args", json::object()}}}), "bogus");
+    expectFailure("missing args", json::array({json{{"op", "add_track"}}}), "");
+    expectFailure("args not object", json::array({json{{"op", "add_track"}, {"args", json::array()}}}), "");
+    expectFailure("missing name", json::array({json{{"op", "add_track"}, {"args", json::object()}}}), "");
+    expectFailure("missing name in set_track_name", json::array({json{{"op", "set_track_name"}, {"args", {{"trackId", "t1"}}}}}), "");
+    expectFailure("missing value in set_track_gain", json::array({json{{"op", "set_track_gain"}, {"args", {{"trackId", "t1"}}}}}), "");
+    expectFailure("gain string type", json::array({json{{"op", "set_track_gain"}, {"args", {{"trackId", "t1"}, {"value", "x"}}}}}), "");
+    expectFailure("mute non-bool", json::array({json{{"op", "set_track_mute"}, {"args", {{"trackId", "t1"}, {"value", 1}}}}}), "");
+    expectFailure("add_clip missing startTick", json::array({json{{"op", "add_clip"}, {"args", {{"trackId", "t1"}, {"lengthTicks", 10}}}}}), "");
+    expectFailure("add_clip missing lengthTicks", json::array({json{{"op", "add_clip"}, {"args", {{"trackId", "t1"}, {"startTick", 0}}}}}), "");
+    expectFailure("move_clip missing startTick", json::array({json{{"op", "move_clip"}, {"args", {{"clipId", "c2"}}}}}), "");
+    expectFailure("resize_clip missing lengthTicks", json::array({json{{"op", "resize_clip"}, {"args", {{"clipId", "c2"}}}}}), "");
+    expectFailure("add_notes missing pitch", json::array({json{{"op", "add_notes"}, {"args", {{"clipId", "c2"}, {"notes", json::array({json{{"velocity", 100}, {"startTick", 0}, {"durationTicks", 10}}})}}}}}), "");
+    expectFailure("add_notes missing velocity", json::array({json{{"op", "add_notes"}, {"args", {{"clipId", "c2"}, {"notes", json::array({json{{"pitch", 60}, {"startTick", 0}, {"durationTicks", 10}}})}}}}}), "");
+    expectFailure("add_notes missing startTick", json::array({json{{"op", "add_notes"}, {"args", {{"clipId", "c2"}, {"notes", json::array({json{{"pitch", 60}, {"velocity", 100}, {"durationTicks", 10}}})}}}}}), "");
+    expectFailure("add_notes missing durationTicks", json::array({json{{"op", "add_notes"}, {"args", {{"clipId", "c2"}, {"notes", json::array({json{{"pitch", 60}, {"velocity", 100}, {"startTick", 0}}})}}}}}), "");
+    expectFailure("notes not array", json::array({json{{"op", "add_notes"}, {"args", {{"clipId", "c2"}, {"notes", json::object()}}}}}), "");
+    expectFailure("noteIds not array", json::array({json{{"op", "remove_notes"}, {"args", {{"clipId", "c2"}, {"noteIds", "n3"}}}}}), "");
+    expectFailure("eventIds not array", json::array({json{{"op", "remove_control_events"}, {"args", {{"clipId", "c2"}, {"eventIds", "e5"}}}}}), "");
+    expectFailure("events not array", json::array({json{{"op", "add_control_events"}, {"args", {{"clipId", "c2"}, {"events", json::object()}}}}}), "");
+    expectFailure("add_automation missing points", json::array({json{{"op", "add_automation_points"}, {"args", {{"trackId", "t1"}, {"parameter", "gain"}}}}}), "");
+    expectFailure("add_automation point missing tick", json::array({json{{"op", "add_automation_points"}, {"args", {{"trackId", "t1"}, {"parameter", "gain"}, {"points", json::array({json{{"value", 1.0}}})}}}}}), "");
+    expectFailure("add_automation point missing value", json::array({json{{"op", "add_automation_points"}, {"args", {{"trackId", "t1"}, {"parameter", "gain"}, {"points", json::array({json{{"tick", 0}}})}}}}}), "");
+    expectFailure("add_automation value string", json::array({json{{"op", "add_automation_points"}, {"args", {{"trackId", "t1"}, {"parameter", "gain"}, {"points", json::array({json{{"tick", 0}, {"value", "x"}}})}}}}}), "");
+    expectFailure("set_tempo missing value", json::array({json{{"op", "set_tempo"}, {"args", {{"tick", 0}}}}}), "");
+    expectFailure("set_key_signature minor non-bool", json::array({json{{"op", "set_key_signature"}, {"args", {{"tick", 0}, {"sharpsFlats", 0}, {"minor", 0}}}}}), "");
+
+    // --- batch atomicity: a failing command midway rejects the whole batch ---
+    {
+        const json batch = json::array({
+            json{{"op", "add_track"}, {"args", {{"name", "Temp"}}}},
+            json{{"op", "set_track_gain"}, {"args", {{"trackId", "t1"}, {"value", 0.5}}}},
+            json{{"op", "set_track_gain"}, {"args", {{"trackId", "t999"}, {"value", 0.5}}}},
+        });
+        fs::remove(outPath);
+        const RunResult run = runEdit("batch_mid_failure", basePath, batch, outPath);
+        CHECK_TRUE("FR-2 transaction", "batch failing midway non-zero", run.exitCode != 0);
+        CHECK_TRUE("FR-2 transaction", "batch failing midway stderr error", run.err.rfind("error:", 0) == 0);
+        CHECK_TRUE("FR-2 transaction", "batch failing midway no output file", !fs::exists(outPath));
+        // Existing output file is untouched when the batch fails.
+        writeTextFile(outPath, "SENTINEL");
+        const RunResult run2 = runEdit("batch_mid_failure", basePath, batch, outPath);
+        CHECK_TRUE("FR-2 transaction", "failing batch with existing output non-zero", run2.exitCode != 0);
+        CHECK_EQ("FR-2 transaction", "existing output untouched on batch failure", readTextFile(outPath), std::string("SENTINEL"));
+        fs::remove(outPath);
+    }
+}
+
+void testCliEditCommandFileErrors() {
+    const fs::path basePath = gTmpDir / "cf_base.json";
+    writeTextFile(basePath, kBaseV2);
+    const fs::path outPath = gTmpDir / "cf_out.json";
+
+    struct Case {
+        const char* name;
+        const char* text;
+    };
+    const std::vector<Case> cases = {
+        {"invalid json", "{ not json"},
+        {"root not object", "[]"},
+        {"missing schema", "{\"baseVersion\":0,\"commands\":[]}"},
+        {"schema 0", "{\"schema\":0,\"baseVersion\":0,\"commands\":[]}"},
+        {"schema 2", "{\"schema\":2,\"baseVersion\":0,\"commands\":[]}"},
+        {"schema string", "{\"schema\":\"1\",\"baseVersion\":0,\"commands\":[]}"},
+        {"schema float", "{\"schema\":1.0,\"baseVersion\":0,\"commands\":[]}"},
+        {"baseVersion missing", "{\"schema\":1,\"commands\":[]}"},
+        {"baseVersion negative", "{\"schema\":1,\"baseVersion\":-1,\"commands\":[]}"},
+        {"baseVersion float", "{\"schema\":1,\"baseVersion\":1.5,\"commands\":[]}"},
+        {"baseVersion string", "{\"schema\":1,\"baseVersion\":\"0\",\"commands\":[]}"},
+        {"baseVersion null", "{\"schema\":1,\"baseVersion\":null,\"commands\":[]}"},
+        {"baseVersion bool", "{\"schema\":1,\"baseVersion\":true,\"commands\":[]}"},
+        {"baseVersion mismatch 1", "{\"schema\":1,\"baseVersion\":1,\"commands\":[]}"},
+        {"baseVersion mismatch 5", "{\"schema\":1,\"baseVersion\":5,\"commands\":[]}"},
+        {"missing commands", "{\"schema\":1,\"baseVersion\":0}"},
+        {"commands not array", "{\"schema\":1,\"baseVersion\":0,\"commands\":{}}"},
+        {"command element not object", "{\"schema\":1,\"baseVersion\":0,\"commands\":[42]}"},
+        {"command missing op", "{\"schema\":1,\"baseVersion\":0,\"commands\":[{\"args\":{}}]}"},
+        {"command op non-string", "{\"schema\":1,\"baseVersion\":0,\"commands\":[{\"op\":7,\"args\":{}}]}"},
+        {"number overflow", "{\"schema\":1,\"baseVersion\":0,\"commands\":[{\"op\":\"set_track_gain\",\"args\":{\"trackId\":\"t1\",\"value\":1e400}}]}"},
+    };
+    for (const auto& c : cases) {
+        fs::remove(outPath);
+        const RunResult run = runEditText("cf_error", basePath, c.text, outPath);
+        const std::string group = "FR-5 command file errors";
+        CHECK_TRUE(group, std::string(c.name) + ": non-zero exit", run.exitCode != 0);
+        CHECK_TRUE(group, std::string(c.name) + ": error on stderr", run.err.rfind("error:", 0) == 0);
+        CHECK_EQ(group, std::string(c.name) + ": stdout empty", run.out, std::string());
+        CHECK_TRUE(group, std::string(c.name) + ": no output file", !fs::exists(outPath));
+    }
+    // baseVersion mismatch message mentions the versions.
+    {
+        const RunResult run = runEditText("cf_bv", basePath, "{\"schema\":1,\"baseVersion\":5,\"commands\":[]}", outPath);
+        CHECK_TRUE("FR-5 command file errors", "baseVersion mismatch reports version",
+                   run.err.find("baseVersion 5") != std::string::npos &&
+                       run.err.find("version 0") != std::string::npos);
+    }
+    // Missing command file / project files give clean errors.
+    {
+        fs::remove(outPath);
+        const fs::path missingCmd = gTmpDir / "does_not_exist_cmds.json";
+        fs::remove(missingCmd);
+        const RunResult run = runCli({"edit", basePath.string(), missingCmd.string(), outPath.string()});
+        CHECK_TRUE("FR-5 command file errors", "missing command file non-zero", run.exitCode != 0);
+        CHECK_TRUE("FR-5 command file errors", "missing command file error prefix",
+                   run.err.rfind("error:", 0) == 0);
+        CHECK_TRUE("FR-5 command file errors", "missing command file no output", !fs::exists(outPath));
+        const fs::path missingProj = gTmpDir / "does_not_exist_proj.json";
+        fs::remove(missingProj);
+        const RunResult run2 = runEdit("missing_proj", missingProj, json::array(), outPath);
+        CHECK_TRUE("FR-5 command file errors", "missing project file non-zero", run2.exitCode != 0);
+        CHECK_TRUE("FR-5 command file errors", "missing project file error prefix",
+                   run2.err.rfind("error:", 0) == 0);
+        CHECK_TRUE("FR-5 command file errors", "missing project file no output", !fs::exists(outPath));
+    }
+    // Unknown top-level/command fields are tolerated.
+    {
+        fs::remove(outPath);
+        const RunResult run = runEditText(
+            "cf_unknown_fields", basePath,
+            "{\"schema\":1,\"baseVersion\":0,\"extra\":1,\"commands\":[{\"op\":\"add_track\",\"args\":{\"name\":\"X\",\"future\":1},\"note\":\"ok\"}]}",
+            outPath);
+        CHECK_EQ("FR-5 command file errors", "unknown command-file fields ignored", run.exitCode, 0);
+        CHECK_EQ("FR-5 command file errors", "unknown fields summary", run.out,
+                 std::string("tracks=3 notes=3 controlEvents=2 created=t10\n"));
+    }
+    // Invalid project file passed to edit: non-zero, no output.
+    {
+        const fs::path badProj = gTmpDir / "cf_bad_proj.json";
+        writeTextFile(badProj, "{\"format\":\"daw.project\",\"version\":2}");
+        fs::remove(outPath);
+        const RunResult run = runEdit("bad_proj", badProj, json::array(), outPath);
+        CHECK_TRUE("FR-5 command file errors", "invalid project edit non-zero", run.exitCode != 0);
+        CHECK_TRUE("FR-5 command file errors", "invalid project edit error prefix",
+                   run.err.rfind("error:", 0) == 0);
+        CHECK_TRUE("FR-5 command file errors", "invalid project edit no output", !fs::exists(outPath));
+    }
+}
+
+// ---------- FR-8 real file round trip: testdata/midi/鸟之诗.mid ----------
+
+void testRealMidiFileRoundTrip() {
+    const fs::path realMid = fs::current_path() / "testdata" / "midi" / fs::path(u8"鸟之诗.mid");
+    if (!fs::exists(realMid)) {
+        CHECK_TRUE("FR-8 real file", "testdata/midi/鸟之诗.mid exists (run from repo root)", false);
+        return;
+    }
+    const fs::path json1 = gTmpDir / "real_1.json";
+    const fs::path mid2 = gTmpDir / "real_2.mid";
+    const fs::path json2 = gTmpDir / "real_2.json";
+    const fs::path mid3 = gTmpDir / "real_3.mid";
+    const fs::path json3 = gTmpDir / "real_3.json";
+    for (const auto& p : {json1, mid2, json2, mid3, json3}) fs::remove(p);
+
+    const RunResult r1 = runCli({"midi2json", realMid.string(), json1.string()});
+    CHECK_EQ("FR-8 real file", "midi2json real file exit 0", r1.exitCode, 0);
+    CHECK_TRUE("FR-8 real file", "midi2json real file writes JSON", fs::exists(json1));
+    CHECK_TRUE("FR-8 real file", "midi2json real file reports counts",
+               r1.out.find("tracks=3") != std::string::npos &&
+                   r1.out.find("notes=1027") != std::string::npos &&
+                   r1.out.find("controlEvents=146") != std::string::npos);
+    CHECK_TRUE("FR-8 real file", "midi2json real file warns about dropped meta on stderr",
+               r1.err.find("warning:") != std::string::npos);
+    if (!fs::exists(json1)) return;
+    const std::string text1 = readTextFile(json1);
+    const json parsed1 = parseJsonOrNull(text1);
+    CHECK_EQ("FR-8 real file", "real file JSON version 2", parsed1.value("version", -1), 2);
+    CHECK_EQ("FR-8 real file", "real file three tracks", parsed1["tracks"].size(), 3U);
+    CHECK_EQ("FR-8 real file", "real file three clips (one per track)", [&]() {
+                 size_t n = 0;
+                 for (const auto& t : parsed1["tracks"]) n += t["clips"].size();
+                 return n;
+             }(), 3U);
+
+    // show exact summary on the real file.
+    const RunResult showRun = runCli({"show", json1.string()});
+    CHECK_EQ("FR-8 real file", "show real file exit 0", showRun.exitCode, 0);
+    CHECK_EQ("FR-8 real file", "show real file exact line", showRun.out,
+             std::string("ppq=960 tracks=3 clips=3 notes=1027 controlEvents=146\n"));
+
+    // notes / controls on clips from the real file.
+    // Track 1 clip c2: 255 notes, tick-relative, first id n3.
+    const RunResult notesC2 = runCli({"notes", json1.string(), "c2"});
+    CHECK_EQ("FR-8 real file", "notes c2 exit 0", notesC2.exitCode, 0);
+    const json notesC2Parsed = parseJsonOrNull(notesC2.out);
+    CHECK_TRUE("FR-8 real file", "notes c2 parses as array", notesC2Parsed.is_array());
+    if (notesC2Parsed.is_array() && !notesC2Parsed.empty()) {
+        CHECK_EQ("FR-8 real file", "notes c2 count 255", notesC2Parsed.size(), 255U);
+        CHECK_EQ("FR-8 real file", "notes c2 first id n3", notesC2Parsed[0].value("id", ""), std::string("n3"));
+        CHECK_EQ("FR-8 real file", "notes c2 first pitch 85", notesC2Parsed[0].value("pitch", -1), 85);
+        CHECK_EQ("FR-8 real file", "notes c2 relative start 0", notesC2Parsed[0].value("startTick", -1), 0);
+    }
+    // Track 3 clip c516: 517 notes, 146 controls.
+    const RunResult notesC516 = runCli({"notes", json1.string(), "c516"});
+    const json notesC516Parsed = parseJsonOrNull(notesC516.out);
+    CHECK_EQ("FR-8 real file", "notes c516 count 517",
+             notesC516Parsed.is_array() ? notesC516Parsed.size() : 0U, 517U);
+    const RunResult controlsC516 = runCli({"controls", json1.string(), "c516"});
+    CHECK_EQ("FR-8 real file", "controls c516 exit 0", controlsC516.exitCode, 0);
+    const json controlsC516Parsed = parseJsonOrNull(controlsC516.out);
+    CHECK_EQ("FR-8 real file", "controls c516 count 146",
+             controlsC516Parsed.is_array() ? controlsC516Parsed.size() : 0U, 146U);
+    if (controlsC516Parsed.is_array() && !controlsC516Parsed.empty()) {
+        CHECK_EQ("FR-8 real file", "controls c516 first id e1034", controlsC516Parsed[0].value("id", ""), std::string("e1034"));
+        CHECK_EQ("FR-8 real file", "controls c516 first is CC64 127", controlsC516Parsed[0].value("number", -1), 64);
+    }
+    // Unknown clip id on the real file.
+    const RunResult unknownClip = runCli({"notes", json1.string(), "nope"});
+    CHECK_TRUE("FR-8 real file", "notes unknown clip on real file non-zero", unknownClip.exitCode != 0);
+    CHECK_EQ("FR-8 real file", "notes unknown clip on real file exact error", unknownClip.err,
+             std::string("error: clip 'nope' does not exist\n"));
+
+    // midi2json -> json2midi -> midi2json: v2 text stable.
+    const RunResult r2 = runCli({"json2midi", json1.string(), mid2.string()});
+    CHECK_EQ("FR-8 real file", "json2midi real file exit 0", r2.exitCode, 0);
+    const RunResult r3 = runCli({"midi2json", mid2.string(), json2.string()});
+    CHECK_EQ("FR-8 real file", "midi2json #2 real file exit 0", r3.exitCode, 0);
+    CHECK_EQ("FR-8 real file", "real file round-trip v2 text identical",
+             fs::exists(json2) ? readTextFile(json2) : std::string("<missing>"), text1);
+
+    // Second round: text and MIDI bytes stable and deterministic.
+    const RunResult r4 = runCli({"json2midi", json2.string(), mid3.string()});
+    const RunResult r5 = runCli({"midi2json", mid3.string(), json3.string()});
+    CHECK_EQ("FR-8 real file", "second round export exit 0", r4.exitCode, 0);
+    CHECK_EQ("FR-8 real file", "second round import exit 0", r5.exitCode, 0);
+    CHECK_EQ("FR-8 real file", "second round v2 text identical",
+             fs::exists(json3) ? readTextFile(json3) : std::string("<missing>"), text1);
+    CHECK_EQ("FR-8 real file", "exported MIDI deterministic",
+             fs::exists(mid3) ? readTextFile(mid3) : std::string("<missing>"),
+             fs::exists(mid2) ? readTextFile(mid2) : std::string("<missing>"));
+
+    // edit with empty batch on the real file reproduces byte-identical JSON (canonical serialization).
+    const fs::path editOut = gTmpDir / "real_edit.json";
+    fs::remove(editOut);
+    const RunResult editRun = runEdit("real_edit", json1, json::array(), editOut);
+    CHECK_EQ("FR-8 real file", "edit empty batch on real file exit 0", editRun.exitCode, 0);
+    CHECK_EQ("FR-8 real file", "edit real file summary", editRun.out,
+             std::string("tracks=3 notes=1027 controlEvents=146 created=\n"));
+    CHECK_EQ("FR-8 real file", "edit real file output canonical identical",
+             fs::exists(editOut) ? readTextFile(editOut) : std::string("<missing>"), text1);
+}
+
+// ---------- Updated v1 CLI usage/count tests ----------
 
 void testUsageErrors() {
     struct Case {
@@ -1291,11 +3301,24 @@ void testUsageErrors() {
         {"json2midi missing args", {"json2midi"}},
         {"json2midi one arg", {"json2midi", "in.json"}},
         {"json2midi too many args", {"json2midi", "a", "b", "c"}},
+        {"show missing args", {"show"}},
+        {"show too many args", {"show", "a", "b"}},
+        {"notes missing args", {"notes"}},
+        {"notes one arg", {"notes", "a"}},
+        {"notes too many args", {"notes", "a", "b", "c"}},
+        {"controls missing args", {"controls"}},
+        {"controls one arg", {"controls", "a"}},
+        {"controls too many args", {"controls", "a", "b", "c"}},
+        {"edit missing args", {"edit"}},
+        {"edit one arg", {"edit", "a"}},
+        {"edit two args", {"edit", "a", "b"}},
+        {"edit too many args", {"edit", "a", "b", "c", "d"}},
     };
     for (const auto& c : cases) {
         const RunResult run = runCli(c.args);
         CHECK_TRUE("FR-5 usage", std::string(c.name) + ": non-zero exit", run.exitCode != 0);
         CHECK_TRUE("FR-5 usage", std::string(c.name) + ": error on stderr", !run.err.empty());
+        CHECK_EQ("FR-5 usage", std::string(c.name) + ": stdout empty", run.out, std::string());
     }
 }
 
@@ -1307,20 +3330,289 @@ void testSuccessfulCliReportsCounts() {
     writeBytesFile(inMid, file);
     const RunResult run = runCli({"midi2json", inMid.string(), outJson.string()});
     CHECK_EQ("FR-5 CLI", "midi2json exit 0", run.exitCode, 0);
-    CHECK_TRUE("FR-5 CLI", "midi2json prints counts to stdout",
-               run.out.find("tracks=2") != std::string::npos &&
-                   run.out.find("notes=4") != std::string::npos &&
-                   run.out.find("controlEvents=8") != std::string::npos);
-    // stderr may carry parse/import warnings (e.g. dropped lyric/copyright meta); exit stays 0.
+    CHECK_EQ("FR-5 CLI", "midi2json exact stdout",
+             run.out, std::string("tracks=2 notes=4 controlEvents=8\nsaved: ") + outJson.string() + "\n");
+    CHECK_TRUE("FR-5 CLI", "midi2json warnings on stderr",
+               run.err.find("warning:") != std::string::npos);
 
-    // json2midi prints counts too.
-    const fs::path outMid = gTmpDir / "counts.mid.out";
+    // json2midi prints the same counts.
+    const fs::path outMid = gTmpDir / "counts_mid_out.mid";
     fs::remove(outMid);
     const RunResult run2 = runCli({"json2midi", outJson.string(), outMid.string()});
     CHECK_EQ("FR-5 CLI", "json2midi exit 0", run2.exitCode, 0);
-    CHECK_TRUE("FR-5 CLI", "json2midi prints counts to stdout", !run2.out.empty());
+    CHECK_EQ("FR-5 CLI", "json2midi exact stdout",
+             run2.out, std::string("tracks=2 notes=4 controlEvents=8\nsaved: ") + outMid.string() + "\n");
+    CHECK_EQ("FR-5 CLI", "json2midi v2 input has no migration notice", run2.err, std::string());
+
+    // show on the imported project.
+    const RunResult showRun = runCli({"show", outJson.string()});
+    CHECK_EQ("FR-5 show", "show counts project", showRun.out,
+             std::string("ppq=960 tracks=2 clips=2 notes=4 controlEvents=8\n"));
 }
 
+// ---------- FR-1/FR-2 additional v2 expectations ----------
+
+void testImportIdAssignmentOrder() {
+    // Two notes at same tick (pitch 60 and 64) and two controls (CC7 and program 2): IDs are
+    // assigned after canonical ordering: t1 c2 n3(60) n4(64) e5(CC7) e6(program).
+    Bytes track;
+    addMeta(track, 0, 0x03, ascii("Ids"));
+    addEvent(track, 0, channelMessage(0xC0, 2));
+    addEvent(track, 0, channelMessage(0xB0, 7, 100));
+    addEvent(track, 0, channelMessage(0x90, 64, 80));
+    addEvent(track, 0, channelMessage(0x90, 60, 100));
+    addEvent(track, 100, channelMessage(0x80, 60, 0));
+    addEvent(track, 0, channelMessage(0x80, 64, 0));
+    addEndOfTrack(track, 0);
+    const fs::path jsonPath = gTmpDir / "ids_order.json";
+    const json project = midiToJson("ids_order", smf(0, 480, {track}));
+    CHECK_TRUE("FR-2 ids", "ids project parsed", project.is_object());
+    if (!project.is_object()) return;
+    CHECK_EQ("FR-2 ids", "nextId after ids project", project.value("nextId", -1), 7);
+    CHECK_EQ("FR-2 ids", "track id t1", project["tracks"][0].value("id", ""), std::string("t1"));
+    const json* clip = firstClipOfTrack(project, "Ids");
+    CHECK_TRUE("FR-2 ids", "ids clip present", clip != nullptr);
+    if (!clip) return;
+    CHECK_EQ("FR-2 ids", "clip id c2", clip->value("id", ""), std::string("c2"));
+    CHECK_EQ("FR-2 ids", "clip length", clip->value("lengthTicks", -1), 200);
+    std::vector<std::string> noteIds;
+    for (const auto& n : (*clip)["notes"]) noteIds.push_back(n.value("id", ""));
+    CHECK_EQ("FR-2 ids", "notes canonical ids n3 n4", noteIds, (std::vector<std::string>{"n3", "n4"}));
+    std::vector<std::string> controlIds;
+    for (const auto& e : (*clip)["controlEvents"]) controlIds.push_back(e.value("id", ""));
+    CHECK_EQ("FR-2 ids", "controls canonical ids e5 e6", controlIds, (std::vector<std::string>{"e5", "e6"}));
+    CHECK_EQ("FR-2 ids", "note n3 is pitch 60 (canonical order)", (*clip)["notes"][0].value("pitch", -1), 60);
+    CHECK_EQ("FR-2 ids", "control e5 is control_change (type order)", (*clip)["controlEvents"][0].value("type", ""), std::string("control_change"));
+
+    // Multi-track ID order: t, c, n..., e... per track.
+    Bytes trackA;
+    addMeta(trackA, 0, 0x03, ascii("A"));
+    addEvent(trackA, 200, channelMessage(0xB0, 7, 100));
+    addEvent(trackA, 100, channelMessage(0x90, 60, 100));
+    addEvent(trackA, 100, channelMessage(0x80, 60, 0));
+    addEvent(trackA, 0, channelMessage(0x90, 62, 80));
+    addEvent(trackA, 100, channelMessage(0x80, 62, 0));
+    addEndOfTrack(trackA, 0);
+    Bytes trackB;
+    addMeta(trackB, 0, 0x03, ascii("B"));
+    addEvent(trackB, 0, channelMessage(0x92, 36, 90));
+    addEvent(trackB, 100, channelMessage(0x82, 36, 0));
+    addEndOfTrack(trackB, 0);
+    const json multi = midiToJson("ids_multi", smf(1, 480, {trackA, trackB}));
+    CHECK_TRUE("FR-2 ids", "ids_multi parsed", multi.is_object());
+    if (!multi.is_object()) return;
+    CHECK_EQ("FR-2 ids", "ids_multi nextId", multi.value("nextId", -1), 9);
+    // Track A: t1, c2 (start 400), n3, n4, e5; Track B: t6, c7, n8. Next free sequence: 9.
+    CHECK_EQ("FR-2 ids", "multi track A id", multi["tracks"][0].value("id", ""), std::string("t1"));
+    CHECK_EQ("FR-2 ids", "multi clip A id", multi["tracks"][0]["clips"][0].value("id", ""), std::string("c2"));
+    CHECK_EQ("FR-2 ids", "multi track A note 1 id", multi["tracks"][0]["clips"][0]["notes"][0].value("id", ""), std::string("n3"));
+    CHECK_EQ("FR-2 ids", "multi track A note 2 id", multi["tracks"][0]["clips"][0]["notes"][1].value("id", ""), std::string("n4"));
+    CHECK_EQ("FR-2 ids", "multi track A control id", multi["tracks"][0]["clips"][0]["controlEvents"][0].value("id", ""), std::string("e5"));
+    CHECK_EQ("FR-2 ids", "multi track B id", multi["tracks"][1].value("id", ""), std::string("t6"));
+    CHECK_EQ("FR-2 ids", "multi clip B id", multi["tracks"][1]["clips"][0].value("id", ""), std::string("c7"));
+    CHECK_EQ("FR-2 ids", "multi track B note id", multi["tracks"][1]["clips"][0]["notes"][0].value("id", ""), std::string("n8"));
+
+    // Clip startTick = earliest event absolute tick, not 0; all events relative to it.
+    Bytes late;
+    addMeta(late, 0, 0x03, ascii("Late"));
+    addEvent(late, 100, channelMessage(0xB0, 7, 100));   // control at source 100 -> 200 project
+    addEvent(late, 100, channelMessage(0x90, 60, 100));  // note at 200 -> 400 project, dur 100->200
+    addEvent(late, 100, channelMessage(0x80, 60, 0));    // off at 300 -> 600
+    addEndOfTrack(late, 0);
+    const json lateProject = midiToJson("late_clip", smf(0, 480, {late}));
+    CHECK_TRUE("FR-2 clip", "late clip project parsed", lateProject.is_object());
+    if (!lateProject.is_object()) return;
+    const json* lateClip = firstClipOfTrack(lateProject, "Late");
+    CHECK_TRUE("FR-2 clip", "late clip exists", lateClip != nullptr);
+    if (lateClip) {
+        CHECK_EQ("FR-2 clip", "late clip starts at earliest event 200", lateClip->value("startTick", -1), 200);
+        CHECK_EQ("FR-2 clip", "late clip length = max end - start = 400", lateClip->value("lengthTicks", -1), 400);
+        CHECK_EQ("FR-2 clip", "late note relative tick 200", (*lateClip)["notes"][0].value("startTick", -1), 200);
+        CHECK_EQ("FR-2 clip", "late control relative tick 0", (*lateClip)["controlEvents"][0].value("tick", -1), 0);
+    }
+}
+
+void testExportAbsoluteTicksAndSameTickPriority() {
+    // Export converts clip-relative ticks back to absolute ticks and writes events at the
+    // same absolute tick in the order: meta/name -> control -> NoteOn -> NoteOff.
+    const std::string prio =
+        "{"
+        "\"format\":\"daw.project\",\"version\":2,\"ppq\":960,\"nextId\":6,"
+        "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+        "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"keySignatures\":[],"
+        "\"tracks\":[{"
+        "\"id\":\"t1\",\"name\":\"Prio\",\"channel\":0,\"gain\":1.0,\"pan\":0.0,\"mute\":false,\"solo\":false,"
+        "\"route\":\"master\",\"instrument\":{\"id\":\"builtin.synth\",\"preset\":\"default\"},"
+        "\"clips\":[{\"id\":\"c2\",\"startTick\":480,\"lengthTicks\":480,"
+        "\"notes\":["
+        "{\"id\":\"n3\",\"pitch\":62,\"velocity\":80,\"channel\":0,\"startTick\":0,\"durationTicks\":480},"
+        "{\"id\":\"n4\",\"pitch\":64,\"velocity\":70,\"channel\":0,\"startTick\":480,\"durationTicks\":0}],"
+        "\"controlEvents\":[{\"id\":\"e5\",\"tick\":480,\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":100}]}],"
+        "\"automation\":[]}]"
+        "}";
+    const fs::path inJson = gTmpDir / "prio.json";
+    const fs::path mid = gTmpDir / "prio.mid";
+    const fs::path backJson = gTmpDir / "prio_back.json";
+    fs::remove(mid);
+    fs::remove(backJson);
+    writeTextFile(inJson, prio);
+    const RunResult exp = runCli({"json2midi", inJson.string(), mid.string()});
+    CHECK_EQ("FR-4 export", "priority project json2midi exit 0", exp.exitCode, 0);
+    CHECK_TRUE("FR-4 export", "priority MIDI written", fs::exists(mid));
+    if (!fs::exists(mid)) return;
+    const std::string bytesText = readTextFile(mid);
+    const std::string byteHex = [&]() {
+        static const char* kHex = "0123456789abcdef";
+        std::string out;
+        for (unsigned char ch : bytesText) {
+            out.push_back(kHex[ch >> 4]);
+            out.push_back(kHex[ch & 0x0F]);
+        }
+        return out;
+    }();
+    // Absolute tick 480 = delta 0x83 0x60 from tick 0: NoteOn62 at abs 480, NoteOff62 + control + NoteOn64 + NoteOff64 at abs 960.
+    const std::string expectedTrack =
+        "4d54726b00000031"                        // MTrk len 0x31
+        "00ff510307a120"                          // tempo 500000 @0
+        "00ff580404021808"                        // 4/4 @0
+        "00ff03045072696f"                        // track name "Prio" @0
+        "8360" "903e50"                            // delta 480: NoteOn 62 vel 80 @abs 480
+        "8360" "b00764"                            // delta 480: CC7=100 @abs 960 (control before notes)
+        "00" "904046"                              // NoteOn 64 vel 70 @abs 960
+        "00" "803e00"                              // NoteOff 62 @abs 960 (NoteOff after NoteOn)
+        "00" "804000"                              // NoteOff 64 @abs 960
+        "00ff2f00";                                // end of track
+    CHECK_TRUE("FR-4 export", "exported MIDI track bytes encode absolute ticks and same-tick priority",
+               byteHex.find(expectedTrack) != std::string::npos);
+    const RunResult back = runCli({"midi2json", mid.string(), backJson.string()});
+    CHECK_EQ("FR-4 export", "priority MIDI re-import exit 0", back.exitCode, 0);
+    const json backParsed = parseJsonOrNull(fs::exists(backJson) ? readTextFile(backJson) : "");
+    CHECK_TRUE("FR-4 export", "priority re-import has two notes", backParsed["tracks"][0]["clips"][0]["notes"].size() == 2U);
+    if (backParsed.is_object() && backParsed["tracks"][0]["clips"][0]["notes"].size() == 2U) {
+        const json& clip = backParsed["tracks"][0]["clips"][0];
+        CHECK_EQ("FR-4 export", "re-import clip starts at abs 480", clip.value("startTick", -1), 480);
+        CHECK_EQ("FR-4 export", "re-import zero-pitch-62 keeps identity (rel 0 dur 480)",
+                 clip["notes"][0].value("pitch", -1), 62);
+        CHECK_EQ("FR-4 export", "re-import zero-duration note 64 rel 480",
+                 clip["notes"][1].value("startTick", -1), 480);
+        CHECK_EQ("FR-4 export", "re-import zero-duration note 64 dur 0",
+                 clip["notes"][1].value("durationTicks", -1), 0);
+        CHECK_EQ("FR-4 export", "re-import zero-duration note survives (pairing NoteOn before NoteOff)",
+                 clip["notes"][1].value("id", ""), std::string("n4"));
+    }
+
+    // Multi-clip / multi-track export: every clip maps to absolute ticks.
+    const std::string multiClip =
+        "{\"format\":\"daw.project\",\"version\":2,\"ppq\":960,\"nextId\":9,"
+        "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+        "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"keySignatures\":[],"
+        "\"tracks\":[{\"id\":\"t1\",\"name\":\"A\",\"channel\":0,\"gain\":1.0,\"pan\":0.0,\"mute\":false,\"solo\":false,"
+        "\"route\":\"master\",\"instrument\":{\"id\":\"builtin.synth\",\"preset\":\"default\"},"
+        "\"clips\":["
+        "{\"id\":\"c2\",\"startTick\":1000,\"lengthTicks\":100,\"notes\":[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":100}],\"controlEvents\":[]},"
+        "{\"id\":\"c4\",\"startTick\":2000,\"lengthTicks\":100,\"notes\":[{\"id\":\"n5\",\"pitch\":62,\"velocity\":100,\"channel\":0,\"startTick\":50,\"durationTicks\":50}],\"controlEvents\":[]}],"
+        "\"automation\":[]},"
+        "{\"id\":\"t6\",\"name\":\"B\",\"channel\":0,\"gain\":1.0,\"pan\":0.0,\"mute\":false,\"solo\":false,"
+        "\"route\":\"master\",\"instrument\":{\"id\":\"builtin.synth\",\"preset\":\"default\"},"
+        "\"clips\":[{\"id\":\"c7\",\"startTick\":300,\"lengthTicks\":100,\"notes\":[{\"id\":\"n8\",\"pitch\":36,\"velocity\":90,\"channel\":2,\"startTick\":0,\"durationTicks\":100}],\"controlEvents\":[]}],"
+        "\"automation\":[]}]}";
+    const fs::path mcJson = gTmpDir / "mc.json";
+    const fs::path mcMid = gTmpDir / "mc.mid";
+    const fs::path mcBack = gTmpDir / "mc_back.json";
+    writeTextFile(mcJson, multiClip);
+    fs::remove(mcMid);
+    fs::remove(mcBack);
+    const RunResult mcExp = runCli({"json2midi", mcJson.string(), mcMid.string()});
+    CHECK_EQ("FR-4 export", "multi-clip export exit 0", mcExp.exitCode, 0);
+    const RunResult mcImp = runCli({"midi2json", mcMid.string(), mcBack.string()});
+    CHECK_EQ("FR-4 export", "multi-clip re-import exit 0", mcImp.exitCode, 0);
+    const json mcBackParsed = parseJsonOrNull(fs::exists(mcBack) ? readTextFile(mcBack) : "");
+    if (mcBackParsed.is_object() && mcBackParsed["tracks"].size() == 2U) {
+        // A: notes at abs 1000-1100 and 2050-2100 -> re-imported into one clip starting 1000,
+        // note 2 relative 1050.
+        const json& aClip = mcBackParsed["tracks"][0]["clips"][0];
+        CHECK_EQ("FR-4 export", "multi-clip track A clip start min abs 1000", aClip.value("startTick", -1), 1000);
+        CHECK_EQ("FR-4 export", "multi-clip track A clip length 1100", aClip.value("lengthTicks", -1), 1100);
+        if (aClip["notes"].size() == 2U) {
+            CHECK_EQ("FR-4 export", "multi-clip second note relative 1050", aClip["notes"][1].value("startTick", -1), 1050);
+        } else {
+            CHECK_TRUE("FR-4 export", "multi-clip track A has 2 notes", false);
+        }
+        CHECK_EQ("FR-4 export", "multi-clip track B clip start 300", mcBackParsed["tracks"][1]["clips"][0].value("startTick", -1), 300);
+    } else {
+        CHECK_TRUE("FR-4 export", "multi-clip re-import parses with 2 tracks", false);
+    }
+}
+
+void testMidiImportExportRoundTripStability() {
+    // Build a MIDI with multiple channels, timeline, notes, and controls; check v2 text stability
+    // across MIDI -> JSON -> MIDI -> JSON as well as single clip per track and relative ticks.
+    Bytes conductor;
+    addMeta(conductor, 0, 0x03, ascii("Conductor"));
+    addTempo(conductor, 0, 600000);
+    addTimeSig(conductor, 0, 3, 2);
+    addEndOfTrack(conductor, 0);
+
+    Bytes lead;
+    addMeta(lead, 0, 0x03, ascii("Lead"));
+    addEvent(lead, 200, channelMessage(0xB0, 7, 100));
+    addEvent(lead, 100, channelMessage(0x90, 60, 100));
+    addEvent(lead, 100, channelMessage(0x80, 60, 0));
+    addEvent(lead, 0, channelMessage(0x90, 64, 90));
+    addEvent(lead, 0, channelMessage(0xB0, 7, 90));
+    addEvent(lead, 50, channelMessage(0x80, 64, 0));
+    addEndOfTrack(lead, 0);
+
+    Bytes bass;
+    addMeta(bass, 0, 0x03, ascii("Bass"));
+    addEvent(bass, 0, channelMessage(0x92, 36, 90));
+    addEvent(bass, 100, channelMessage(0xC2, 5));
+    addEvent(bass, 380, channelMessage(0x82, 36, 0));
+    addEndOfTrack(bass, 0);
+
+    const Bytes source = smf(1, 480, {conductor, lead, bass});
+    const fs::path inMid = gTmpDir / "stab_1.mid";
+    const fs::path j1 = gTmpDir / "stab_1.json";
+    const fs::path m2 = gTmpDir / "stab_2.mid";
+    const fs::path j2 = gTmpDir / "stab_2.json";
+    for (const auto& p : {j1, m2, j2}) fs::remove(p);
+    writeBytesFile(inMid, source);
+
+    const RunResult r1 = runCli({"midi2json", inMid.string(), j1.string()});
+    CHECK_EQ("FR-8 stability", "midi2json #1 exit 0", r1.exitCode, 0);
+    CHECK_EQ("FR-8 stability", "midi2json #1 counts", r1.out.substr(0, r1.out.find('\n')),
+             std::string("tracks=2 notes=3 controlEvents=3"));
+    const json parsed = parseJsonOrNull(fs::exists(j1) ? readTextFile(j1) : "");
+    CHECK_EQ("FR-8 stability", "project version 2", parsed.value("version", -1), 2);
+    CHECK_EQ("FR-8 stability", "nextId = 11", parsed.value("nextId", -1), 11);
+    if (parsed.is_object() && parsed["tracks"].size() == 2U) {
+        const json* leadClip = firstClipOfTrack(parsed, "Lead");
+        if (leadClip) {
+            CHECK_EQ("FR-8 stability", "lead clip start 400 (earliest event is the control at project tick 400)", leadClip->value("startTick", -1), 400);
+            CHECK_EQ("FR-8 stability", "lead clip length 500", leadClip->value("lengthTicks", -1), 500);
+            CHECK_EQ("FR-8 stability", "lead has 2 notes", (*leadClip)["notes"].size(), 2U);
+            CHECK_EQ("FR-8 stability", "lead has 2 controls", (*leadClip)["controlEvents"].size(), 2U);
+            if ((*leadClip)["notes"].size() == 2U) {
+                CHECK_EQ("FR-8 stability", "lead first note relative 200", (*leadClip)["notes"][0].value("startTick", -1), 200);
+                CHECK_EQ("FR-8 stability", "lead second note relative 400", (*leadClip)["notes"][1].value("startTick", -1), 400);
+            }
+        }
+        const json* bassClip = firstClipOfTrack(parsed, "Bass");
+        if (bassClip) {
+            CHECK_EQ("FR-8 stability", "bass clip start 0", bassClip->value("startTick", -1), 0);
+            CHECK_EQ("FR-8 stability", "bass control relative 200", (*bassClip)["controlEvents"][0].value("tick", -1), 200);
+            CHECK_EQ("FR-8 stability", "bass clip length 960", bassClip->value("lengthTicks", -1), 960);
+        }
+    }
+    const RunResult r2 = runCli({"json2midi", j1.string(), m2.string()});
+    CHECK_EQ("FR-8 stability", "json2midi exit 0", r2.exitCode, 0);
+    const RunResult r3 = runCli({"midi2json", m2.string(), j2.string()});
+    CHECK_EQ("FR-8 stability", "midi2json #2 exit 0", r3.exitCode, 0);
+    const std::string text1 = fs::exists(j1) ? readTextFile(j1) : std::string("<missing>");
+    const std::string text2 = fs::exists(j2) ? readTextFile(j2) : std::string("<missing>");
+    CHECK_EQ("FR-8 stability", "round-trip JSON text identical", text2, text1);
+    CHECK_EQ("FR-8 stability", "re-import semantic equality", parseJsonOrNull(text2), parseJsonOrNull(text1));
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1359,9 +3651,24 @@ int main(int argc, char** argv) {
     testRoundTripMidiJsonMidiJson();
     testRoundTripJsonMidiJson();
     testJsonToMidiEmptyProjectAllowed();
-    testJsonValidationErrors();
+    testV1MigrationViaCli();
+    testV1MigrationEdgeCases();
+    testV1JsonValidationErrors();
+    testV2JsonValidationErrors();
+    testCliShowSummary();
+    testCliNotesOutput();
+    testCliControlsOutput();
+    testCliEditEmptyBatchAndSummary();
+    testCliEditAllCommandsBatch();
+    testCliEditCommandSemantics();
+    testCliEditCommandErrors();
+    testCliEditCommandFileErrors();
+    testRealMidiFileRoundTrip();
     testUsageErrors();
     testSuccessfulCliReportsCounts();
+    testImportIdAssignmentOrder();
+    testExportAbsoluteTicksAndSameTickPriority();
+    testMidiImportExportRoundTripStability();
 
     std::cout << "\nchecks=" << gChecks << " failures=" << gFailures << "\n";
     return gFailures == 0 ? 0 : 1;

@@ -1,0 +1,338 @@
+#include "test_framework.hpp"
+
+#include "daw/core/document.hpp"
+#include "daw/core/editor.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <iostream>
+#include <string>
+#include <vector>
+
+using namespace daw::core;
+using namespace daw::test;
+
+namespace {
+
+EditCommand addTrack(std::string name) {
+    return TestCommand{TestCommand::Kind::AddTrack, std::move(name)};
+}
+
+template <typename Fn>
+bool throwsCommandError(Fn&& fn) {
+    try {
+        fn();
+    } catch (const CommandError&) {
+        return true;
+    }
+    return false;
+}
+
+// Undo keeps nextId monotonic, so a restored snapshot differs from the copy taken at the
+// time only in nextId when IDs were allocated after it.
+bool sameContent(const Project& left, const Project& right) {
+    Project a = left;
+    Project b = right;
+    a.nextId = 0;
+    b.nextId = 0;
+    return a == b;
+}
+
+}  // namespace
+
+TEST_CASE(editorInitialState) {
+    Editor editor;
+    CHECK(editor.version() == 0U);
+    CHECK(!editor.canUndo());
+    CHECK(!editor.canRedo());
+    CHECK(editor.undoLimit() == 100U);
+    CHECK(editor.project().tracks.empty());
+    CHECK(!editor.undo());
+    CHECK(!editor.redo());
+    CHECK(editor.version() == 0U);
+}
+
+TEST_CASE(editorSuccessfulTransactionAdvancesVersion) {
+    Editor editor;
+    const Project before = editor.project();
+    const std::vector<EditCommand> commands{addTrack("Lead")};
+    const CommandResult result = editor.executeBatch(commands, 0);
+
+    CHECK(editor.version() == 1U);
+    CHECK(editor.canUndo());
+    CHECK(!editor.canRedo());
+    CHECK(editor.project().tracks.size() == 1U);
+    CHECK(editor.project().tracks[0].id == "t1");
+    CHECK(editor.project().tracks[0].name == "Lead");
+    CHECK(editor.project().nextId == 2U);
+    CHECK(editor.project() != before);
+    CHECK(result.affectedTracks == 1U);
+    CHECK(result.affectedClips == 0U);
+    CHECK(result.createdIds == std::vector<std::string>{"t1"});
+}
+
+TEST_CASE(editorFailedTransactionHasNoSideEffects) {
+    Editor editor;
+    editor.executeBatch(std::vector<EditCommand>{addTrack("First")}, 0);
+    const Project before = editor.project();
+
+    const std::vector<EditCommand> commands{TestCommand{TestCommand::Kind::FailBeforeEdit, "Bad"}};
+    CHECK(throwsCommandError([&] { editor.executeBatch(commands, 1); }));
+
+    CHECK(editor.version() == 1U);
+    CHECK(editor.project() == before);
+    CHECK(editor.canUndo());
+    CHECK(!editor.canRedo());
+
+    CHECK(editor.undo());
+    CHECK(editor.project().tracks.empty());
+    CHECK(!editor.canUndo());
+}
+
+TEST_CASE(editorUndoRedoRestoresSnapshotsAndKeepsIds) {
+    Editor editor;
+    editor.executeBatch(std::vector<EditCommand>{addTrack("One")}, 0);
+    const Project afterFirst = editor.project();
+    editor.executeBatch(std::vector<EditCommand>{addTrack("Two")}, 1);
+    const Project afterSecond = editor.project();
+    CHECK(afterSecond.tracks.size() == 2U);
+    CHECK(afterSecond.tracks[0].id == "t1");
+    CHECK(afterSecond.tracks[1].id == "t2");
+    const std::uint64_t nextIdBefore = editor.project().nextId;
+
+    CHECK(editor.undo());
+    CHECK(editor.version() == 3U);
+    CHECK(sameContent(editor.project(), afterFirst));
+    CHECK(editor.project().tracks[0].id == "t1");
+    CHECK(editor.project().nextId >= nextIdBefore);
+    CHECK(editor.canUndo());
+    CHECK(editor.canRedo());
+
+    CHECK(editor.redo());
+    CHECK(editor.version() == 4U);
+    CHECK(editor.project().tracks.size() == 2U);
+    CHECK(editor.project().tracks[0].id == "t1");
+    CHECK(editor.project().tracks[1].id == "t2");
+    CHECK(editor.project() == afterSecond);
+    CHECK(editor.project().nextId >= nextIdBefore);
+    CHECK(editor.canUndo());
+    CHECK(!editor.canRedo());
+
+    CHECK(editor.undo());
+    CHECK(editor.undo());
+    CHECK(editor.version() == 6U);
+    CHECK(editor.project().tracks.empty());
+    CHECK(editor.project().nextId >= nextIdBefore);
+    CHECK(!editor.canUndo());
+    CHECK(editor.canRedo());
+}
+
+TEST_CASE(editorBatchFailureRollsBackEarlierCommands) {
+    Editor editor;
+    const Project initial = editor.project();
+
+    const std::vector<EditCommand> commands{
+        addTrack("Kept"),
+        TestCommand{TestCommand::Kind::FailAfterEdit, "Partial"},
+    };
+    CHECK(throwsCommandError([&] { editor.executeBatch(commands, 0); }));
+
+    CHECK(editor.version() == 0U);
+    CHECK(editor.project() == initial);
+    CHECK(!editor.canUndo());
+    CHECK(!editor.canRedo());
+
+    // A failed batch must stay failed even when the failure comes from argument validation
+    // after an earlier command already mutated the project.
+    const std::vector<EditCommand> invalidSecond{
+        addTrack("First"),
+        TestCommand{TestCommand::Kind::AddTrack, ""},
+    };
+    CHECK(throwsCommandError([&] { editor.executeBatch(invalidSecond, 0); }));
+    CHECK(editor.project() == initial);
+    CHECK(editor.version() == 0U);
+}
+
+TEST_CASE(editorBaseVersionMismatchIsRejectedWithoutSideEffects) {
+    Editor editor;
+    editor.executeBatch(std::vector<EditCommand>{addTrack("One")}, 0);
+    editor.executeBatch(std::vector<EditCommand>{addTrack("Two")}, 1);
+    editor.undo();
+    const Project before = editor.project();
+
+    const std::vector<EditCommand> commands{addTrack("Three")};
+    CHECK(throwsCommandError([&] { editor.executeBatch(commands, 0); }));
+    CHECK(throwsCommandError([&] { editor.executeBatch(commands, 1); }));
+    CHECK(throwsCommandError([&] { editor.executeBatch(commands, 99); }));
+
+    CHECK(editor.version() == 3U);
+    CHECK(editor.project() == before);
+    CHECK(editor.canUndo());
+    CHECK(editor.canRedo());
+
+    const CommandResult result = editor.executeBatch(commands, 3);
+    CHECK(editor.version() == 4U);
+    CHECK(result.createdIds == std::vector<std::string>{"t3"});
+}
+
+TEST_CASE(editorNewTransactionClearsRedoStack) {
+    Editor editor;
+    editor.executeBatch(std::vector<EditCommand>{addTrack("One")}, 0);
+    editor.executeBatch(std::vector<EditCommand>{addTrack("Two")}, 1);
+    CHECK(editor.undo());
+    CHECK(editor.version() == 3U);
+    CHECK(editor.canRedo());
+
+    editor.executeBatch(std::vector<EditCommand>{addTrack("Branch")}, 3);
+    CHECK(!editor.canRedo());
+    CHECK(editor.version() == 4U);
+    CHECK(editor.project().tracks.size() == 2U);
+    // nextId stays monotonic, so the new track does not reuse the undone "t2".
+    CHECK(editor.project().tracks[0].id == "t1");
+    CHECK(editor.project().tracks[1].id == "t3");
+    CHECK(!editor.redo());
+
+    // A failed transaction must not clear the redo stack either.
+    CHECK(editor.undo());
+    CHECK(editor.canRedo());
+    const Project before = editor.project();
+    CHECK(throwsCommandError([&] {
+        editor.executeBatch(std::vector<EditCommand>{TestCommand{TestCommand::Kind::FailAfterEdit, "Fail"}}, 4);
+    }));
+    CHECK(editor.canRedo());
+    CHECK(editor.project() == before);
+    CHECK(editor.version() == 5U);
+}
+
+TEST_CASE(editorUndoStackCapDropsOldestSnapshots) {
+    Editor editor({}, 3);
+    CHECK(editor.undoLimit() == 3U);
+    for (int i = 0; i < 5; ++i) {
+        editor.executeBatch(std::vector<EditCommand>{addTrack("Track " + std::to_string(i + 1))},
+                            static_cast<std::uint64_t>(i));
+    }
+    CHECK(editor.project().tracks.size() == 5U);
+    CHECK(editor.version() == 5U);
+
+    for (std::size_t remaining = 4; remaining >= 2; --remaining) {
+        CHECK(editor.undo());
+        CHECK(editor.project().tracks.size() == remaining);
+    }
+    CHECK(!editor.canUndo());
+    CHECK(editor.version() == 8U);
+    // Snapshot before the 3rd transaction is the oldest one kept: "t2" is still present.
+    CHECK(editor.project().tracks[1].id == "t2");
+    CHECK(editor.project().nextId == 6U);
+
+    CHECK(editor.redo());
+    CHECK(editor.project().tracks.size() == 3U);
+    CHECK(editor.redo());
+    CHECK(editor.project().tracks.size() == 4U);
+    CHECK(editor.redo());
+    CHECK(editor.project().tracks.size() == 5U);
+    CHECK(!editor.canRedo());
+    // Redo pushes the state it replaced back onto the undo stack.
+    CHECK(editor.canUndo());
+    CHECK(editor.undo());
+    CHECK(editor.project().tracks.size() == 4U);
+}
+
+TEST_CASE(editorDefaultUndoStackCapIsOneHundred) {
+    Editor editor;
+    CHECK(editor.undoLimit() == 100U);
+    for (int i = 0; i < 101; ++i) {
+        editor.executeBatch(std::vector<EditCommand>{addTrack("T" + std::to_string(i))},
+                            static_cast<std::uint64_t>(i));
+    }
+    int undoCount = 0;
+    while (editor.undo()) {
+        ++undoCount;
+    }
+    CHECK(undoCount == 100);
+    CHECK(editor.project().tracks.size() == 1U);
+    CHECK(editor.version() == 201U);
+}
+
+TEST_CASE(editorUndoDoesNotRewindNextId) {
+    Editor editor;
+    editor.executeBatch(std::vector<EditCommand>{addTrack("One")}, 0);
+    editor.executeBatch(std::vector<EditCommand>{addTrack("Two")}, 1);
+    const std::uint64_t nextIdBeforeUndo = editor.project().nextId;
+    CHECK(nextIdBeforeUndo == 3U);
+
+    CHECK(editor.undo());
+    CHECK(editor.project().tracks.size() == 1U);
+    CHECK(editor.project().tracks[0].id == "t1");
+    CHECK(editor.project().nextId >= nextIdBeforeUndo);
+    CHECK(editor.project().nextId == 3U);
+
+    const CommandResult result = editor.executeBatch(std::vector<EditCommand>{addTrack("Three")}, 3);
+    CHECK(result.createdIds == std::vector<std::string>{"t3"});
+    CHECK(editor.project().nextId == 4U);
+    CHECK(editor.project().tracks[1].id == "t3");
+
+    CHECK(editor.undo());
+    CHECK(editor.project().nextId == 4U);
+    CHECK(editor.redo());
+    CHECK(editor.project().nextId == 4U);
+    CHECK(editor.project().tracks[1].id == "t3");
+}
+
+TEST_CASE(editorTenThousandNoteSnapshotUndoPerformance) {
+    Project project;
+    project.tempoMap.push_back(TempoEvent{0, 500000});
+    project.timeSignatures.push_back(TimeSignatureEvent{0, 4, 4});
+    Track track;
+    track.id = allocateId(project, IdKind::Track);
+    track.name = "Piano";
+    Clip clip;
+    clip.id = allocateId(project, IdKind::Clip);
+    clip.startTick = 0;
+    clip.lengthTicks = 10000 * 120;
+    clip.notes.reserve(10000);
+    for (int i = 0; i < 10000; ++i) {
+        Note note;
+        note.id = allocateId(project, IdKind::Note);
+        note.pitch = 48 + (i % 36);
+        note.velocity = 100;
+        note.channel = 0;
+        note.startTick = static_cast<Tick>(i) * 120;
+        note.durationTicks = 240;
+        clip.notes.push_back(std::move(note));
+    }
+    track.clips.push_back(std::move(clip));
+    project.tracks.push_back(std::move(track));
+
+    Editor editor(std::move(project));
+    const std::vector<EditCommand> commands{addTrack("Other")};
+
+    const auto transactionStart = std::chrono::steady_clock::now();
+    editor.executeBatch(commands, 0);
+    const auto transactionEnd = std::chrono::steady_clock::now();
+
+    const auto undoStart = std::chrono::steady_clock::now();
+    CHECK(editor.undo());
+    const auto undoEnd = std::chrono::steady_clock::now();
+    CHECK(editor.project().tracks[0].clips[0].notes.size() == 10000U);
+
+    const auto redoStart = std::chrono::steady_clock::now();
+    CHECK(editor.redo());
+    const auto redoEnd = std::chrono::steady_clock::now();
+
+    const auto ms = [](auto from, auto to) {
+        return std::chrono::duration<double, std::milli>(to - from).count();
+    };
+    const double transactionMs = ms(transactionStart, transactionEnd);
+    const double undoMs = ms(undoStart, undoEnd);
+    const double redoMs = ms(redoStart, redoEnd);
+    std::cout << "editor snapshot perf (10000 notes): transaction=" << transactionMs
+              << "ms undo=" << undoMs << "ms redo=" << redoMs << "ms\n";
+
+    // Target is 100ms per transaction (docs/requirements.md v0.2.0 NFR-5); the bound here is
+    // deliberately loose so slow CI machines do not fail, the printed numbers are the real check.
+    constexpr double kGenerousLimitMs = 1000.0;
+    CHECK(transactionMs < kGenerousLimitMs);
+    CHECK(undoMs < kGenerousLimitMs);
+    CHECK(redoMs < kGenerousLimitMs);
+    CHECK(editor.version() == 3U);
+}

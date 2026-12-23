@@ -8,12 +8,25 @@
 
 namespace daw::core {
 
-// Musical time unit; all project positions are absolute ticks from project start.
+// Musical time unit. Clip starts, timeline events and automation points are absolute
+// project ticks; note and control-event positions are relative to Clip.startTick
+// (docs/decisions/0001-model-v2-decisions.md, decision 1).
 using Tick = std::int64_t;
 
 inline constexpr int kProjectPpq = 960;
 // Largest value a 4-byte SMF VLQ can carry; keeps exported delta times encodable.
 inline constexpr Tick kMaxTick = 0x0FFFFFFF;
+// Version 2 keeps every object ID unique across the whole project, so sequence numbers
+// are drawn from one counter instead of one per value type.
+inline constexpr std::uint64_t kMaxIdSequence = 0xFFFFFFFFULL;
+
+enum class IdKind : char {
+    Track = 't',
+    Clip = 'c',
+    Note = 'n',
+    ControlEvent = 'e',
+    AutomationLane = 'a',
+};
 
 struct TempoEvent {
     Tick tick = 0;
@@ -39,10 +52,11 @@ struct KeySignatureEvent {
 };
 
 struct Note {
+    std::string id;
     int pitch = 60;       // 0..127
     int velocity = 100;   // 1..127; NoteOn with velocity 0 is a NoteOff
     int channel = 0;      // 0..15
-    Tick startTick = 0;   // absolute project tick
+    Tick startTick = 0;   // relative to the owning Clip.startTick
     Tick durationTicks = 0;
 
     bool operator==(const Note&) const = default;
@@ -57,26 +71,78 @@ enum class ControlEventType {
 };
 
 struct ControlEvent {
-    Tick tick = 0;  // absolute project tick
+    std::string id;
+    Tick tick = 0;  // relative to the owning Clip.startTick
     ControlEventType type = ControlEventType::ControlChange;
     int channel = 0;  // 0..15
-    int number = 0;   // CC controller or poly-pressure pitch
-    int value = 0;    // CC value, pitch bend 0..16383, pressure
-    int program = 0;  // Program Change program number
+    int number = 0;   // CC controller or poly-pressure pitch; other types leave it 0
+    int value = 0;    // CC value, pitch bend 0..16383, pressure; program_change leaves it 0
+    int program = 0;  // program_change only; other types leave it 0
 
     bool operator==(const ControlEvent&) const = default;
 };
 
-struct Track {
-    std::string name;
+struct Clip {
+    std::string id;
+    Tick startTick = 0;    // absolute project tick
+    Tick lengthTicks = 0;  // playback window length, independent of event positions
     std::vector<Note> notes;
     std::vector<ControlEvent> controlEvents;
+
+    bool operator==(const Clip&) const = default;
+};
+
+struct Instrument {
+    static constexpr const char* kDefaultId = "builtin.synth";
+    static constexpr const char* kDefaultPreset = "default";
+
+    std::string id = kDefaultId;
+    std::string preset = kDefaultPreset;
+
+    bool operator==(const Instrument&) const = default;
+};
+
+struct AutomationPoint {
+    Tick tick = 0;  // absolute project tick
+    double value = 0.0;
+
+    bool operator==(const AutomationPoint&) const = default;
+};
+
+struct AutomationLane {
+    static constexpr const char* kParameterGain = "gain";
+    static constexpr const char* kParameterPan = "pan";
+
+    std::string id;
+    std::string parameter;
+    std::vector<AutomationPoint> points;
+
+    bool operator==(const AutomationLane&) const = default;
+};
+
+struct Track {
+    static constexpr const char* kRouteMaster = "master";
+
+    std::string id;
+    std::string name;
+    int channel = 0;
+    double gain = 1.0;
+    double pan = 0.0;
+    bool mute = false;
+    bool solo = false;
+    std::string route = kRouteMaster;
+    Instrument instrument;
+    std::vector<Clip> clips;
+    std::vector<AutomationLane> automation;
 
     bool operator==(const Track&) const = default;
 };
 
 struct Project {
     int ppq = kProjectPpq;
+    // Monotonic; never rewound by undo, and deleted IDs are never reused
+    // (docs/decisions/0001-model-v2-decisions.md, decision 2).
+    std::uint64_t nextId = 1;
     std::vector<TempoEvent> tempoMap;
     std::vector<TimeSignatureEvent> timeSignatures;
     std::vector<KeySignatureEvent> keySignatures;
@@ -89,10 +155,39 @@ std::string_view controlEventTypeName(ControlEventType type);
 std::optional<ControlEventType> parseControlEventType(std::string_view type);
 int controlEventTypeOrder(ControlEventType type);
 
-// Canonical ordering (docs/data-models.md 2.9). Used on import, JSON load, and export.
+// Canonical ordering (docs/data-models.md 8.2). Used on import, migration, validation and export.
 bool noteLess(const Note& left, const Note& right);
 bool controlEventLess(const ControlEvent& left, const ControlEvent& right);
+bool clipLess(const Clip& left, const Clip& right);
+bool automationPointLess(const AutomationPoint& left, const AutomationPoint& right);
+bool automationLaneLess(const AutomationLane& left, const AutomationLane& right);
 void sortNotes(std::vector<Note>& notes);
 void sortControlEvents(std::vector<ControlEvent>& controlEvents);
+void sortClips(std::vector<Clip>& clips);
+void sortAutomationPoints(std::vector<AutomationPoint>& points);
+void sortAutomation(std::vector<AutomationLane>& automation);
+void sortProject(Project& project);
+
+bool isAutomationParameter(std::string_view parameter);
+bool isValidRoute(std::string_view route);
+
+struct ParsedId {
+    IdKind kind = IdKind::Track;
+    std::uint64_t sequence = 0;
+
+    bool operator==(const ParsedId&) const = default;
+};
+
+// ID format is the kind prefix followed by a positive decimal integer without leading
+// zeros (docs/data-models.md 8.4).
+std::optional<ParsedId> parseId(std::string_view id, IdKind kind);
+std::string formatId(IdKind kind, std::uint64_t sequence);
+
+// Draws the next sequence number from project.nextId, advances it, and returns the ID.
+std::string allocateId(Project& project, IdKind kind);
+
+// Returns every violation of the v2 rules (docs/data-models.md 8.4, 8.5) in traversal
+// order as "message at /json/like/path"; empty means the project is valid.
+std::vector<std::string> validateProject(const Project& project);
 
 }  // namespace daw::core

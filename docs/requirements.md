@@ -6,7 +6,7 @@
 
 - 状态：已实现并发布（v0.1.0）
 - 日期：2026-12-21
-- 范围与路线见 `docs/roadmap.md`；v0.2.0（模型地基）的需求在确定后追加到本文档。
+- 范围与路线见 `docs/roadmap.md`；v0.2.0（模型地基）需求见本文档后半部。
 
 ## 1. 背景与目标
 
@@ -70,7 +70,7 @@
 
 - tick 换算：`projectTick = llround(sourceTick × 960 / sourcePpq)`；源 PPQ 不能整除 960 时写 warning。
 - 音符配对：同一（channel，pitch）用 FIFO 队列；`NoteOn`（力度 > 0）入队，`NoteOff` 或 `NoteOn`（力度 = 0）出队；时长为 `offTick - onTick`。
-- 未配对 `NoteOff` 丢弃并计入 `unmatchedNoteOffs` 且写 warning；未配对 `NoteOn` 在该轨 `lastTick` 处闭合，计入 `unmatchedNoteOns` 且写 warning。
+- 未配对 `NoteOff` 丢弃并计入 `unmatchedNoteOffs` 且写 warning；未配对 `NoteOn` 在该轨 `lastTick` 处闭合（若 `lastTick` 早于音符起点则取音符起点），计入 `unmatchedNoteOns` 且写 warning。
 - 控制事件映射：
   - `ControlChange` → `type = "control_change"`，`number`、`value` 原样；
   - `ProgramChange` → `"program_change"`，`program`；
@@ -97,7 +97,7 @@
 
 验收：
 
-- 序列化字段名、类型、嵌套结构与 `docs/data-models.md` 第 3 节一致；字段顺序固定。
+- 序列化字段名、类型、嵌套结构与 `docs/data-models.md` 第 3 节一致（顶层 `format`/`version`/`ppq`/`tempoMap`/`timeSignatures`/`keySignatures`/`tracks`，Track 含 `name`/`notes`/`controlEvents`）；字段顺序固定。
 - 反序列化后与原 `Project` 逐字段相等（含数值、字符串、数组顺序）。
 - 必填字段缺失或类型错误抛 `ProjectJsonError`。
 - `format` 不是 `"daw.project"`、`version` 不是 `1`、`ppq` 不是 `960` 报错。
@@ -156,7 +156,7 @@
 
 # 需求文档：模型地基（v0.2.0）
 
-- 状态：草案（待评审确认后冻结）
+- 状态：草案（待负责人确认冻结）
 - 日期：2026-12-22
 - 设计依据：`docs/decisions/0001-model-v2-decisions.md`、`docs/data-models.md` 第 8 节。
 
@@ -176,7 +176,7 @@
 - 命令 JSON（schema 1）与 CLI `edit`。
 - `TempoMap` 换算（tick ↔ 秒 ↔ 样本）。
 - `daw.project` v2 读写与 v1 自动迁移。
-- 现有 v0.1.0 测试与 `鸟之诗.mid` 往返适配 v2。
+- 现有 v0.1.0 测试与 `testdata/midi/鸟之诗.mid` 往返适配 v2。
 
 ### 不做（v0.2.0 非目标）
 
@@ -191,7 +191,7 @@
 
 ### FR-1 Project v2 模型与 ID
 
-- 数据结构与 `docs/data-models.md` 第 8 节一致。
+- 数据结构与 `docs/data-models.md` 第 8 节一致：含 Clip、稳定 ID、混音字段（gain/pan/mute/solo/route）、instrument、automation lane；坐标约定为 Clip 内事件相对 tick，`Clip.startTick`、时间线事件与 automation 点用绝对 tick。
 - ID 格式 `<前缀><序号>`；全局 `nextId`；加载校验唯一且 `nextId` 大于最大序号，不满足报错。
 - `Track` 可为空 `clips`；`Clip` 可为空 `notes`/`controlEvents`。
 - 排序规范：`notes` 按 `startTick`、`pitch`、`channel`、`durationTicks`、`velocity` 升序；`controlEvents` 按 `tick`、类型固定顺序、`channel`、`number`、`value`、`program` 升序；`clips` 按 `startTick` 升序、同 `startTick` 按 `id` 字典序；`automation` 按 `parameter` 升序，`points` 按 `tick` 升序。
@@ -221,7 +221,7 @@
 
 | `op` | `args` | 新建 ID | 失败条件（除字段缺失/类型错外） |
 |---|---|---|---|
-| `add_track` | `{name, channel?, gain?, pan?, mute?, solo?, instrument?}`（省略的可选项取 `docs/data-models.md` 8.3 的默认值） | Track | name 为空；channel/pan/instrument 越界 |
+| `add_track` | `{name, channel?, gain?, pan?, mute?, solo?, instrument?}`（省略的可选项取默认值：channel=0、gain=1.0、pan=0.0、mute=false、solo=false、instrument=`{id:"builtin.synth", preset:"default"}`，见 `docs/data-models.md` 8.3） | Track | name 为空；channel 不在 0..15；pan 不在 -1..1；gain 非有限数；instrument 的 id/preset 为空 |
 | `remove_track` | `{trackId}` | — | trackId 不存在 |
 | `set_track_name` | `{trackId, name}` | — | name 为空 |
 | `set_track_channel` | `{trackId, channel}` | — | channel 不在 0..15 |
@@ -230,16 +230,16 @@
 | `set_track_mute` / `set_track_solo` | `{trackId, value}` | — | trackId 不存在 |
 | `add_clip` | `{trackId, startTick, lengthTicks}` | Clip | startTick/length 为负或和超过 0x0FFFFFFF |
 | `remove_clip` | `{clipId}` | — | clipId 不存在 |
-| `move_clip` | `{clipId, startTick}` | — | startTick 为负或 `startTick+length` 超过上限 |
-| `resize_clip` | `{clipId, lengthTicks}` | — | lengthTicks 为负或 `startTick+length` 超过上限；可缩短/扩展，不删除事件 |
+| `move_clip` | `{clipId, startTick}` | — | startTick 为负或 `startTick+lengthTicks` 超过 0x0FFFFFFF |
+| `resize_clip` | `{clipId, lengthTicks}` | — | lengthTicks 为负或 `startTick+lengthTicks` 超过 0x0FFFFFFF；可缩短/扩展，不删除事件 |
 | `add_notes` | `{clipId, notes:[{pitch, velocity, channel?, startTick, durationTicks}]}`；`channel` 省略时取所属 Track 的 `channel` | 每个 Note | pitch 不在 0..127；velocity 不在 1..127；channel 不在 0..15；startTick/durationTicks 为负；`clip.startTick + startTick + durationTicks` 超过 `0x0FFFFFFF` |
 | `remove_notes` | `{clipId, noteIds:[...]}` | — | 任一 noteId 不存在或不在该 clip |
 | `move_notes` | `{clipId, noteIds:[...], deltaTicks}`；`deltaTicks` 加到每个音符的 `Note.startTick`（相对 tick） | — | 任一 noteId 不属于该 clip；移动后任一 `startTick < 0`，或 `clip.startTick + 新 startTick + durationTicks > 0x0FFFFFFF` |
 | `set_note_velocity` | `{clipId, noteIds:[...], value}` | — | value 不在 1..127 |
 | `set_note_duration` | `{clipId, noteIds:[...], durationTicks}` | — | 负值；绝对结束超上限 |
-| `add_control_events` | `{clipId, events:[{tick, type, channel, number?, value?, program?}]}`；`channel` 必填 | 每个 ControlEvent | 未知 `type`；`channel` 不在 0..15；`tick < 0` 或绝对 tick 超上限；按 `type` 校验 `number`/`value`/`program` 范围（同 `docs/data-models.md` 8.4） |
+| `add_control_events` | `{clipId, events:[{tick, type, channel, number?, value?, program?}]}`；`channel` 必填 | 每个 ControlEvent | 未知 `type`；`channel` 不在 0..15；`tick < 0` 或绝对 tick 超上限；按 `type` 校验 `number`/`value`/`program` 范围（CC number/value 0..127、program 0..127、pitch_bend value 0..16383、压力 0..127） |
 | `remove_control_events` | `{clipId, eventIds:[...]}` | — | 任一 eventId 不存在或不在该 clip |
-| `set_control_event` | `{clipId, eventId, tick?, type?, channel?, number?, value?, program?}`（给出要改的字段，未给字段不变） | — | 未知 eventId 或不在该 clip；未知 `type`；`channel`/`tick`/`number`/`value`/`program` 按变更后的 `type` 校验（范围同 `docs/data-models.md` 8.4） |
+| `set_control_event` | `{clipId, eventId, tick?, type?, channel?, number?, value?, program?}`（给出要改的字段，未给字段不变） | — | 未知 eventId 或不在该 clip；未知 `type`；`channel`/`tick`/`number`/`value`/`program` 按变更后的 `type` 校验（CC number/value 0..127、program 0..127、pitch_bend value 0..16383、压力 0..127，channel 0..15） |
 | `set_tempo` | `{tick, microsecondsPerQuarter}` | — | tick < 0 或 > 0x0FFFFFFF；值不在 1..0xFFFFFF |
 | `remove_tempo` | `{tick}` | — | tick == 0 或不存在 |
 | `set_time_signature` | `{tick, numerator, denominator}` | — | tick < 0 或 > 0x0FFFFFFF；分子不在 1..255；分母不是 2 的幂或不在 1..32768 |
@@ -311,7 +311,7 @@
 
 - `daw.project` version 2 读写；v1 加载自动迁移为 v2 并标记。
 - 迁移规则：`docs/data-models.md` 8.5 节（每条 Track 生成一个 Clip，事件改为相对 tick，按轨道顺序分配 ID，补默认混音/instrument/automation 字段，时间线原样保留）。
-- 未知 version 报错；v2 校验规则见 `docs/data-models.md` 8.4 节。
+- 未知 version 报错；v2 校验规则见 `docs/data-models.md` 8.4 节（位置 tick 0..0x0FFFFFFF，`startTick+lengthTicks` 不超过上限，ID 为类型前缀+正整数且全工程序号唯一，数值范围与数组排序）。
 
 验收：
 - v1 文件迁移后：每轨一个 clip，事件相对 tick 正确，ID 连续，默认字段补齐；原时间线不变。

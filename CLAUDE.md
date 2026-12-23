@@ -4,16 +4,16 @@
 
 ## 开发流程
 
-项目按阶段推进，每个阶段结束需要项目负责人确认后才能进入下一阶段：
+项目按开发步骤推进，每个步骤结束需要项目负责人确认后才能进入下一步（路线图中的“阶段 0–8”是另一套编号，指功能里程碑，见 `docs/roadmap.md` 第 4 节）：
 
-1. 阶段 0 立项：仓库、规则、目录骨架、构建与 CI —— 产物：本文件、README、CMake 骨架、CI workflow
-2. 阶段 1 需求：需求文档、backlog（带优先级与验收标准） —— 产物：`docs/requirements.md`、issue 列表
-3. 阶段 2 设计：架构、接口、数据模型、关键取舍 —— 产物：`docs/decisions/*`（架构决策记录）、`docs/data-models.md` 等设计文档
-4. 阶段 3 迭代实现：每个 issue 走一个完整闭环（分支 → 测试 → 实现 → PR → 评审 → 合并）
-5. 阶段 4 发布：版本 tag、CHANGELOG、release note
-6. 阶段 5 复盘：更新文档与流程，进入下一轮
+1. 步骤 0 立项：仓库、规则、目录骨架、构建与 CI —— 产物：本文件、README、CMake 骨架、CI workflow
+2. 步骤 1 需求：需求文档、backlog（带优先级与验收标准） —— 产物：`docs/requirements.md`、issue 列表
+3. 步骤 2 设计：架构、接口、数据模型、关键取舍 —— 产物：`docs/decisions/*`（架构决策记录）、`docs/data-models.md` 等设计文档
+4. 步骤 3 迭代实现：每个 issue 走一个完整闭环（分支 → 测试 → 实现 → PR → 评审 → 合并）
+5. 步骤 4 发布：版本 tag、CHANGELOG、release note
+6. 步骤 5 复盘：更新文档与流程，进入下一轮
 
-迭代实现阶段的单个 issue 流程：
+迭代实现中的单个 issue 流程：
 
 1. 从 backlog 取一个有验收标准的 issue
 2. 开分支 `feature/<slug>`（修复用 `fix/<slug>`）
@@ -73,8 +73,8 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 
 ## 架构红线（MUST）
 
-1. **唯一权威状态**：`Document` 是音乐数据的唯一权威来源。所有修改必须经过 `Editor` 的命令接口；禁止绕过命令直接改文档对象。
-2. **引擎只读**：`Engine` 只读取不可变的 `RenderSnapshot`，绝不写 `Document`。
+1. **唯一权威状态**：`Project`（权威文档模型，定义在 `core/include/daw/core/document.hpp`）是音乐数据的唯一权威来源。所有修改必须经过 `Editor` 的命令接口；禁止绕过命令直接改文档对象。
+2. **引擎只读**：`Engine` 只读取不可变的 `RenderSnapshot`，绝不写 `Project`。
 3. **实时线程纪律**：render 路径禁止内存分配、加锁、文件 I/O、异常、阻塞式日志和等待；使用固定容量结构。
 4. **时间单位**：文档内所有位置用整数 tick（PPQ 默认 960）。秒、样本只出现在 engine 的调度边界和 `core` 的 `TempoMap` 换算工具中；文档字段和命令参数只用 tick，不得混用。
 5. **平台无关 core**：`core/` 不依赖 JUCE、Android、操作系统 API、UI 框架。
@@ -87,9 +87,9 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 ## 目录约定
 
 - 公开头文件放在 `<module>/include/daw/<module>/`；实现放在 `<module>/src/`。
-- 新增模块目录前必须先更新本文件与架构文档；`ui/`、`gateway/` 等未来模块暂不创建。
+- 新增模块目录前必须先更新本文件与 `docs/roadmap.md`（范围与路线）；`ui/`、`gateway/` 等未来模块暂不创建。
 - `.gitkeep` 只用于保留空目录；目录出现真实文件后删除对应 `.gitkeep`。
-- 测试文件按被测模块镜像放置，例如 `tests/core/time_test.cpp`。
+- 测试文件按被测模块镜像放置，例如 `tests/core/document_test.cpp`。
 - 文档中文；代码标识符英文；代码注释解释 why，不写无信息量的注释。
 
 ## 命名与代码风格
@@ -98,7 +98,7 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 - 类型 `UpperCamelCase`；函数 `lowerCamelCase`；成员变量尾部下划线；文件名 `snake_case`。
 - 避免 GCC 专有扩展，保证以后 Clang/NDK 能编译。
 - 代码优先直白、可测试；不使用炫技模板；不提前优化。
-- 依赖最小化；当前计划只允许 `doctest` 与 `nlohmann/json`（实际引入前先走“新依赖”确认）。
+- 依赖最小化；当前第三方依赖只有 `nlohmann/json`（3.11.2，MIT，库代码中仅 `daw_io` 私有使用）；测试使用项目内置驱动 `tests/test_framework.hpp`。新增任何依赖先走“新依赖”确认。
 
 ## 构建与验证
 
@@ -110,8 +110,8 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 
 ## 变更规则
 
-- 架构或边界变化：先改 `docs/roadmap.md` 或 `docs/decisions/*` 中的对应文档，再改代码。
-- 命令/查询接口变化：先改接口文档，再改实现。
+- 架构或边界变化：先改 `docs/roadmap.md` 或 `docs/decisions/*` 中的对应文档，并同步本文件，再改代码。
+- 命令/查询接口变化：先改 `docs/requirements.md` 对应 FR 与 `docs/data-models.md` 的字段/校验规则，再改实现。
 - 大改动先给方案，确认后再动手。
 - 模块实施顺序由项目负责人决定；不得自行按某个顺序批量生成模块。
 - 删除文件/目录、改写 git 历史、推送远端、修改密钥/CI 等操作，先询问。
@@ -120,7 +120,7 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 
 ## 版本
 
-- 语义化版本（`MAJOR.MINOR.PATCH`），第一阶段目标是 `v0.1.0`。
+- 语义化版本（`MAJOR.MINOR.PATCH`）。`v0.1.0` 已于 2026-12-21 发布；下一版本 `v0.2.0`。
 - 每次发布打 tag 并更新 `CHANGELOG.md`。
 
 ## 当前状态
@@ -131,5 +131,5 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
   - `daw_cli`：`midi2json`、`json2midi`
   - `daw_tests`：53 个测试覆盖 core / smf reader / importer / json / exporter / cli / 往返
 - 2026-12-22：整体范围与路线已确定，见 `docs/roadmap.md`。`daw-core` 仅负责 C++ 核心库（不含 Android 壳、UI、语音前端）；下一版本 v0.2.0 为“模型地基”。
-- 2026-12-22：v0.2.0 模型地基设计文档（`docs/decisions/0001-model-v2-decisions.md`、`docs/data-models.md` 第 8 节、`docs/requirements.md` v0.2.0 节、`docs/backlog.md` M-1..M-9）已提交评审，尚未实现。
+- 2026-12-22：v0.2.0 模型地基设计文档（`docs/decisions/0001-model-v2-decisions.md`、`docs/data-models.md` 第 8 节、`docs/requirements.md` v0.2.0 节、`docs/backlog.md` M-1..M-9）已合并进 `main`，待负责人确认冻结；尚未实现。
 - 尚未实现：Clip、稳定 ID、编辑器命令与 undo、离线引擎、实时播放、Android 后端、UI。

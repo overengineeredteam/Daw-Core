@@ -1,6 +1,6 @@
 # ADR-0001：模型 v2 的关键决策
 
-- 状态：提议（2026-12-22，待 PR 评审后确认）
+- 状态：提议（待负责人确认冻结）
 - 背景：`docs/roadmap.md` 第 0 阶段（v0.2.0“模型地基”）需要把 v0.1.0 的转换用模型升级为可编辑的权威文档。
 
 ## 决策 1：Clip 内事件使用相对 tick，automation 使用绝对 tick
@@ -46,7 +46,7 @@
 ## 决策 4：tempo 只做分段常量，换算工具在 core
 
 - `TempoEvent = { tick, microsecondsPerQuarter }`，有效区间 `[tick_i, tick_{i+1})`，不做线性/指数渐变。
-- `core` 提供 `TempoMap` 工具：由 `Project.tempoMap` 构造，提供 `secondsForTick`、`tickForSeconds`、`framesForTick`、`framesPerTick` 等换算（越界钳位语义见 `docs/requirements.md` FR-6）；用 `long double` 累加避免漂移。
+- `core` 提供 `TempoMap` 工具：由 `Project.tempoMap` 构造，提供 `secondsForTick`、`tickForSeconds`、`framesForTick`、`framesPerTick` 等换算（越界钳位语义见 `docs/requirements.md` v0.2.0 FR-6：负 tick 按 tick 0 计算、超出最后一段 tempo 时按最后一段外推）；用 `long double` 累加避免漂移。
 - 类型上用 `using Tick = std::int64_t; using Frame = std::uint64_t;` 别名，不做强类型包装。
 
 理由：与 MIDI `0x51` 语义一致；换算简单、调度简单；渐变 tempo 属于后续版本，需要时以 v2→v3 迁移加入（不加预留字段）。

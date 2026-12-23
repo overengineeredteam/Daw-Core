@@ -1,6 +1,6 @@
 # 数据模型说明
 
-- 状态：v0.2.0 草案（Project 模型升级为可编辑权威模型）
+- 状态：v0.2.0 草案（待负责人确认冻结）
 - 日期：2026-12-22
 - 说明：v0.2.0 的模型与 JSON 见第 8 节；第 2、3 节保留为 v0.1.0 的历史格式（`version 1`），并可由 8.5 节迁移。
 
@@ -59,7 +59,7 @@
 | **SysEx** | System Exclusive，系统专属消息，MIDI 里用于厂商自定义数据的事件 |
 | **meta event** | 元事件，MIDI 文件里以 `0xFF` 开头的非通道事件，用来记速度、拍号等 |
 | **channel event** | 通道事件，带通道号 0–15 的 MIDI 消息，如音符、控制器 |
-| **VLQ** | Variable Length Quantity，可变长整数，MIDI 用来压缩写 delta time 的编码 |
+| **VLQ** | Variable Length Quantity，可变长整数，MIDI 用它压缩编码 delta time（相邻事件之间的 tick 差） |
 
 ---
 
@@ -123,7 +123,7 @@ SmfFile
 | `NoteOff` | 松开音符 | `0x80` | 音高 | 力度（松开时通常 0） |
 | `NoteOn` | 按下音符 | `0x90` | 音高 | 力度（值为 0 等价于 `NoteOff`） |
 | `PolyPressure` | 复音触后：每个音单独的压力 | `0xA0` | 音高 | 压力 0–127 |
-| `ControlChange` | 控制器变化 | `0xB0` | 控制器编号（CC 号） | 值 0–127 |
+| `ControlChange` | 控制器变化 | `0xB0` | 控制器编号（CC 号，CC 是 Control Change 的简称） | 值 0–127 |
 | `ProgramChange` | 切换音色 | `0xC0` | 音色编号（program） | 固定 0 |
 | `ChannelPressure` | 通道触后：整条通道一个压力 | `0xD0` | 压力 0–127 | 固定 0 |
 | `PitchBend` | 弯音 | `0xE0` | 低 7 位（LSB，最低有效位） | 高 7 位（MSB，最高有效位） |
@@ -150,7 +150,7 @@ SmfFile
 
 ### 1.6 真实字节例子
 
-这是一个两轨、480 PPQ 的 format 1 文件（`demo.mid`），用 `xxd`（十六进制查看工具）看到的字节：
+以如下的两轨、480 PPQ、format 1 文件字节为例（文件名 `demo.mid` 仅为示例），用 `xxd`（十六进制查看工具）看到的字节：
 
 ```text
 4d 54 68 64 00 00 00 06 00 01 00 02 01 e0
@@ -224,7 +224,7 @@ Track1 = SmfTrack
 - 一条 `NoteOn` 加一条 `NoteOff` 配对成**一个 `Note`（音符）**：有音高、力度、起点、时长。
 - 其他通道事件统一变成 **`ControlEvent`（控制事件）**。
 - tempo、拍号、调号从任意轨道的元事件里提取成全局列表。
-- 一个 SMF 轨道变成一个 `Track`（轨道），轨道名保留。
+- 有音符或控制事件的 SMF 轨道变成一个 `Track`（轨道），轨道名保留；没有音符也没有控制事件的轨道（例如只含 tempo 的 Conductor 轨）不生成 `Track`，其时间线元事件进入全局列表（见 `docs/requirements.md` v0.1.0 FR-2）。
 
 ### 2.1 结构图
 
@@ -285,7 +285,7 @@ Project
 
 | 字段（英文） | 中文说明 | 例子 |
 |---|---|---|
-| `name` | 轨道名；源 MIDI 没有名字时用 `"Track 1"` 之类的默认名 | `"Piano"` |
+| `name` | 轨道名；源 MIDI 没有名字时用 `"Track N"`，N 为源轨道序号（从 1 开始，见 `docs/requirements.md` v0.1.0 FR-2） | `"Piano"` |
 | `notes` | 该轨的音符列表，按固定顺序排列（见 2.9） | 见 2.7 |
 | `controlEvents` | 该轨的控制事件列表，按固定顺序排列（见 2.9） | 见 2.8 |
 
@@ -336,7 +336,7 @@ ControlEvent { tick=0, type="program_change", channel=0, program=0 }
 
 ### 2.9 排序规则（规范顺序）
 
-v0.1.0 不设对象编号（ID）和 `nextId`：MIDI 文件里没有 ID，如果工程模型里有，`JSON → MIDI → JSON` 后 ID 无法保持，往返一致性就无从比较。
+v0.1.0 不设对象编号（ID，identifier 的缩写）和 `nextId`（下一个可用 ID 序号）：MIDI 文件里没有 ID，如果工程模型里有，`JSON → MIDI → JSON` 后 ID 无法保持，往返一致性就无从比较。
 
 为了判断“两个 `Project` 是否语义相同”，数组顺序必须固定：
 
@@ -347,7 +347,7 @@ v0.1.0 不设对象编号（ID）和 `nextId`：MIDI 文件里没有 ID，如果
 
 ### 2.10 Project 例子
 
-把 1.6 的 `SmfFile` 转换后（源 PPQ 480 → 工程 PPQ 960，所有 tick 乘 2；空的 Conductor 轨不保留，它的 tempo/拍号/调号进入全局列表）：
+把 1.6 的 `SmfFile` 转换后（源 PPQ 480 → 工程 PPQ 960，所有 tick 乘 2；空的 Conductor（指挥）轨不保留，它的 tempo/拍号/调号进入全局列表）：
 
 ```text
 Project
@@ -487,7 +487,7 @@ Project
 | `FF 59`（调号） | `KeySignatureEvent` | 同上 |
 | `FF 03`（轨道名） | `Track.name` | 空名用默认名 |
 | `NoteOn` + `NoteOff` | `Note` | 同一（channel，pitch）用 FIFO（先进先出）队列配对：`NoteOn`（力度 > 0）入队，`NoteOff` 或 `NoteOn`（力度 = 0）出队；时长 = 松开 tick − 按下 tick |
-| 未配对 `NoteOn` | `Note` | 在该轨 `lastTick` 处闭合，计入 warning |
+| 未配对 `NoteOn` | `Note` | 在该轨 `lastTick` 处闭合（若 `lastTick` 早于音符起点则取起点），计入 warning |
 | 未配对 `NoteOff` | 丢弃 | 计入 warning |
 | CC / `ProgramChange` / `PitchBend` / `PolyPressure` / `ChannelPressure` | `ControlEvent` | 按 type 映射字段；弯音两字节合成 14 位 |
 | `FF 2F`（轨道结束） | — | 结束该轨解析，不进入 `Project` |
@@ -503,17 +503,17 @@ Project
 | 源（Project） | 目标（SMF 模型） | 转换规则 |
 |---|---|---|
 | `Project.ppq = 960` | `SmfFile.ppq = 960` | 固定按 960 写出 |
-| `tempoMap` / `timeSignatures` / `keySignatures` | 第一条轨道的 `MetaEvent` | 各事件写在对应 tick；时间线元事件放在同一轨（或单独时间线轨） |
+| `tempoMap` / `timeSignatures` / `keySignatures` | 第一条轨道的 `MetaEvent` | 各事件写在对应 tick，放在第一条 `MTrk`（即第一条 Track）；`Project` 没有轨道时单独写一条只含时间线的 `MTrk` |
 | `Track.name` | `FF 03` | 写在轨道 tick 0 |
 | `Note` | `NoteOn` + `NoteOff` | `NoteOn` 在 `startTick`，`NoteOff` 在 `startTick + durationTicks`，力度用 `Note.velocity` |
 | `ControlEvent` | 对应通道消息 | 按 type 转回状态字节与数据字节；弯音的 14 位值拆成 LSB / MSB |
 | `Tick` | `delta time`（相邻事件 tick 差） | 按事件 tick 排序后做相邻差值，再用 VLQ 编码 |
 | 轨道结束 | `FF 2F 00` | 每条轨道末尾写轨道结束标记 |
-| — | header（文件头） | format 1；轨道数 = Project 轨道数（如时间线单独成轨再加 1） |
+| — | header（文件头） | format 1；轨道数 = Project 轨道数；`Project` 没有轨道时为 1（仅时间线轨） |
 
 ### 4.3 为什么要先经过 SMF 原始模型，再转 Project？
 
-因为 MIDI 的字节层语义（running status 状态压缩、VLQ、delta time、状态字节高 4 位、元事件长度）和音乐语义（音符、拍号、调号）是两套东西。拆成两层后：
+因为 MIDI 的字节层语义（running status：后续事件省略重复的状态字节；VLQ；delta time；状态字节高 4 位；元事件长度）和音乐语义（音符、拍号、调号）是两套东西。拆成两层后：
 
 - 解析层只关心“字节 → 事件”，测试可以用构造器手工拼字节。
 - 语义层只关心“事件 → 音乐对象”，测试可以直接构造事件列表。
@@ -561,7 +561,7 @@ ImportReport（导入报告）
 | `unknownMetaEvents` | 被丢弃的其他元事件数量 |
 | `warnings` | 文字提示列表 |
 
-导出报告类似，记录写出的轨道、音符、控制事件数量，以及被跳过的条目（具体字段实现时再细化）。报告不进入 `Project`，也不写进 JSON。
+导出报告 `ExportReport` 字段：`tracks`（写出的轨道数）、`notes`（写出的音符数）、`controlEvents`（写出的控制事件数）。报告不进入 `Project`，也不写进 JSON。
 
 ---
 
@@ -580,7 +580,7 @@ ImportReport（导入报告）
 
 ---
 
-## 7. 需要确认的设计取舍
+## 7. v0.1.0 的设计取舍（已确认）
 
 1. **一个 SMF 轨道 → 一个 `Track`，不按通道拆轨**：MIDI 文件里一条轨道常包含多个 channel，拆轨会改变轨道结构；让 `Note.channel` / `ControlEvent.channel` 携带通道，MIDI → JSON → MIDI 更接近原样。
 2. **事件用绝对 tick，没有 `Clip`**：简化 v0.1.0；后续如果要引入片段局部坐标，属于模型迁移，应先写 ADR（Architecture Decision Record，架构决策记录）。
@@ -588,7 +588,7 @@ ImportReport（导入报告）
 4. **空轨 / Conductor（指挥）轨不保留为 `Track`**：其时间线元事件进入全局列表，轨道名不再保留（通过 report 提示）。
 5. **不带对象编号（ID）与 `nextId`**：MIDI 没有 ID，保留它们会让 `JSON → MIDI → JSON` 无法逐字段相等；等后续引入编辑命令时再设计 ID 方案，并写 ADR。
 
-以上取舍已确认并写入 `docs/requirements.md` 与设计文档。
+以上是 v0.1.0 的取舍；其中第 2、5 条在 v0.2.0 由 `docs/decisions/0001-model-v2-decisions.md` 决策 1、2 取代（引入 Clip 相对 tick 与稳定 ID/`nextId`）。
 
 ---
 
@@ -650,7 +650,7 @@ Project
 | `Track` | `mute` | 静音 | false |
 | `Track` | `solo` | 独奏 | false |
 | `Track` | `route` | 输出目标，v2 固定 `"master"` | `"master"` |
-| `Track` | `instrument` | 乐器引用 `{ id, preset }` | `{"builtin.synth", "default"}` |
+| `Track` | `instrument` | 乐器引用 `{ id, preset }` | `{"id": "builtin.synth", "preset": "default"}` |
 | `Clip` | `id` | 片段 ID，格式 `c` + 序号 | 必填 |
 | `Clip` | `startTick` | 绝对起点 | 必填 |
 | `Clip` | `lengthTicks` | 播放窗口长度（事件可在窗口外但隐藏）；`>= 0` | 必填 |
@@ -667,7 +667,7 @@ ID 规则：
 
 ### 8.4 JSON v2
 
-`daw.project` 的 `version` 为 `2`。在 v1 结构基础上：
+`daw.project` 的 `version` 为 `2`。相对 v1 的变化：
 
 - 顶层增加 `nextId`；
 - `tracks[].id`、`tracks[].channel`、`tracks[].gain`、`tracks[].pan`、`tracks[].mute`、`tracks[].solo`、`tracks[].route`、`tracks[].instrument`；
@@ -680,7 +680,7 @@ ID 规则：
 
 v2 校验规则：
 
-- 位置类 tick（`Clip.startTick`、`Note.startTick`、`ControlEvent.tick`、`AutomationPoint.tick`、时间线事件 tick）为整数，范围 0..`0x0FFFFFFF`；`Clip.lengthTicks >= 0`、`Note.durationTicks >= 0`，且“起点 + 长度”的绝对值不超过 `0x0FFFFFFF`；
+- 位置类 tick（`Clip.startTick`、`Note.startTick`、`ControlEvent.tick`、`AutomationPoint.tick`、时间线事件 tick）为整数，范围 0..`0x0FFFFFFF`；`Clip.lengthTicks >= 0`、`Note.durationTicks >= 0`，且“起点 + 长度”的结果不超过 `0x0FFFFFFF`；
 - `nextId >= 1`，且大于所有已分配 ID 的序号；
 - ID 格式必须为类型前缀 + 正整数：`t`（Track）、`c`（Clip）、`n`（Note）、`e`（ControlEvent）、`a`（AutomationLane），前缀必须与对象类型一致；全工程所有序号不重复；
 - `gain` 有限数；`pan` 在 `-1..1`；`mute`/`solo` 为布尔；`channel` 0..15；`name` 非空；
@@ -707,9 +707,9 @@ JSON 字段顺序固定：
      - 事件改为相对：新 `event.tick = 旧 absolute - clip.startTick`；
      - `clip.lengthTicks = max(max(note.startTick + durationTicks), max(control.tick)) - clip.startTick`，若为 0 则取 1，且不超过 `0x0FFFFFFF - clip.startTick`。
   2. 分配 ID 的固定顺序：按 Track 数组顺序，每条轨道依次分配 `t`（轨道）、`c`（Clip），然后按 notes 的规范顺序逐个分配 `n`，再按 controlEvents 的规范顺序逐个分配 `e`；`automation` 为空不分配；`nextId` = 最大序号 + 1。例如两轨各带一个 Clip 和一个 Note：`t1`、`c2`、`n3`、`t4`、`c5`、`n6`，`nextId` = 7。
-  3. 补默认值：`gain=1.0, pan=0.0, mute=false, solo=false, route="master", instrument={builtin.synth, default}, automation=[]`。
+  3. 补默认值：`gain=1.0, pan=0.0, mute=false, solo=false, route="master", instrument={id:"builtin.synth", preset:"default"}, automation=[]`。
   4. 时间线、`keySignatures` 原样；按规范排序。
-- 加载结果标记 `migratedFromV1`（供 CLI 提示）。
+- 加载结果标记 `migratedFromV1`（是否由 v1 迁移而来，供 CLI 提示）。
 - 只写 v2；`version` 不是 1 或 2 报错。
 
 ### 8.6 往返与导出

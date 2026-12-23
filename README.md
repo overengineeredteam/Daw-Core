@@ -33,12 +33,13 @@ build/dev/bin/daw_cli.exe json2midi project.json output.mid
 - [路线图与范围](docs/roadmap.md)
 - [需求](docs/requirements.md)
 - [数据模型](docs/data-models.md)
+- [ADR-0001：模型 v2 决策](docs/decisions/0001-model-v2-decisions.md)
 - [Backlog](docs/backlog.md)
 - [开发约束](CLAUDE.md)
 
 ## 范围
 
-本仓库仅负责平台无关的 C++ 核心库（core / io / engine / platform / cli / gateway）。Android 应用壳、UI 与语音前端不在本仓库。详见 [路线图](docs/roadmap.md)。
+本仓库仅负责平台无关的 C++ 核心库。当前已有代码的模块是 `core/`、`io/`、`cli/`；`engine/`、`platform/` 为规划中模块，`gateway/` 更晚。Android 应用壳、UI 与语音前端不在本仓库。详见 [路线图](docs/roadmap.md)。
 
 ## 技术方向
 

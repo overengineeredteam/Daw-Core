@@ -134,4 +134,5 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 - 2026-12-22：v0.2.0 模型地基设计文档（`docs/decisions/0001-model-v2-decisions.md`、`docs/data-models.md` 第 8 节、`docs/requirements.md` v0.2.0 节、`docs/backlog.md`）已合并进 `main`，尚未实现。
 - 2026-12-23：v0.2.0 模型地基设计文档与路线图冻结为已确认状态。
 - 2026-12-23：v0.2.0 地基（#9）实现：`Project` v2 模型（Clip、稳定 ID、混音字段、instrument、automation、`nextId`）、校验、`daw.project` v2 读写与 v1→v2 迁移、io/cli 适配；测试 91 个。
-- 尚未实现：Editor 与命令、查询与命令 JSON、TempoMap、离线引擎、实时播放、Android 后端、UI。
+- 2026-12-23：v0.2.0 的 TempoMap 换算（#10）实现：`core` 新增 `TempoMap`（tick↔秒↔帧）与 `Frame` 别名；测试 100 个。
+- 尚未实现：Editor 与命令、查询与命令 JSON、离线引擎、实时播放、Android 后端、UI。

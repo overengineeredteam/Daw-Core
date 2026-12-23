@@ -18,11 +18,11 @@
 
 ## v0.2.0：模型地基（已冻结，待实现）
 
-任务按“每个 PR 合入后 CI 仍能通过”切分：替换 `Project` 模型后 `io/cli` 必须改为访问 v2 结构才能编译，现有测试也断言 v1 JSON 结构，因此 Project v2 数据结构、稳定 ID、JSON v2 与迁移、io/cli 适配、现有测试更新必须在同一个 PR 完成，合成 M-1。
+任务按“每个 PR 合入后 CI 仍能通过”切分：替换 `Project` 模型后 `io/cli` 必须改为访问 v2 结构才能编译，现有测试（如 `tests/io/project_json_test.cpp`、`tests/cli_test.cpp`）也断言 v1 JSON 结构，因此 Project v2 数据结构、稳定 ID、JSON v2 与迁移、io/cli 适配、现有测试更新必须在同一个 PR 完成，合成 M-1。
 
 | 编号 | 任务 | 需求 | 依赖 | 状态 |
 |---|---|---|---|---|
-| M-1 | v0.2.0 地基：Project v2 数据结构、稳定 ID、JSON v2 读写与 v1→v2 迁移、io/cli 适配、现有 `tests/` 53 个测试更新到 v2 | v0.2.0 FR-1, FR-7, FR-8（`tests/` 下 53 个测试部分） | — | 待开始 |
+| M-1 | v0.2.0 地基：Project v2 数据结构、稳定 ID、JSON v2 读写与 v1→v2 迁移、io/cli 适配、现有 `tests/` 53 个测试更新到 v2 | v0.2.0 FR-1, FR-7, FR-8（`tests/` 下 53 个测试；`midi2json`/`json2midi` 输出 v2；导入器单 Clip、`ImportReport`/`ExportReport` 保持） | — | 待开始 |
 | M-2 | TempoMap 换算（tick↔秒↔样本） | v0.2.0 FR-6 | M-1 | 待开始 |
 | M-3 | Editor：事务、快照 undo/redo、`baseVersion` | v0.2.0 FR-2 | M-1 | 待开始 |
 | M-4 | 命令集 A：轨道、音符、控制事件、时间线 | v0.2.0 FR-3 | M-3 | 待开始 |

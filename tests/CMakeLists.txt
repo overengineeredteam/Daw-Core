@@ -1,6 +1,7 @@
 add_executable(daw_tests
     main.cpp
     core/document_test.cpp
+    core/editor_test.cpp
     core/tempo_map_test.cpp
     io/smf_reader_test.cpp
     io/midi_importer_test.cpp

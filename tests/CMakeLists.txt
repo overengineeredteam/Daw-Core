@@ -1,5 +1,6 @@
 add_executable(daw_tests
     main.cpp
+    core/commands_a_test.cpp
     core/document_test.cpp
     core/editor_test.cpp
     core/tempo_map_test.cpp

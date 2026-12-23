@@ -139,4 +139,5 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 - 2026-12-23：v0.2.0 的命令集 A（#12）实现：`commands.hpp`/`commands.cpp` 的轨道、音符、控制事件、时间线共 18 个命令；测试 135 个。
 - 2026-12-24：v0.2.0 的命令集 B（#13）实现：Clip、混音、instrument、automation 共 13 个命令；测试 150 个。
 - 2026-12-24：v0.2.0 的查询接口、命令 JSON 与 CLI（#14）实现：`core/query.hpp`、`io/command_json.hpp`、`io/query_json.hpp`、CLI `edit`/`show`/`notes`/`controls`；测试 189 个。
-- 尚未实现：`tests/acceptance/` 验收套件更新、离线引擎、实时播放、Android 后端、UI。
+- 2026-12-24：v0.2.0 的独立黑盒验收套件（#15）更新到 v2：`tests/acceptance/acceptance_test.cpp` 检查数 2077、0 失败，独立编译（`g++ -std=c++20 -static -I third_party tests/acceptance/acceptance_test.cpp -o build/acceptance_test.exe`）。
+- v0.2.0 全部 Issue（#9–#15）完成；尚未实现：离线引擎、实时播放、Android 后端、UI。

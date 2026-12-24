@@ -1,0 +1,62 @@
+#pragma once
+
+#include "daw/engine/render_snapshot.hpp"
+
+#include <cstddef>
+#include <memory>
+#include <span>
+#include <vector>
+
+namespace daw::engine {
+
+struct RenderConfig {
+    int sampleRate = 48000;
+    int blockSize = 512;
+};
+
+struct OfflineRenderResult {
+    int sampleRate = 0;
+    int channels = 2;
+    std::size_t frameCount = 0;
+    std::vector<float> interleaved;
+};
+
+// Samples a RenderSnapshot block by block. prepare() runs on the control thread and may
+// allocate or throw; renderBlock() runs on the audio thread and must not allocate, lock,
+// do I/O or throw (docs/requirements.md v0.3.0 FR-2/FR-3).
+class Renderer {
+public:
+    // The snapshot must outlive the renderer; it is read-only and never copied.
+    explicit Renderer(const RenderSnapshot& snapshot);
+    ~Renderer();
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+    Renderer(Renderer&&) noexcept;
+    Renderer& operator=(Renderer&&) noexcept;
+
+    // Validates config, converts ticks to samples, resets the voice pool and cursors.
+    // Throws std::invalid_argument for a non-positive sampleRate/blockSize or an invalid
+    // snapshot tempoMap (via core::TempoMap).
+    void prepare(const RenderConfig& config);
+
+    // Renders min(frames, blockSize, totalFrames - currentSample) stereo frames into
+    // interleaved and returns how many frames were written. The span must hold at least
+    // 2 * that count floats. Returns 0 once totalFrames is reached.
+    std::size_t renderBlock(std::span<float> interleaved, std::size_t frames);
+
+    // Valid after prepare(): total frames the render will produce.
+    std::size_t totalFrames() const;
+
+    // NoteOn events dropped because all 64 voices were busy; cleared by prepare().
+    std::size_t ignoredNoteOns() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Prepares a renderer once and loops renderBlock until totalFrames. The returned
+// interleaved buffer is stereo (L, R, ...) and holds frameCount * 2 floats.
+OfflineRenderResult renderOffline(const RenderSnapshot& snapshot, RenderConfig config);
+
+}  // namespace daw::engine

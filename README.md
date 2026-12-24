@@ -6,7 +6,7 @@
 
 **v0.1.0：MIDI ↔ JSON 双向转换**（已发布）
 
-**v0.3.0：离线引擎**（进行中：`engine` 渲染快照已实现；`Renderer`、混音/automation、`WavWriter` 与 CLI `render` 待实现）
+**v0.3.0：离线引擎**（进行中：`engine` 渲染快照与 `Renderer` 离线渲染已实现；混音/automation、`WavWriter` 与 CLI `render` 待实现）
 
 **v0.2.0：模型地基**（已完成：Project v2 模型、稳定 ID、JSON v2 与 v1 迁移、TempoMap 换算、Editor 事务与 undo/redo、命令集 A/B（全部 31 个编辑命令）、查询接口与命令 JSON、CLI `edit`/`show`/`notes`/`controls`、验收套件更新到 v2）
 
@@ -48,7 +48,7 @@ build/dev/bin/daw_cli.exe controls project.json <clipId>
 
 ## 范围
 
-本仓库仅负责平台无关的 C++ 核心库。当前已有代码的模块是 `core/`、`io/`、`cli/`；`engine/`、`platform/` 为规划中模块，`gateway/` 更晚。Android 应用壳、UI 与语音前端不在本仓库。详见 [路线图](docs/roadmap.md)。
+本仓库仅负责平台无关的 C++ 核心库。当前已有代码的模块是 `core/`、`io/`、`engine/`、`cli/`；`platform/` 为规划中模块，`gateway/` 更晚。Android 应用壳、UI 与语音前端不在本仓库。详见 [路线图](docs/roadmap.md)。
 
 ## 技术方向
 

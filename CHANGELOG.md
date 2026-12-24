@@ -6,6 +6,7 @@
 
 - `engine`：新建 `daw_engine` 模块与渲染快照（`render_snapshot.hpp`/`render_snapshot.cpp`）：`RenderSnapshot`、`RenderTrack`、`RenderAutomationLane`、`RenderEvent`、`RenderEventKind` 与 `buildRenderSnapshot(Project)`（速度/拍号归一化、`audible`、`instrument` 解析、`gain`/`pan` 校验、automation 过滤、Clip 窗口裁剪、`noteInstance` 编号、事件排序）。
 - `engine`：内置预设表（`synth_preset.hpp`/`synth_preset.cpp`）：`Waveform` 枚举、`SynthPreset` 与 `findBuiltinPreset`（仅 `builtin.synth`/`default`）。
+- `engine`：`Renderer` 调度与离线渲染（`renderer.hpp`/`renderer.cpp`）：`RenderConfig`、`Renderer`（`prepare`、`renderBlock`、`totalFrames()`、`ignoredNoteOns()`）、`OfflineRenderResult` 与 `renderOffline`；`TempoMap::framesForTick` 换算、`Voice` 池 64、正弦 + ADSR + 一阶低通、两级固定求和顺序、块大小无关与确定性。
 
 ## v0.2.0 - 2026-12-24
 

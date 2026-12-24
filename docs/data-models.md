@@ -894,7 +894,7 @@ RenderSnapshot
 | `channels` | 声道数 | `2` |
 | `bitsPerSample` | 位深（每个采样点多少位） | `16` |
 
-v0.3 写出固定为 PCM（脉码调制，未压缩）16 位、小端（little-endian，低字节在前）、立体声、44 字节 RIFF（一种容器格式）文件头。
+v0.3 写出固定为 PCM（脉码调制，未压缩）16 位、小端（little-endian，低字节在前）、立体声、44 字节 RIFF（一种容器格式）文件头。`WavWriter` 校验：`bitsPerSample != 16`、`channels != 2`、`sampleRate <= 0` 抛 `std::invalid_argument`；`frameCount > (0xFFFFFFFF − 36) / (channels × 2)`（RIFF chunk size 超过 32 位）抛 `std::invalid_argument`；两项校验都在读 `interleaved` 缓冲之前（`frameCount == 0` 不解引用，可为空指针）。
 
 ### 9.5 转换规则
 

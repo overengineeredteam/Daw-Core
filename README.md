@@ -34,6 +34,7 @@ build/dev/bin/daw_cli.exe edit project.json commands.json output.json   # comman
 build/dev/bin/daw_cli.exe show project.json
 build/dev/bin/daw_cli.exe notes project.json <clipId>
 build/dev/bin/daw_cli.exe controls project.json <clipId>
+build/dev/bin/daw_cli.exe render project.json out.wav
 ```
 
 ## 文档

@@ -403,11 +403,11 @@ TEST_CASE(mixAutomationSameFrameDedupeKeepsLastTick) {
         checkClose(leftAt(desc, frame), leftAt(ref, frame) * 0.25, 1e-6);
     }
 
-    // Same-frame dedupe also applies across a tempo change: with 1 us/quarter after tick
-    // 480, ticks 480 and 481 both land on frame 120. Tick 480 sets 0.75 and the later tick
-    // 481 sets 0.25, so the surviving value is 0.25 (constant everywhere). Keeping the
-    // earlier tick would instead ramp from 0.25 at frame 0 to 0.75 at frame 120.
-    const std::vector<TempoEvent> fastMap{{0, 500000}, {480, 1}};
+    // Same-frame dedupe also applies across a tempo change: with 240 BPM after tick 480,
+    // ticks 480 and 481 both round to frame 120 (120 and 120.125). Tick 480 sets 0.75 and
+    // the later tick 481 sets 0.25, so the surviving value is 0.25 (constant everywhere).
+    // Keeping the earlier tick would instead ramp from 0.25 at frame 0 to 0.75 at 120.
+    const std::vector<TempoEvent> fastMap{{0, 500000}, {480, 250000}};
     const std::vector<AutomationPoint> tempoPoints{{0, 0.25}, {480, 0.75}, {481, 0.25}};
     RenderTrack tempoTrack = makeTrack(1.0, 0.0, true, kDefaultPreset);
     tempoTrack.automation = {makeLane("gain", tempoPoints)};

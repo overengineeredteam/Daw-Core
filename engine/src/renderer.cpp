@@ -46,8 +46,8 @@ struct AutomationPointFrame {
 
 // Sample-domain automation curve (docs/data-models.md 9.3). Evaluation is a pure
 // function of the absolute sample; nextIndex always points at the first point whose
-// frame is strictly greater than the last evaluated sample, so block boundaries and
-// locate() resets cannot change the result.
+// frame is strictly greater than the last evaluated sample, so block boundaries
+// cannot change the result.
 struct AutomationCurve {
     std::vector<AutomationPointFrame> points;
     bool active = false;

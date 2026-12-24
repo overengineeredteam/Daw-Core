@@ -30,7 +30,7 @@
 | M-6 | 查询接口、命令 JSON、CLI（edit/show/notes/controls）、`testdata/midi/鸟之诗.mid` 往返 | v0.2.0 FR-4, FR-5, FR-8（`鸟之诗.mid` 往返部分） | M-1, M-4, M-5 | 完成 |
 | M-7 | 独立黑盒验收套件 `tests/acceptance/` 更新到 v2（人工编译运行，在 PR 贴结果） | v0.2.0 FR-8（`tests/acceptance/` 部分）, NFR-3 | M-6 | 完成 |
 
-## v0.3.0：离线引擎（已冻结，进行中）
+## v0.3.0：离线引擎（已冻结，已完成）
 
 | 编号 | 任务 | 需求 | 依赖 | 状态 |
 |---|---|---|---|---|
@@ -38,7 +38,7 @@
 | E-2 | `Renderer` 调度与离线渲染：`RenderConfig`、`prepare`（tick→sample、包络采样数、总帧数）、`renderBlock`（事件游标、`Voice` 池、合成、包络、低通）、`renderOffline` → `OfflineRenderResult` | v0.3.0 FR-2（不涉混音的部分）, FR-3, NFR-2 | E-1 | 完成 |
 | E-3 | 混音与 automation 渲染：轨道 gain/pan/`audible`、balance law、gain/pan automation 按 sample 线性插值覆盖静态值 | v0.3.0 FR-2（多轨混音验收）, FR-4 | E-2 | 完成 |
 | E-4 | `io::WavWriter` 与 CLI `render <project.json> <out.wav>` | v0.3.0 FR-5, FR-6, NFR-6 | E-2 | 完成 |
-| E-5 | v0.3.0 验收测试：确定性、block size 无关、事件时序、混音、automation、Clip 窗口、空工程、WAV 头；错误处理与性能（NFR-5/NFR-6 由跨任务实现满足、E-5 验收）；跨平台与依赖由 Linux CI、开发机验证与构建检查覆盖（NFR-2/NFR-4） | v0.3.0 NFR-1, NFR-3, NFR-5 | E-2, E-3, E-4 | 待开始 |
+| E-5 | v0.3.0 验收测试：确定性、block size 无关、事件时序、混音、automation、Clip 窗口、空工程、WAV 头；错误处理与性能（NFR-5/NFR-6 由跨任务实现满足、E-5 验收）；跨平台与依赖由 Linux CI、开发机验证与构建检查覆盖（NFR-2/NFR-4） | v0.3.0 NFR-1, NFR-3, NFR-5 | E-2, E-3, E-4 | 完成 |
 
 ## 后续版本
 

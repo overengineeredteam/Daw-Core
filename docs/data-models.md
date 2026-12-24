@@ -931,12 +931,12 @@ sample = llround(secondsForTick(tick) × sampleRate)
 
 WAV：14400 帧 × 2 声道 × 2 字节 = 57600 字节数据 + 44 字节头。
 
-### 9.7 待确认的设计点（v0.3.0 需求冻结前定）
+### 9.7 已确认的设计点（2026-12-24 冻结）
 
-1. `RenderEvent` 是否预留 `ControlChange`/`PitchBend` 枚举值以及 `controller`/`value` 字段（建议：预留）。
-2. 总帧数规则：最后一个 NoteOff 的 sample + 该轨 releaseSamples（建议：多轨取最大值；空工程 0 帧）。
-3. `RenderSnapshot` 是否带 `timeSignatures`（建议：带，成本低，供后续节拍器）。
-4. 未知 `instrument.id`/`preset`：构建快照时抛错（建议）。
-5. `audible` 在快照里算好（建议）还是留给渲染。
-6. `Voice` 满 64 时忽略新音符并计数（建议）。
-7. `default` 之外的 preset 留到后续版本还是 v0.3 一并做（建议：v0.3 只做 `default`）。
+1. `RenderEvent` 预留 `ControlChange`/`PitchBend` 枚举值（0/1）以及 `controller`/`value` 字段；v0.3 不产生这两类事件。
+2. 总帧数 = 最后一个 `NoteOff` 的 sample + 该轨 `releaseSamples`；多轨取最大值；空工程为 0 帧。
+3. `RenderSnapshot` 带 `timeSignatures`（归一化，v0.3 渲染不使用，供后续节拍器）。
+4. 未知 `instrument.id`/`preset` 在构建快照时抛错。
+5. `audible` 在快照里算好，不留给渲染阶段。
+6. `Voice` 满 64 时忽略新音符并计数。
+7. v0.3 只做 `default` 一个 preset，其余 preset 留到后续版本。

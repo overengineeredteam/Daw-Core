@@ -680,6 +680,7 @@ ID 规则：
 
 v2 校验规则：
 
+- 时间线：`tempoMap`、`timeSignatures` 非空且首项 `tick == 0`、严格升序；`microsecondsPerQuarter` 1..0xFFFFFF；拍号分子 1..255、分母为 2 的幂且 1..32768；`keySignatures` 的 `sharpsFlats` -7..7（`core/src/document.cpp` 的 `Validator::checkTimeline` 校验）；
 - 位置类 tick（`Clip.startTick`、`Note.startTick`、`ControlEvent.tick`、`AutomationPoint.tick`、时间线事件 tick）为整数，范围 0..`0x0FFFFFFF`；`Clip.lengthTicks >= 0`、`Note.durationTicks >= 0`，且“起点 + 长度”的结果不超过 `0x0FFFFFFF`；
 - `nextId` 在 `1..0xFFFFFFFF`，且大于所有已分配 ID 的序号；
 - ID 格式必须为类型前缀 + 正整数：`t`（Track）、`c`（Clip）、`n`（Note）、`e`（ControlEvent）、`a`（AutomationLane），前缀必须与对象类型一致；全工程所有序号不重复；
@@ -718,7 +719,6 @@ JSON 字段顺序固定：
 - 导出 SMF 时，`Note.startTick`、`ControlEvent.tick` 转回绝对 tick = `clip.startTick + event.tick`。
 - 同 tick 导出优先级：轨道名/时间线 meta → 控制事件 → `NoteOn` → `NoteOff`。
 
-
 ---
 
 ## 9. v0.3.0：离线引擎数据模型（2026-12-24 冻结）
@@ -732,7 +732,7 @@ JSON 字段顺序固定：
 
 时间单位约定（`docs/roadmap.md` 第 5 节设计原则第 1 条：用命名区分“拍位置”与“时间/样本位置”，避免单位混用）：`Project` 与 `RenderSnapshot` 只用 tick；`prepare` 之后只用 sample；`TempoMap`（`core/tempo_map.hpp` 已有的时间换算工具）是唯一换算口。
 
-### 9.1 四步链路
+### 9.1 渲染链路
 
 ```text
 Project（第 8 节）
@@ -780,8 +780,8 @@ RenderSnapshot
 |---|---|---|---|---|
 | `RenderSnapshot` | `ppq` | 工程 PPQ | int | `960` |
 | | `endTick` | 所有进入 `events` 的事件（控制事件不产生事件）的最大绝对 tick（仅参考，不决定总时长） | int64 | `480` |
-| | `tempoMap` | 归一化的速度表：按 `tick` 升序、同 tick 去重、保证 tick 0 有速度（缺省 500000）；通过 `validateProject` 的工程已由 8.4 时间线校验保证这些条件，归一化是对未经校验或手工构造的 `Project` 的防御 | `TempoEvent[]` | `[{0, 500000}]` |
-| | `timeSignatures` | 归一化的拍号表：按 `tick` 升序、同 tick 去重、保证 tick 0 有拍号（缺省 4/4）；同样是对未校验 `Project` 的防御；v0.3 渲染不使用 | `TimeSignatureEvent[]` | `[{0, 4, 4}]` |
+| | `tempoMap` | 归一化的速度表：按 `tick` 升序、同 tick 去重、保证 tick 0 有速度（缺省 500000）；通过 `validateProject` 的工程已由 8.4 节时间线规则（`tempoMap` 非空、首项 tick 0、严格升序）保证这些条件，归一化是对未经校验或手工构造的 `Project` 的防御 | `TempoEvent[]` | `[{0, 500000}]` |
+| | `timeSignatures` | 归一化的拍号表：按 `tick` 升序、同 tick 去重、保证 tick 0 有拍号（缺省 4/4）；同样是对未校验 `Project` 的防御（8.4 节时间线规则：`timeSignatures` 非空、首项 tick 0、严格升序）；v0.3 渲染不使用 | `TimeSignatureEvent[]` | `[{0, 4, 4}]` |
 | | `tracks` | 每条轨道一份渲染参数；下标就是 `RenderEvent.trackIndex` 的值 | `RenderTrack[]` | 1 项 |
 | | `events` | 展开并排序后的播放事件（绝对 tick） | `RenderEvent[]` | 见 9.6 |
 | `RenderTrack` | `gain` | 静态音量（有限数） | double | `1.0` |
@@ -848,7 +848,7 @@ RenderSnapshot
 | `decaySamples` | 衰减采样数 | `3840` |
 | `releaseSamples` | 释放采样数 | `2400` |
 | `sustainLevel` | 保持电平 | `0.70` |
-| `filterAlpha` | 一阶低通系数：`cutoffHz` 为 0 或不小于 `0.45 × sampleRate` 时为 `1.0`（不滤波），否则 `1 − exp(−2π × cutoffHz / sampleRate)`（公式见 `docs/requirements.md` v0.3.0 FR-3） | `1.0` |
+| `filterAlpha` | 一阶低通系数：`cutoffHz` 为 0 或不小于 `0.45 × sampleRate` 时为 `1.0`（不滤波/旁通），否则 `1 − exp(−2π × cutoffHz / sampleRate)`（公式见 `docs/requirements.md` v0.3.0 FR-3） | `1.0` |
 
 `Voice`（发声单元；固定容量数组中一格，对应一个正在发声的音符）：
 
@@ -863,7 +863,7 @@ RenderSnapshot
 | `envelope` | 当前包络（envelope，0..1 的音量乘数） |
 | `age` | 按下后经过的采样数（决定起音/衰减位置） |
 | `releaseStart`、`releaseAge` | 进入释放时的包络值、释放后经过的采样数 |
-| `filterState` | 一阶低通滤波器的当前状态 |
+| `filterState` | 一阶低通滤波器的当前状态；初值 0；每采样点 `filterState += filterAlpha × (x − filterState)`，输出取 `filterState`（`filterAlpha == 1.0` 时旁通直接输出 `x`） |
 
 `TempoSegment`（速度分段）：`startTick`（段起点 tick）、`startSeconds`（从工程开头到段起点的秒数）、`secondsPerTick`（该段每 tick 多少秒）。
 
@@ -890,7 +890,7 @@ RenderSnapshot
 | `channels` | 声道数 | `2` |
 | `bitsPerSample` | 位深（每个采样点多少位） | `16` |
 
-v0.3 写出固定为 PCM（脉码调制，未压缩）16 位、小端（little-endian，低字节在前）、立体声、44 字节 RIFF（一种容器格式头）文件头。
+v0.3 写出固定为 PCM（脉码调制，未压缩）16 位、小端（little-endian，低字节在前）、立体声、44 字节 RIFF（一种容器格式）文件头。
 
 ### 9.5 转换规则
 
@@ -906,7 +906,7 @@ sample = TempoMap::framesForTick(tick, sampleRate)   // 内部按 long double �
 **note → 事件**（`buildRenderSnapshot`）：
 
 - 绝对起点 = `Clip.startTick + Note.startTick`；绝对终点 = 起点 + `durationTicks`。
-- 播放窗口 = `[Clip.startTick, Clip.startTick + Clip.lengthTicks)`：起点 ≥ 窗口末尾 → 整条跳过；终点 > 窗口末尾 → 终点截到窗口末尾。
+- 播放窗口 = `[Clip.startTick, Clip.startTick + Clip.lengthTicks)`：起点在窗口之外（`< Clip.startTick` 或 `≥ Clip.startTick + Clip.lengthTicks`）→ 整条跳过；终点 > 窗口末尾 → 终点截到窗口末尾。
 - `durationTicks == 0` 跳过；`velocity == 0` 也跳过（v2 校验要求 `Note.velocity` 在 1..127，此条仅防御未经校验的 `Project`）。
 - 生成 `NoteOn`（`tick = 起点`）与 `NoteOff`（`tick = 终点`），共享同一 `noteInstance`。
 
@@ -918,7 +918,7 @@ sample = TempoMap::framesForTick(tick, sampleRate)   // 内部按 long double �
 
 **总帧数**：对每条轨道取该轨最后一个 `NoteOff` 的 sample + 该轨的 `releaseSamples`；`totalFrames` = 各轨结果的最大值；没有任何 `NoteOff` 事件的工程（含空工程）为 0。
 
-**renderBlock 规则**：逐 sample 处理：事件游标指向 `sample == s` 的事件（同 sample 按调度顺序）；`NoteOn` 找空闲 `Voice`（`Renderer` 暴露被忽略计数，测试可断言；满 64 时忽略新音符并计数），频率 `440 × 2^((pitch − 69) / 12)`，`phaseIncrement = 2π × 频率 / sampleRate`，振幅 `velocity / 127 × 0.1`；`NoteOff` 按 `noteInstance` 找 voice 进入释放；每个活动 voice 计算 `sin(phase) × envelope × amplitude`，乘轨道左右增益加入累加器；静态 gain/pan 先换成左右增益（balance law，声像平衡律：pan<0 左 1、右 1+pan；pan>0 左 1−pan、右 1；中心双 1）；automation 存在且有点时按 sample 线性插值覆盖静态值（首点前取首点、末点后取末点）；`audible == false` 贡献 0；输出交错写入。
+**renderBlock 规则**：逐 sample 处理：事件游标指向 `sample == s` 的事件（同 sample 按调度顺序）；`NoteOn` 找空闲 `Voice`（`Renderer` 暴露被忽略计数，测试可断言；满 64 时忽略新音符并计数），频率 `440 × 2^((pitch − 69) / 12)`，`phaseIncrement = 2π × 频率 / sampleRate`，振幅 `velocity / 127 × 0.1`；`NoteOff` 按 `noteInstance` 找 voice 进入释放；每个活动 voice 计算包络 `envelope`（按 `age`/`releaseAge` 与 `attackSamples`/`decaySamples`/`releaseSamples`/`sustainLevel`：attack 线性 0→1，decay 线性 1→`sustainLevel`，sustain 保持，release 从进入释放时的包络值线性降到 0 后释放 voice）、`envelope × amplitude` 乘波形 `sin(phase)` 得到 voice 输出 `x`，再按该轨 `filterAlpha` 做一阶低通（`filterAlpha == 1.0` 不滤波；否则 `filterState += filterAlpha × (x − filterState)`，取 `filterState`），乘轨道左右增益加入累加器；`phase += phaseIncrement`、`age += 1`（释放时 `releaseAge += 1`）；静态 gain/pan 先换成左右增益（balance law，声像平衡律：pan<0 左 1、右 1+pan；pan>0 左 1−pan、右 1；中心双 1）；automation 存在且有点时按 sample 线性插值覆盖静态值（首点前取首点、末点后取末点；插值结果 gain clamp 到 ≥0、pan clamp 到 -1..1）；`audible == false` 贡献 0；输出交错写入。
 
 **确定性**：同输入同 `RenderConfig` 输出逐字节一致；不同 `blockSize` 逐样本一致（所有状态跟绝对 sample 位置走）。
 

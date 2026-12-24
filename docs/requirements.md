@@ -372,9 +372,9 @@
 ### FR-1 渲染快照
 
 - `buildRenderSnapshot(const Project&) -> RenderSnapshot`（`engine` 模块），结构按 `docs/data-models.md` 9.2 节。
-- 速度表/拍号表归一化：按 tick 升序、同 tick 去重、保证 tick 0 有速度（缺省 500000）与拍号（缺省 4/4）。通过 `validateProject` 的工程已由 `docs/data-models.md` 8.4 时间线校验保证这些条件；归一化是对未经校验或手工构造的 `Project` 的防御。
+- 速度表/拍号表归一化：按 tick 升序、同 tick 去重、保证 tick 0 有速度（缺省 500000）与拍号（缺省 4/4）。通过 `validateProject` 的工程已由 `docs/data-models.md` 8.4 节时间线规则（`tempoMap`/`timeSignatures` 非空、首项 tick 0、严格升序）保证这些条件；归一化是对未经校验或手工构造的 `Project` 的防御。
 - 轨道：`gain`/`pan` 校验并拷贝；`audible` 由 mute/solo 算好（任意轨道 solo 时只留 `solo && !mute`，否则留 `!mute`）；`(instrument.id, instrument.preset)` 查内置预设表，未知抛错；automation 只保留 `gain`/`pan`。
-- 音符展开：绝对起点 = `Clip.startTick + Note.startTick`，绝对终点 = 起点 + `durationTicks`；播放窗口 `[Clip.startTick, Clip.startTick + Clip.lengthTicks)`：起点在窗口外丢弃，终点越过窗口末尾则截到窗口末尾；`durationTicks == 0` 跳过；`velocity == 0` 也跳过（v2 校验要求 `Note.velocity` 1..127，该条仅防御未经校验的 `Project`）；每个音符产生共享 `noteInstance` 的 `NoteOn`/`NoteOff`，`noteInstance` 从 1 开始按 `tracks` → `clips` → Clip 内 `notes` 规范顺序依次分配。
+- 音符展开：绝对起点 = `Clip.startTick + Note.startTick`，绝对终点 = 起点 + `durationTicks`；播放窗口 `[Clip.startTick, Clip.startTick + Clip.lengthTicks)`：起点在窗口之外（`< Clip.startTick` 或 `>= Clip.startTick + Clip.lengthTicks`）丢弃，终点越过窗口末尾则截到窗口末尾；`durationTicks == 0` 跳过；`velocity == 0` 也跳过（v2 校验要求 `Note.velocity` 1..127，该条仅防御未经校验的 `Project`）；每个音符产生共享 `noteInstance` 的 `NoteOn`/`NoteOff`，`noteInstance` 从 1 开始按 `tracks` → `clips` → Clip 内 `notes` 规范顺序依次分配。
 - 事件排序：`tick` 升序 → `kind` 数值升序（`NoteOff` 在前，`NoteOn` 在后）→ `noteInstance` 升序。
 - 快照不含对 `Project` 的引用；控制事件不进入 `events`。
 
@@ -408,7 +408,7 @@
 - 频率：`440 × 2^((pitch − 69) / 12)`；`phaseIncrement = 2π × 频率 / sampleRate`。
 - 振幅：`velocity / 127 × 0.1`。
 - 包络：attack 线性升到 1 → decay 线性降到 `sustainLevel` → 保持 → release 从进入时的 envelope 线性降到 0（voice 置空闲）；`durationTicks` 很小/很大的音符都正确。
-- 一阶低通：`cutoffHz == 0` 时不滤波；`cutoffHz > 0` 且 `< 0.45 × sampleRate` 时用一阶低通 `filterAlpha = 1 − exp(−2π × cutoff / sampleRate)`；`cutoffHz ≥ 0.45 × sampleRate` 时旁通（`filterAlpha = 1.0`）。
+- 一阶低通：`cutoffHz == 0` 时不滤波；`0 < cutoffHz < 0.45 × sampleRate` 时 `filterAlpha = 1 − exp(−2π × cutoffHz / sampleRate)`，状态递推 `filterState += filterAlpha × (x − filterState)`（初值 0，输出取 `filterState`，见 `docs/data-models.md` 9.3 与 9.5）；`cutoffHz ≥ 0.45 × sampleRate` 时旁通（`filterAlpha = 1.0`）。
 - 同类音符重叠：同一音高两个重叠音符各占一个 voice，`NoteOff` 只结束匹配 `noteInstance` 的那个。
 
 验收：
@@ -416,7 +416,7 @@
 - 零时长/零力度音符不发声。
 - 同一音高重叠两音符分别启停，互不影响。
 - 64 voice 池满时新音符被忽略并计数，已发声的不受影响。
-- 频率：A4（pitch 69）= 440 Hz；C4（pitch 60）≈ 261.63 Hz（以过零/FFT 或采样断言）。
+- 频率：A4（pitch 69）= 440 Hz；C4（pitch 60）≈ 261.63 Hz（以过零（数采样点符号变化次数）或 FFT（快速傅里叶变换，把信号分解成频率成分）或采样断言）。
 
 ### FR-4 混音与 Automation
 

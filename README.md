@@ -6,7 +6,7 @@
 
 **v0.1.0：MIDI ↔ JSON 双向转换**（已发布）
 
-**v0.3.0：离线引擎**（进行中：`engine` 渲染快照与 `Renderer` 离线渲染已实现；混音/automation、`WavWriter` 与 CLI `render` 待实现）
+**v0.3.0：离线引擎**（进行中：`engine` 渲染快照与 `Renderer` 离线渲染、`io` `WavWriter` 与 CLI `render` 已实现；混音/automation 待实现）
 
 **v0.2.0：模型地基**（已完成：Project v2 模型、稳定 ID、JSON v2 与 v1 迁移、TempoMap 换算、Editor 事务与 undo/redo、命令集 A/B（全部 31 个编辑命令）、查询接口与命令 JSON、CLI `edit`/`show`/`notes`/`controls`、验收套件更新到 v2）
 
@@ -14,7 +14,7 @@
 - MIDI → `Project`（`ImportReport` 记录转换结果与告警）
 - `Project` ↔ `daw.project` JSON v2（读取 v1 时自动迁移为 v2）；v2 含 Clip、稳定 ID、混音字段、instrument、automation lane
 - `Project` → SMF format 1 导出（`ExportReport`）
-- CLI：`daw_cli midi2json <in.mid> <out.json>`、`daw_cli json2midi <in.json> <out.mid>`
+- CLI：`daw_cli midi2json <in.mid> <out.json>`、`daw_cli json2midi <in.json> <out.mid>`；另有 `edit`/`show`/`notes`/`controls` 与离线渲染 `render <project.json> <out.wav>`
 - 往返一致性：`MIDI → JSON → MIDI → JSON`、`JSON → MIDI → JSON` 语义逐字段相等
 
 ## 构建与测试
@@ -34,6 +34,7 @@ build/dev/bin/daw_cli.exe edit project.json commands.json output.json   # comman
 build/dev/bin/daw_cli.exe show project.json
 build/dev/bin/daw_cli.exe notes project.json <clipId>
 build/dev/bin/daw_cli.exe controls project.json <clipId>
+build/dev/bin/daw_cli.exe render project.json out.wav
 ```
 
 ## 文档

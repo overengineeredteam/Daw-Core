@@ -6,6 +6,7 @@
 #include "daw/io/project_json.hpp"
 #include "daw/io/smf_reader.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -29,6 +30,39 @@ std::string readText(const std::filesystem::path& path) {
     std::ifstream input(path, std::ios::binary);
     return std::string(
         std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+}
+
+std::vector<std::uint8_t> readBytes(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return std::vector<std::uint8_t>(
+        std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+}
+
+std::uint32_t leU32At(const std::vector<std::uint8_t>& bytes, std::size_t offset) {
+    return static_cast<std::uint32_t>(bytes[offset]) |
+           (static_cast<std::uint32_t>(bytes[offset + 1]) << 8) |
+           (static_cast<std::uint32_t>(bytes[offset + 2]) << 16) |
+           (static_cast<std::uint32_t>(bytes[offset + 3]) << 24);
+}
+
+std::string asciiAt(const std::vector<std::uint8_t>& bytes, std::size_t offset, std::size_t count) {
+    return std::string(bytes.begin() + static_cast<std::ptrdiff_t>(offset),
+                       bytes.begin() + static_cast<std::ptrdiff_t>(offset + count));
+}
+
+void checkWavHeader(const std::filesystem::path& path, std::size_t expectedFrames) {
+    const std::vector<std::uint8_t> bytes = readBytes(path);
+    const std::size_t dataLength = expectedFrames * 2U * 2U;
+    CHECK(bytes.size() == 44U + dataLength);
+    CHECK(asciiAt(bytes, 0, 4) == "RIFF");
+    CHECK(leU32At(bytes, 4) == 36U + dataLength);
+    CHECK(asciiAt(bytes, 8, 4) == "WAVE");
+    CHECK(asciiAt(bytes, 12, 4) == "fmt ");
+    CHECK(leU32At(bytes, 16) == 16U);
+    CHECK(leU32At(bytes, 24) == 48000U);
+    CHECK(leU32At(bytes, 28) == 192000U);
+    CHECK(asciiAt(bytes, 36, 4) == "data");
+    CHECK(leU32At(bytes, 40) == dataLength);
 }
 
 int runCli(std::vector<std::string> args) {
@@ -85,6 +119,31 @@ CapturedOutput runCliCapturingBoth(std::vector<std::string> args) {
 void writeText(const std::filesystem::path& path, const std::string& text) {
     std::ofstream out(path, std::ios::binary);
     out << text;
+}
+
+// docs/data-models.md 9.6 example: 120 BPM, track t1 (builtin.synth/default, unity gain,
+// centered pan) with clip c2 (length 960) holding note n3 (60, velocity 100, tick 0,
+// duration 480). Renders to 14400 frames = 0.3 s at 48000 Hz.
+daw::core::Project makeRenderExampleProject() {
+    daw::core::Project project;
+    project.tempoMap = {daw::core::TempoEvent{0, 500000}};
+    project.timeSignatures = {daw::core::TimeSignatureEvent{0, 4, 4}};
+    daw::core::Track track;
+    track.id = "t1";
+    track.name = "Synth";
+    track.gain = 1.0;
+    track.pan = 0.0;
+    track.mute = false;
+    track.solo = false;
+    daw::core::Clip clip;
+    clip.id = "c2";
+    clip.startTick = 0;
+    clip.lengthTicks = 960;
+    clip.notes = {daw::core::Note{"n3", 60, 100, 0, 0, 480}};
+    track.clips = {clip};
+    project.tracks = {track};
+    project.nextId = 4;
+    return project;
 }
 
 // Valid project: tempo 500000/4-4 at tick 0; t1 "Piano" with clip c2 (start 0,
@@ -508,4 +567,189 @@ TEST_CASE(cliBirdMidiRoundTripIsTextuallyStable) {
     const std::string firstText = readText(firstJson);
     CHECK(firstText.find("\"version\": 2,") != std::string::npos);
     CHECK(firstText == readText(secondJson));
+}
+
+TEST_CASE(cliRenderWritesWavAndPrintsSummary) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "render_example.json";
+    const auto wavPath = dir / "render_example.wav";
+    std::filesystem::remove(wavPath);
+    std::filesystem::remove(std::filesystem::path(wavPath.string() + ".tmp"));
+    daw::io::ProjectJson::save(makeRenderExampleProject(), projectPath);
+
+    const CapturedOutput run =
+        runCliCapturingBoth({"daw_cli", "render", projectPath.string(), wavPath.string()});
+    CHECK(run.exitCode == 0);
+    CHECK(run.stderrText.empty());
+    CHECK(run.stdoutText ==
+          "rendered: sampleRate=48000 channels=2 frames=14400 duration=0.300s\n");
+    CHECK(std::filesystem::exists(wavPath));
+    CHECK(!std::filesystem::exists(std::filesystem::path(wavPath.string() + ".tmp")));
+
+    // docs/data-models.md 9.6: 57600 data bytes + 44 header = 57644, RIFF chunk size 57636.
+    checkWavHeader(wavPath, 14400);
+    const std::vector<std::uint8_t> bytes = readBytes(wavPath);
+    CHECK(bytes.size() == 57644U);
+    CHECK(leU32At(bytes, 4) == 57636U);
+    // PCM: 16-bit, 2 channels, byteRate 48000 * 4, blockAlign 4, at offsets 20..35.
+    CHECK(leU32At(bytes, 20) == 0x20001U);  // audioFormat 1 (low) + channels 2 (high)
+    CHECK(leU32At(bytes, 32) == 0x100004U);  // blockAlign 4 (low) + bits 16 (high)
+    CHECK(leU32At(bytes, 28) == 192000U);
+    // Sample 0 starts at phase 0 with envelope 0, so both channels begin at 0.
+    CHECK(bytes[44] == 0U);
+    CHECK(bytes[45] == 0U);
+    CHECK(bytes[46] == 0U);
+    CHECK(bytes[47] == 0U);
+}
+
+TEST_CASE(cliRenderIsByteDeterministic) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "render_deterministic.json";
+    const auto firstPath = dir / "render_deterministic_1.wav";
+    const auto secondPath = dir / "render_deterministic_2.wav";
+    std::filesystem::remove(firstPath);
+    std::filesystem::remove(secondPath);
+    daw::io::ProjectJson::save(makeProject(), projectPath);
+
+    const CapturedOutput first =
+        runCliCapturingBoth({"daw_cli", "render", projectPath.string(), firstPath.string()});
+    CHECK(first.exitCode == 0);
+    CHECK(first.stderrText.empty());
+    const CapturedOutput second =
+        runCliCapturingBoth({"daw_cli", "render", projectPath.string(), secondPath.string()});
+    CHECK(second.exitCode == 0);
+    CHECK(second.stderrText.empty());
+    CHECK(first.stdoutText == second.stdoutText);
+    // Notes end at tick 360 (0.1875 s = 9000 frames) plus 2400 release frames.
+    // 11400 / 48000 = 0.2375, which is stored slightly below 0.2375 as a double, so
+    // fixed(3) prints 0.237.
+    CHECK(first.stdoutText ==
+          "rendered: sampleRate=48000 channels=2 frames=11400 duration=0.237s\n");
+    checkWavHeader(firstPath, 11400);
+    CHECK(readBytes(firstPath) == readBytes(secondPath));
+}
+
+TEST_CASE(cliRenderEmptyProjectWritesHeaderOnlyWav) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "render_empty.json";
+    const auto wavPath = dir / "render_empty.wav";
+    std::filesystem::remove(wavPath);
+    daw::core::Project empty;
+    empty.tempoMap = {daw::core::TempoEvent{0, 500000}};
+    empty.timeSignatures = {daw::core::TimeSignatureEvent{0, 4, 4}};
+    daw::io::ProjectJson::save(empty, projectPath);
+
+    const CapturedOutput run =
+        runCliCapturingBoth({"daw_cli", "render", projectPath.string(), wavPath.string()});
+    CHECK(run.exitCode == 0);
+    CHECK(run.stderrText.empty());
+    CHECK(run.stdoutText ==
+          "rendered: sampleRate=48000 channels=2 frames=0 duration=0.000s\n");
+    const std::vector<std::uint8_t> bytes = readBytes(wavPath);
+    CHECK(bytes.size() == 44U);
+    CHECK(asciiAt(bytes, 0, 4) == "RIFF");
+    CHECK(leU32At(bytes, 4) == 36U);
+    CHECK(asciiAt(bytes, 8, 4) == "WAVE");
+    CHECK(leU32At(bytes, 40) == 0U);
+}
+
+TEST_CASE(cliRenderMigratesV1Input) {
+    const auto dir = tempDir();
+    const auto v1Path = dir / "render_v1.json";
+    const auto wavPath = dir / "render_v1.wav";
+    std::filesystem::remove(wavPath);
+    writeText(v1Path, v1ProjectText());
+
+    const CapturedOutput run =
+        runCliCapturingBoth({"daw_cli", "render", v1Path.string(), wavPath.string()});
+    CHECK(run.exitCode == 0);
+    CHECK(run.stderrText == kMigrationNotice);
+    // The migrated note spans ticks 480..960: 24000 frames + 2400 release frames.
+    CHECK(run.stdoutText ==
+          "rendered: sampleRate=48000 channels=2 frames=26400 duration=0.550s\n");
+    checkWavHeader(wavPath, 26400);
+}
+
+TEST_CASE(cliRenderRejectsInvalidProjectsWithoutWritingOutput) {
+    const auto dir = tempDir();
+    const auto goodPath = dir / "render_good.json";
+    const auto outPath = dir / "render_bad_out.wav";
+    daw::io::ProjectJson::save(makeRenderExampleProject(), goodPath);
+
+    struct Case {
+        const char* label;
+        std::filesystem::path input;
+    };
+
+    // Valid core project but the instrument is not in the built-in synth table.
+    const auto unknownInstrumentPath = dir / "render_unknown_instrument.json";
+    {
+        daw::core::Project project = makeRenderExampleProject();
+        project.tracks[0].instrument = daw::core::Instrument{"missing.synth", "default"};
+        daw::io::ProjectJson::save(project, unknownInstrumentPath);
+    }
+    const auto invalidJsonPath = dir / "render_invalid_json.json";
+    writeText(invalidJsonPath, "{ not valid json");
+    const auto unknownVersionPath = dir / "render_unknown_version.json";
+    writeText(unknownVersionPath,
+              R"({"format":"daw.project","version":9,"ppq":960,"nextId":1,)"
+              R"("tempoMap":[{"tick":0,"microsecondsPerQuarter":500000}],)"
+              R"("timeSignatures":[{"tick":0,"numerator":4,"denominator":4}],)"
+              R"("tracks":[]})");
+    const auto invalidProjectPath = dir / "render_invalid_project.json";
+    writeText(invalidProjectPath,
+              R"({"format":"daw.project","version":2,"ppq":960,"tracks":[]})");
+    const auto missingPath = dir / "render_missing_input.json";
+    std::filesystem::remove(missingPath);
+
+    const Case cases[] = {
+        {"unknown instrument", unknownInstrumentPath},
+        {"invalid json", invalidJsonPath},
+        {"unknown version", unknownVersionPath},
+        {"invalid project", invalidProjectPath},
+        {"missing input", missingPath},
+    };
+    for (const Case& testCase : cases) {
+        std::filesystem::remove(outPath);
+        const CapturedOutput run =
+            runCliCapturingBoth({"daw_cli", "render", testCase.input.string(), outPath.string()});
+        if (run.exitCode != 1) {
+            throw Failure(std::string("expected exit code 1 for: ") + testCase.label);
+        }
+        CHECK(run.stdoutText.empty());
+        CHECK(run.stderrText.rfind("error: ", 0) == 0);
+        CHECK(!std::filesystem::exists(outPath));
+    }
+
+    // Unknown instrument reports the snapshot error message.
+    const CapturedOutput instrumentRun = runCliCapturingBoth(
+        {"daw_cli", "render", unknownInstrumentPath.string(), outPath.string()});
+    CHECK(instrumentRun.stderrText.find("unknown instrument") != std::string::npos);
+
+    // Unwritable output path: the parent directory does not exist.
+    const auto unwritablePath = dir / "render_no_such_dir" / "out.wav";
+    const CapturedOutput unwritable =
+        runCliCapturingBoth({"daw_cli", "render", goodPath.string(), unwritablePath.string()});
+    CHECK(unwritable.exitCode == 1);
+    CHECK(unwritable.stdoutText.empty());
+    CHECK(unwritable.stderrText.rfind("error: ", 0) == 0);
+    CHECK(!std::filesystem::exists(unwritablePath));
+    CHECK(!std::filesystem::exists(dir / "render_no_such_dir"));
+}
+
+TEST_CASE(cliRenderUsageErrorsExitWithCodeTwo) {
+    const CapturedRun noArgs = runCliCapturingStderr({"daw_cli", "render"});
+    CHECK(noArgs.exitCode == 2);
+    CHECK(noArgs.stderrText.find("daw_cli render <project.json> <out.wav>") != std::string::npos);
+
+    const CapturedRun oneArg = runCliCapturingStderr({"daw_cli", "render", "only_one"});
+    CHECK(oneArg.exitCode == 2);
+
+    const CapturedRun tooMany =
+        runCliCapturingStderr({"daw_cli", "render", "a.json", "b.wav", "extra"});
+    CHECK(tooMany.exitCode == 2);
+
+    const CapturedRun unknown = runCliCapturingStderr({"daw_cli", "bogus", "a", "b"});
+    CHECK(unknown.exitCode == 2);
+    CHECK(unknown.stderrText.rfind("unknown command: bogus", 0) == 0);
 }

@@ -16,6 +16,7 @@ add_executable(daw_tests
     io/query_json_test.cpp
     io/roundtrip_test.cpp
     io/roundtrip_migration_test.cpp
+    io/wav_writer_test.cpp
     cli_test.cpp
 )
 

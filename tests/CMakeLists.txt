@@ -6,6 +6,8 @@ add_executable(daw_tests
     core/editor_test.cpp
     core/query_test.cpp
     core/tempo_map_test.cpp
+    engine/render_snapshot_test.cpp
+    engine/synth_preset_test.cpp
     io/smf_reader_test.cpp
     io/midi_importer_test.cpp
     io/project_json_test.cpp
@@ -21,7 +23,7 @@ target_include_directories(daw_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../cli
 )
 
-target_link_libraries(daw_tests PRIVATE daw_io daw_core daw_cli_lib)
+target_link_libraries(daw_tests PRIVATE daw_engine daw_io daw_core daw_cli_lib)
 target_compile_definitions(daw_tests PRIVATE DAW_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_features(daw_tests PRIVATE cxx_std_20)
 daw_set_warnings(daw_tests)

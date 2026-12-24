@@ -39,6 +39,59 @@ struct TrackVoiceParams {
     double filterAlpha = 1.0;
 };
 
+struct AutomationPointFrame {
+    std::uint64_t frame = 0;
+    double value = 0.0;
+};
+
+// Sample-domain automation curve (docs/data-models.md 9.3). Evaluation is a pure
+// function of the absolute sample; nextIndex always points at the first point whose
+// frame is strictly greater than the last evaluated sample, so block boundaries and
+// locate() resets cannot change the result.
+struct AutomationCurve {
+    std::vector<AutomationPointFrame> points;
+    bool active = false;
+    std::size_t nextIndex = 0;
+    std::uint64_t previousFrame = 0;
+    double previousValue = 0.0;
+
+    double evaluate(std::uint64_t sample) noexcept {
+        // A sample at an exact point frame takes that point's value (9.3); the cursor
+        // advances past every point at or before the sample so the bracket stays exact.
+        while (nextIndex < points.size() && points[nextIndex].frame <= sample) {
+            previousFrame = points[nextIndex].frame;
+            previousValue = points[nextIndex].value;
+            ++nextIndex;
+        }
+        if (nextIndex == 0) {
+            return points.front().value;
+        }
+        if (nextIndex >= points.size()) {
+            return previousValue;
+        }
+        if (previousFrame == sample) {
+            return previousValue;
+        }
+        const AutomationPointFrame& next = points[nextIndex];
+        const double position =
+            static_cast<double>(sample - previousFrame) /
+            static_cast<double>(next.frame - previousFrame);
+        return previousValue + (next.value - previousValue) * position;
+    }
+};
+
+struct TrackMix {
+    double gain = 1.0;
+    double pan = 0.0;
+    bool audible = true;
+    double staticLeft = 1.0;
+    double staticRight = 1.0;
+    AutomationCurve gainCurve;
+    AutomationCurve panCurve;
+    double currentLeft = 1.0;
+    double currentRight = 1.0;
+};
+
 struct Voice {
     bool active = false;
     bool releasing = false;
@@ -83,6 +136,72 @@ TrackVoiceParams makeTrackVoiceParams(const SynthPreset& preset, int sampleRate)
     return params;
 }
 
+double balanceLeft(double pan) {
+    return pan <= 0.0 ? 1.0 : 1.0 - pan;
+}
+
+double balanceRight(double pan) {
+    return pan >= 0.0 ? 1.0 : 1.0 + pan;
+}
+
+// Gain has no upper clamp (interleaved may exceed ±1); pan clamps to its balance-law
+// domain. Both apply to the evaluated automation value, not to the static setting.
+double effectiveGain(double value) {
+    return std::max(0.0, value);
+}
+
+double effectivePan(double value) {
+    return std::clamp(value, -1.0, 1.0);
+}
+
+std::vector<AutomationPointFrame> convertAutomationPoints(
+    const std::vector<core::AutomationPoint>& points,
+    const core::TempoMap& tempoMap,
+    int sampleRate) {
+    std::vector<AutomationPointFrame> converted;
+    converted.reserve(points.size());
+    for (const core::AutomationPoint& point : points) {
+        converted.push_back(AutomationPointFrame{
+            tempoMap.framesForTick(point.tick, sampleRate), point.value});
+    }
+    // Stable so points sharing a frame keep their original tick order; the dedupe below
+    // then keeps the last of them (docs/data-models.md 9.3).
+    std::stable_sort(converted.begin(), converted.end(),
+                     [](const AutomationPointFrame& left, const AutomationPointFrame& right) {
+                         return left.frame < right.frame;
+                     });
+    std::vector<AutomationPointFrame> deduped;
+    deduped.reserve(converted.size());
+    for (const AutomationPointFrame& point : converted) {
+        if (!deduped.empty() && deduped.back().frame == point.frame) {
+            deduped.back() = point;
+        } else {
+            deduped.push_back(point);
+        }
+    }
+    return deduped;
+}
+
+TrackMix makeTrackMix(const RenderTrack& track, const core::TempoMap& tempoMap,
+                      int sampleRate) {
+    TrackMix mix;
+    mix.gain = track.gain;
+    mix.pan = track.pan;
+    mix.audible = track.audible;
+    mix.staticLeft = track.gain * balanceLeft(track.pan);
+    mix.staticRight = track.gain * balanceRight(track.pan);
+    for (const RenderAutomationLane& lane : track.automation) {
+        if (lane.parameter == core::AutomationLane::kParameterGain) {
+            mix.gainCurve.points = convertAutomationPoints(lane.points, tempoMap, sampleRate);
+        } else if (lane.parameter == core::AutomationLane::kParameterPan) {
+            mix.panCurve.points = convertAutomationPoints(lane.points, tempoMap, sampleRate);
+        }
+    }
+    mix.gainCurve.active = !mix.gainCurve.points.empty();
+    mix.panCurve.active = !mix.panCurve.points.empty();
+    return mix;
+}
+
 // Attack -> decay -> sustain value at the voice's current age. Used both for unreleased
 // voices and to capture releaseStart on NoteOff (the stored envelope is one sample stale
 // when events are processed at the start of a sample).
@@ -108,6 +227,7 @@ struct Renderer::Impl {
     int blockSize_ = 512;
     std::vector<ScheduledEvent> scheduled_;
     std::vector<TrackVoiceParams> trackParams_;
+    std::vector<TrackMix> trackMix_;
     std::vector<double> trackLeft_;
     std::vector<double> trackRight_;
     std::array<Voice, kMaxVoices> voices_{};
@@ -185,7 +305,29 @@ struct Renderer::Impl {
         std::fill(trackLeft_.begin(), trackLeft_.end(), 0.0);
         std::fill(trackRight_.begin(), trackRight_.end(), 0.0);
 
-        // Fixed pool-index order keeps floating-point summation deterministic.
+        for (TrackMix& mix : trackMix_) {
+            if (!mix.audible) {
+                mix.currentLeft = 0.0;
+                mix.currentRight = 0.0;
+                continue;
+            }
+            if (!mix.gainCurve.active && !mix.panCurve.active) {
+                mix.currentLeft = mix.staticLeft;
+                mix.currentRight = mix.staticRight;
+                continue;
+            }
+            const double gain =
+                mix.gainCurve.active ? effectiveGain(mix.gainCurve.evaluate(absoluteSample))
+                                     : mix.gain;
+            const double pan =
+                mix.panCurve.active ? effectivePan(mix.panCurve.evaluate(absoluteSample))
+                                    : mix.pan;
+            mix.currentLeft = gain * balanceLeft(pan);
+            mix.currentRight = gain * balanceRight(pan);
+        }
+
+        // Fixed pool-index order keeps floating-point summation deterministic; each
+        // voice is scaled by its track's current gains before joining the accumulator.
         for (Voice& voice : voices_) {
             if (!voice.active) continue;
 
@@ -205,9 +347,8 @@ struct Renderer::Impl {
                 voice.filterState += voice.filterAlpha * (x - voice.filterState);
                 x = voice.filterState;
             }
-            // E-2 uses fixed unity gain per track; gain/pan/audible belong to E-3.
-            trackLeft_[voice.trackIndex] += x;
-            trackRight_[voice.trackIndex] += x;
+            trackLeft_[voice.trackIndex] += x * trackMix_[voice.trackIndex].currentLeft;
+            trackRight_[voice.trackIndex] += x * trackMix_[voice.trackIndex].currentRight;
 
             voice.phase += voice.phaseIncrement;
             voice.age += 1;
@@ -263,8 +404,11 @@ void Renderer::prepare(const RenderConfig& config) {
 
     impl.trackParams_.clear();
     impl.trackParams_.reserve(impl.snapshot_.tracks.size());
+    impl.trackMix_.clear();
+    impl.trackMix_.reserve(impl.snapshot_.tracks.size());
     for (const RenderTrack& track : impl.snapshot_.tracks) {
         impl.trackParams_.push_back(makeTrackVoiceParams(track.preset, config.sampleRate));
+        impl.trackMix_.push_back(makeTrackMix(track, tempoMap, config.sampleRate));
     }
 
     impl.scheduled_.clear();

@@ -133,6 +133,7 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 - 2026-12-22：整体范围与路线已确定，见 `docs/roadmap.md`。`daw-core` 仅负责 C++ 核心库（不含 Android 壳、UI、语音前端）；下一版本 v0.2.0 为“模型地基”。
 - 2026-12-22：v0.2.0 模型地基设计文档（`docs/decisions/0001-model-v2-decisions.md`、`docs/data-models.md` 第 8 节、`docs/requirements.md` v0.2.0 节、`docs/backlog.md`）已合并进 `main`，尚未实现。
 - 2026-12-23：v0.2.0 模型地基设计文档与路线图冻结为已确认状态。
+- 2026-12-24：v0.3.0 离线引擎设计文档冻结为已确认状态：`docs/requirements.md` v0.3.0 节（FR-1..FR-6、NFR-1..NFR-6）、`docs/data-models.md` 第 9 节（`RenderSnapshot`、`Renderer` 准备后模型、`OfflineRenderResult`、`WavFormat`）、`docs/decisions/0002-offline-engine-decisions.md`、`docs/backlog.md` E-1..E-5；`engine` 模块与 `io::WavWriter` 的边界决定已确认。
 - 2026-12-23：v0.2.0 地基（#9）实现：`Project` v2 模型（Clip、稳定 ID、混音字段、instrument、automation、`nextId`）、校验、`daw.project` v2 读写与 v1→v2 迁移、io/cli 适配；测试 91 个。
 - 2026-12-23：v0.2.0 的 TempoMap 换算（#10）实现：`core` 新增 `TempoMap`（tick↔秒↔帧）与 `Frame` 别名；测试 100 个。
 - 2026-12-23：v0.2.0 的 Editor（#11）实现：`core` 新增 `Editor`（事务、快照 undo/redo、`baseVersion` 校验、`CommandResult`/`CommandError`）；测试 111 个。

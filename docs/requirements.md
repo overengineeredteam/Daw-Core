@@ -436,7 +436,7 @@
 ### FR-5 WAV 写出
 
 - `io::WavWriter`：`WavFormat { sampleRate, channels, bitsPerSample=16 }`；`serialize` 返回字节、`save` 写文件。
-- 44 字节 RIFF 头：`RIFF` + 文件长度（RIFF chunk size = 文件总字节数 − 8）、`WAVE`、`fmt `(PCM=1, channels, sampleRate, byteRate = sampleRate × channels × 2, blockAlign = channels × 2, bits=16)、`data` + 数据长度（= `frameCount × channels × 2`）；小端 16-bit 交错 PCM。数据长度超过 `0xFFFFFFFF`（RIFF 32 位字段上限）时 `serialize`/`save` 抛 `std::invalid_argument`（v0.3 不切分 RF64）。
+- 44 字节 RIFF 头：`RIFF` + RIFF chunk size（= 36 + `frameCount × channels × 2` = 文件总字节数 − 8）、`WAVE`、`fmt `(PCM=1, channels, sampleRate, byteRate = sampleRate × channels × 2, blockAlign = channels × 2, bits=16)、`data` + 数据长度（= `frameCount × channels × 2`）；小端 16-bit 交错 PCM。数据长度超过 `0xFFFFFFFF`（RIFF 32 位字段上限）时 `serialize`/`save` 抛 `std::invalid_argument`（v0.3 不切分 RF64）。
 - 浮点 → int16：先把输入夹到 `[-1, 1]`（`x >= 1` 记 1、`x <= -1` 记 -1；NaN 记 0），再 `llround(xClamped × 32767.0)`（四舍五入到最近整数，`std::llround`），结果在 `[-32767, 32767]`：`-1 → -32767`、`0 → 0`、`1 → 32767`、`-2 → -32767`、`2 → 32767`、`NaN → 0`。
 - 空工程（0 帧）输出只有 44 字节头。
 

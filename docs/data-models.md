@@ -680,7 +680,7 @@ ID 规则：
 
 v2 校验规则：
 
-- 时间线：`tempoMap`、`timeSignatures` 非空且首项 `tick == 0`、严格升序；`microsecondsPerQuarter` 1..0xFFFFFF；拍号分子 1..255、分母为 2 的幂且 1..32768；`keySignatures` 的 `sharpsFlats` -7..7（`core/src/document.cpp` 的 `Validator::checkTimeline` 校验）；
+- 时间线：`tempoMap`、`timeSignatures` 非空且首项 `tick == 0`、严格升序；`microsecondsPerQuarter` 1..0xFFFFFF；拍号分子 1..255、分母为 2 的幂且 1..32768；`keySignatures` 可为空、按 `tick` 严格升序（首项不必为 tick 0）、`sharpsFlats` -7..7（`core/src/document.cpp` 的 `Validator::checkTimeline` 校验）；
 - 位置类 tick（`Clip.startTick`、`Note.startTick`、`ControlEvent.tick`、`AutomationPoint.tick`、时间线事件 tick）为整数，范围 0..`0x0FFFFFFF`；`Clip.lengthTicks >= 0`、`Note.durationTicks >= 0`，且“起点 + 长度”的结果不超过 `0x0FFFFFFF`；
 - `nextId` 在 `1..0xFFFFFFFF`，且大于所有已分配 ID 的序号；
 - ID 格式必须为类型前缀 + 正整数：`t`（Track）、`c`（Clip）、`n`（Note）、`e`（ControlEvent）、`a`（AutomationLane），前缀必须与对象类型一致；全工程所有序号不重复；
@@ -942,7 +942,7 @@ sample = TempoMap::framesForTick(tick, sampleRate)   // 内部按 long double �
 
 渲染（按 9.5 的 renderBlock 规则）：`interleaved` 长 28800 个 float。包络取值：采样点 0..239 起音（`age=0` 时 `envelope=0`，`age=239` 时 `239/240`）；240..4079 衰减（`age=240` 时 1，`age=4079` 时 `1 − 0.3 × 3839/3840`）；4080..11999 保持 0.7；12000 处 `NoteOff` 进入释放，释放采样 `releaseAge=0..2399` 取 `0.7 × (2400 − releaseAge)/2400`（12000 处 0.7，14399 处 `0.7/2400`），随后 voice 归还。
 
-WAV：14400 帧 × 2 声道 × 2 字节 = 57600 字节数据 + 44 字节头。
+WAV：14400 帧 × 2 声道 × 2 字节 = 57600 字节数据 + 44 字节头 = 57644 字节；RIFF chunk size = 36 + 57600 = 57636。
 
 ### 9.7 已确认的设计点（2026-12-24 冻结）
 

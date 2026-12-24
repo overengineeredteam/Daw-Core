@@ -21,11 +21,11 @@
 
 被否方案：按块累加时间（取整误差会漂移，且依赖块大小）。
 
-## 决策 3：v0.3.0 只做一个内置 preset（`default`），控制事件暂不消费
+## 决策 3：v0.3.0 只做一个内置 preset（`default`），控制事件不消费（留到阶段 4）
 
 - 只内置 `builtin.synth` / `default`：正弦波、起音 5ms、衰减 80ms、保持 0.70、释放 50ms、不滤波。其他 preset 与 `track.instrument` 的未知值在快照构建时报错；更多 preset 以后作为纯数据扩展。
 - 控制事件（`controlEvents`：CC、PitchBend 等）在 v0.3.0 不进入事件流、不消费；`RenderEventKind` 与 `RenderEvent.controller/value` 为阶段 4「MIDI 语义补全」预留（枚举数值顺序即同 tick 排序语义）。
-- 混音：轨道静态 `gain`/`pan`（balance law，即声像平衡律）与 mute/solo（`audible`），无插入效果、无总线（bus）；每个 `Voice` 固定余量 0.1 防止削波；不做软削波（soft clip）。
+- 混音：轨道静态 `gain`/`pan`（balance law，即声像平衡律）与 mute/solo（`audible`），无插入效果、无总线（bus）；每个 `Voice` 固定余量 0.1 为叠加留出余量；不做软削波（soft clip）。
 - 自动化渲染：`gain`/`pan` 点按 sample 线性插值，覆盖静态值；首点前取首点、末点后取末点。
 - 总帧数：最后一个 `NoteOff` 的采样点 + 该轨 `releaseSamples`，多轨取最大值；空工程 0 帧（WAV 仅 44 字节头）。
 

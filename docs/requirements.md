@@ -372,9 +372,9 @@
 ### FR-1 渲染快照
 
 - `buildRenderSnapshot(const Project&) -> RenderSnapshot`（`engine` 模块），结构按 `docs/data-models.md` 9.2 节。
-- 速度表/拍号表归一化：通过 `validateProject` 的工程已满足 `docs/data-models.md` 8.4 节时间线规则（非空、首项 tick 0、严格升序），原样使用；不满足时按 `docs/data-models.md` 9.5 节归一化规则兜底（空表补 `[{tick 0, 缺省值}]`：速度 500000、拍号 4/4；首项 `tick > 0` 在 tick 0 补缺省值；同 `tick` 只保留最后一条）。
-- 轨道：`gain`/`pan` 校验并拷贝；`audible` 由 mute/solo 算好（任意轨道 solo 时只留 `solo && !mute`，否则留 `!mute`）；`(instrument.id, instrument.preset)` 查内置预设表，未知抛错；automation 只保留 `gain`/`pan`。
-- 音符展开：绝对起点 = `Clip.startTick + Note.startTick`，绝对终点 = 起点 + `durationTicks`；播放窗口 `[Clip.startTick, Clip.startTick + Clip.lengthTicks)`：起点在窗口之外（`< Clip.startTick` 或 `>= Clip.startTick + Clip.lengthTicks`）丢弃，终点越过窗口末尾则截到窗口末尾；`durationTicks == 0` 跳过；`velocity == 0` 也跳过（v2 校验要求 `Note.velocity` 1..127，该条仅防御未经校验的 `Project`）；每个音符产生共享 `noteInstance` 的 `NoteOn`/`NoteOff`，`noteInstance` 从 1 开始按 `tracks` → `clips` → Clip 内 `notes` 规范顺序依次分配。
+- 速度表/拍号表归一化：通过 `validateProject` 的工程已满足 `docs/data-models.md` 8.4 节时间线规则（非空、首项 tick 0、严格升序），原样使用；不满足时按 `docs/data-models.md` 9.5 节归一化规则兜底（① 空表补 `[{tick 0, 缺省值}]`（速度 500000、拍号 4/4）并结束；② 按 `tick` 稳定排序；③ 同 `tick` 只保留原数组中最靠后的一条；④ 去重后首项 `tick > 0` 则在 tick 0 补缺省值）。
+- 轨道：`gain`/`pan` 校验（`gain` 有限、`pan` 在 `-1..1`，非法抛错）并拷贝；`audible` 由 mute/solo 算好（任意轨道 solo 时只留 `solo && !mute`，否则留 `!mute`）；`(instrument.id, instrument.preset)` 查内置预设表，未知抛错；automation 只保留 `gain`/`pan`。
+- 音符展开：绝对起点 = `Clip.startTick + Note.startTick`，绝对终点 = 起点 + `durationTicks`；播放窗口 `[Clip.startTick, Clip.startTick + Clip.lengthTicks)`：起点在窗口之外（`< Clip.startTick` 或 `>= Clip.startTick + Clip.lengthTicks`）丢弃，终点越过窗口末尾则截到窗口末尾；`durationTicks == 0` 跳过；`velocity == 0` 也跳过（v2 校验要求 `Note.velocity` 1..127，该条仅防御未经校验的 `Project`）；每个实际进入 `events` 的音符产生共享 `noteInstance` 的 `NoteOn`/`NoteOff`，`noteInstance` 从 1 开始按 `tracks` 数组顺序（8.2 节：`tracks` 保持数组顺序）→ 每轨 `clips` 规范顺序（8.2 节：按 `startTick` 升序、同 `startTick` 按 `id` 字典序）→ Clip 内 `notes` 规范顺序（8.2 节：按 `startTick`、`pitch`、`channel`、`durationTicks`、`velocity` 升序）依次分配；被窗口丢弃或零时长的音符不占号。
 - 事件排序：`tick` 升序 → `kind` 数值升序（`NoteOff` 在前，`NoteOn` 在后）→ `noteInstance` 升序。
 - 快照不含对 `Project` 的引用；控制事件不进入 `events`。
 
@@ -382,15 +382,16 @@
 - 单音符工程：`events` 两条，`tick` 为绝对 tick，`noteInstance` 相同，顺序正确。
 - Clip 窗口：起点在窗口外丢弃；跨窗口末尾截断；零时长/零力度跳过。
 - `audible`：单轨 mute 不发声；两轨一个 solo 只留 solo；solo+mute 不发声；无 solo 时留未被 mute 的。
-- 未知 `instrument.id`/`preset` 抛错；`gain`/`pan` 非法抛错。
+- 未知 `instrument.id`/`preset` 抛错；`gain`/`pan` 非法抛错（`gain` NaN/Inf、`pan` 超出 -1..1）。
+- 归一化兜底：空 `tempoMap` → 默认 `{0, 500000}`；首项 `tick > 0` 补 tick 0；同 tick 多条保留原数组最靠后一条。
 - 多 Clip 同轨、多轨事件的 `trackIndex` 与绝对 tick 正确；automation 只保留 `gain`/`pan`。
 
 ### FR-2 调度与离线渲染
 
-- `Renderer`（`engine`）构造时接收 `const RenderSnapshot&`；`prepare(RenderConfig)` 允许分配/抛异常；`renderBlock(std::span<float> interleaved, std::size_t frames)` 不分配/不加锁/不做 IO/不抛异常；`Renderer` 暴露被忽略的 `NoteOn` 计数（如 `ignoredNoteOns()`）供测试断言。
+- `Renderer`（`engine`）构造时接收 `const RenderSnapshot&`；`prepare(RenderConfig)` 允许分配/抛异常；`renderBlock(std::span<float> interleaved, std::size_t frames)` 不分配/不加锁/不做 IO/不抛异常，一次调用最多处理 `min(frames, blockSize)` 帧（实际写入帧数由返回值 `std::size_t` 给出，到 `totalFrames` 后返回 0）；`Renderer` 暴露被忽略的 `NoteOn` 计数 `ignoredNoteOns()` 供测试断言。
 - `RenderConfig { sampleRate=48000, blockSize=512 }`；`prepare` 用 `core::TempoMap::framesForTick(tick, sampleRate)` 把事件 tick 换成 sample（与单元测试同一换算口，避免 `double` 秒数再乘采样率在边界 tick 差 1），包络秒换采样数用 `llround(seconds × sampleRate)`；事件按 sample 升序稳定排序，同 sample 保持快照 `events` 的 `tick`→`kind`→`noteInstance` 顺序。
 - 总帧数：对每条轨道取该轨最后一个 `NoteOff` 的 sample + 该轨 `releaseSamples`，`totalFrames` 为各轨结果的最大值；没有任何 `NoteOff` 的工程（含空工程）为 0。
-- `renderOffline(snapshot, config) -> OfflineRenderResult { sampleRate, channels=2, frameCount, interleaved }`：prepare 一次后循环 `renderBlock`（块大小 = `config.blockSize`）直到 `totalFrames`。
+- `renderOffline(snapshot, config) -> OfflineRenderResult { sampleRate, channels=2, frameCount, interleaved }`：prepare 一次后循环 `renderBlock`（每块请求 `config.blockSize` 帧）直到 `totalFrames`。
 - 确定性：同一 snapshot + config 两次渲染逐字节一致。
 - block size 无关：同一 snapshot，`blockSize` 32 / 64 / 512 渲染结果逐样本相等。
 
@@ -412,11 +413,11 @@
 - 同类音符重叠：同一音高两个重叠音符各占一个 voice，`NoteOff` 只结束匹配 `noteInstance` 的那个。
 
 验收：
-- 单正弦音符：输出波形与手算/参考一致（前 240 采样线性起音、240..4079 衰减、保持 0.7 到 12000、12000..14399 线性释放到 0）。
-- 零时长/零力度音符不发声。
+- 单正弦音符：输出波形与手算/参考一致（前 240 采样线性起音：采样点 0 为 0、239 为 `239/240`；240..4079 衰减到 0.7；4080..11999 保持 0.7；12000..14399 线性释放：12000 为 0.7、14399 为 `0.7/2400`，14400 起 voice 归还；释放期间相位与频率不变）。
+- 零时长/零力度音符不发声：只有这类音符的工程（无任何 `NoteOff`）`totalFrames = 0`，输出 0 帧（WAV 仅 44 字节头）。
 - 同一音高重叠两音符分别启停，互不影响。
 - 64 voice 池满时新音符被忽略并计数，已发声的不受影响。
-- 频率：A4（pitch 69）= 440 Hz；C4（pitch 60）≈ 261.63 Hz（以过零（数采样点符号变化次数）或 FFT（快速傅里叶变换，把信号分解成频率成分）或采样断言）。
+- 频率：A4（pitch 69）= 440 Hz；C4（pitch 60）= 261.63 Hz（以过零计数（数采样点符号变化次数）或 FFT（快速傅里叶变换，把信号分解成频率成分）断言，容差 ±0.5%）。
 
 ### FR-4 混音与 Automation
 
@@ -435,19 +436,19 @@
 ### FR-5 WAV 写出
 
 - `io::WavWriter`：`WavFormat { sampleRate, channels, bitsPerSample=16 }`；`serialize` 返回字节、`save` 写文件。
-- 44 字节 RIFF 头：`RIFF` + 文件长度（RIFF chunk size = 文件总字节数 − 8）、`WAVE`、`fmt `(PCM=1, channels, sampleRate, byteRate = sampleRate × channels × 2, blockAlign = channels × 2, bits=16)、`data` + 数据长度（= `frameCount × channels × 2`）；小端 16-bit 交错 PCM。
-- 浮点 → int16：`llround(x × 32767.0)`（四舍五入到最近整数，`std::llround`），结果 clamp 到 `[-32768, 32767]`：`x = -1 → -32767`、`0 → 0`、`1 → 32767`、`-2 → -32768`、`2 → 32767`。
+- 44 字节 RIFF 头：`RIFF` + 文件长度（RIFF chunk size = 文件总字节数 − 8）、`WAVE`、`fmt `(PCM=1, channels, sampleRate, byteRate = sampleRate × channels × 2, blockAlign = channels × 2, bits=16)、`data` + 数据长度（= `frameCount × channels × 2`）；小端 16-bit 交错 PCM。数据长度超过 `0xFFFFFFFF`（RIFF 32 位字段上限）时 `serialize`/`save` 抛 `std::invalid_argument`（v0.3 不切分 RF64）。
+- 浮点 → int16：先把输入夹到 `[-1, 1]`（`x >= 1` 记 1、`x <= -1` 记 -1；NaN 记 0），再 `llround(xClamped × 32767.0)`（四舍五入到最近整数，`std::llround`），结果在 `[-32767, 32767]`：`-1 → -32767`、`0 → 0`、`1 → 32767`、`-2 → -32767`、`2 → 32767`、`NaN → 0`。
 - 空工程（0 帧）输出只有 44 字节头。
 
 验收：
 - WAV 头字段逐字节正确（`RIFF`、`WAVE`、`fmt `、`data`、长度、byteRate、blockAlign）。
-- 已知浮点样本转 16-bit 的边界（`-1 → -32767`、`0 → 0`、`1 → 32767`、`-2 → -32768`、`2 → 32767`）。
+- 已知浮点样本转 16-bit 的边界（`-1 → -32767`、`0 → 0`、`1 → 32767`、`-2 → -32767`、`2 → 32767`、`NaN → 0`）。
 - 空结果 44 字节；有数据时文件长度 = 44 + frameCount × channels × 2。
 - `save` 写出的文件长度正确，测试解析其 44 字节头逐字段核对（v0.3.0 不做 WAV 读取，读取留在路线图阶段 6）。
 
 ### FR-6 CLI `render`
 
-- `daw_cli render <project.json> <out.wav>`：加载工程（含 v1 迁移提示）→ `buildRenderSnapshot` → `renderOffline(snapshot, {48000, 512})` → `WavWriter::save`；stdout 输出一行摘要 `rendered: sampleRate=<n> channels=<n> frames=<n> duration=<秒>s`（`duration` = `frames / sampleRate`，保留 3 位小数）；失败 stderr `error: <message>`、退出码非 0、不写输出文件。
+- `daw_cli render <project.json> <out.wav>`：加载工程（含 v1 迁移提示）→ `buildRenderSnapshot` → `renderOffline(snapshot, {48000, 512})` → `WavWriter::save`；stdout 输出一行摘要 `rendered: sampleRate=<n> channels=<n> frames=<n> duration=<秒>s`（`duration` = `frames / sampleRate`，按 `std::fixed` + `std::setprecision(3)` 格式化，如 0 帧为 `0.000`）；失败 stderr `error: <message>`、退出码非 0、不写输出文件。
 - 参数个数错误退出码 2；未知 version / 非法工程 / 未知 instrument 报错。
 
 验收：
@@ -464,6 +465,7 @@
 - NFR-4 依赖：不新增第三方依赖。
 - NFR-5 性能：渲染不要求实时，但 60 秒、8 轨、1000 音符的工程离线渲染应在 5 秒内完成（在开发机上以测试或人工计时记录实际耗时）。
 - NFR-6 错误处理：未知 instrument、非法工程明确报错；`RenderConfig.sampleRate <= 0` 或 `blockSize <= 0` 时 `prepare` 抛 `std::invalid_argument`；写文件失败不留半成品。
+- 术语：PCM（脉码调制，未压缩音频采样格式）、WAV（标准音频文件格式）、RIFF（WAV 使用的容器格式）见 `docs/data-models.md` 9.4 节；混音结果不限制在 ±1 内，超出部分由 `WavWriter` 转 int16 时夹取。
 
 ## 约束与假设
 

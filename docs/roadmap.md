@@ -85,4 +85,5 @@
 
 - v0.1.0 已完成：MIDI ↔ JSON 双向转换（仅 I/O 基础层）。
 - v0.2.0 已完成（2026-12-24）：阶段 0 模型地基（Project v2、稳定 ID、JSON v2 与迁移、TempoMap、Editor、命令集 A/B、查询接口、命令 JSON、CLI、验收套件）。
-- 下一阶段：阶段 1 离线引擎（v0.3.0，设计文档见 `docs/requirements.md` v0.3.0 节、`docs/data-models.md` 第 9 节、`docs/decisions/0002-offline-engine-decisions.md`；数据模型、需求与决策均已冻结）。
+- v0.3.0 已完成（2026-12-25）：阶段 1 离线引擎（`engine` 渲染快照、`Renderer` 调度/合成/混音/automation、`io::WavWriter`、CLI `render`、验收套件 2288 检查 0 失败）。
+- 下一阶段：阶段 2 实时播放（`PlaybackSession`、WASAPI、循环、节拍器、NDK 交叉编译）。

@@ -1,11 +1,16 @@
-// Black-box acceptance tests for daw_cli (midi2json / json2midi / edit / show / notes / controls).
+// Black-box acceptance tests for daw_cli (midi2json / json2midi / edit / show / notes / controls / render).
 // Written only from docs/requirements.md, docs/data-models.md and observed CLI behavior.
 // Build: g++ -std=c++20 -static -I third_party tests/acceptance/acceptance_test.cpp -o build/acceptance_test.exe
 // Run:   build/acceptance_test.exe build/dev/bin/daw_cli.exe
 // Run from the repository root: the real-file check resolves testdata/midi/ relative to the current directory.
+// v0.3.0 render checks only use `daw_cli render <project.json> <out.wav>`, its stdout/stderr, exit code and the
+// written WAV file. Block-size independence (32/64/512) cannot be specified through the CLI (fixed 512), so it is
+// covered by the E-2 engine unit tests, not by this suite. Engine API-only behaviours (RenderConfig validation,
+// voice pool exhaustion, filter bypass, exact sample math) are also covered by the E-1..E-4 unit tests.
 
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -3613,6 +3618,956 @@ void testMidiImportExportRoundTripStability() {
     CHECK_EQ("FR-8 stability", "round-trip JSON text identical", text2, text1);
     CHECK_EQ("FR-8 stability", "re-import semantic equality", parseJsonOrNull(text2), parseJsonOrNull(text1));
 }
+// ---------- v0.3.0 offline engine: CLI `render` (black box: project.json -> WAV) ----------
+
+using WavBytes = std::vector<std::uint8_t>;
+
+std::uint16_t readLe16(const WavBytes& data, std::size_t offset) {
+    return static_cast<std::uint16_t>(data[offset]) |
+           static_cast<std::uint16_t>(static_cast<std::uint16_t>(data[offset + 1]) << 8);
+}
+
+std::uint32_t readLe32(const WavBytes& data, std::size_t offset) {
+    return static_cast<std::uint32_t>(data[offset]) |
+           (static_cast<std::uint32_t>(data[offset + 1]) << 8) |
+           (static_cast<std::uint32_t>(data[offset + 2]) << 16) |
+           (static_cast<std::uint32_t>(data[offset + 3]) << 24);
+}
+
+std::string tagAt(const WavBytes& data, std::size_t offset) {
+    return std::string(data.begin() + static_cast<std::ptrdiff_t>(offset),
+                       data.begin() + static_cast<std::ptrdiff_t>(offset + 4));
+}
+
+struct WavInfo {
+    bool valid = false;
+    std::uint32_t riffSize = 0;
+    std::uint16_t audioFormat = 0;
+    std::uint16_t channels = 0;
+    std::uint32_t sampleRate = 0;
+    std::uint32_t byteRate = 0;
+    std::uint16_t blockAlign = 0;
+    std::uint16_t bitsPerSample = 0;
+    std::uint32_t dataLength = 0;
+    std::uint32_t frameCount = 0;
+    std::vector<std::int16_t> left;
+    std::vector<std::int16_t> right;
+};
+
+WavInfo parseWav(const WavBytes& bytes) {
+    WavInfo info;
+    if (bytes.size() < 44) return info;
+    if (tagAt(bytes, 0) != "RIFF" || tagAt(bytes, 8) != "WAVE" ||
+        tagAt(bytes, 12) != "fmt " || tagAt(bytes, 36) != "data") {
+        return info;
+    }
+    if (readLe32(bytes, 16) != 16) return info;
+    info.riffSize = readLe32(bytes, 4);
+    info.audioFormat = readLe16(bytes, 20);
+    info.channels = readLe16(bytes, 22);
+    info.sampleRate = readLe32(bytes, 24);
+    info.byteRate = readLe32(bytes, 28);
+    info.blockAlign = readLe16(bytes, 32);
+    info.bitsPerSample = readLe16(bytes, 34);
+    info.dataLength = readLe32(bytes, 40);
+    if (info.channels != 2 || info.bitsPerSample != 16) return info;
+    if (info.dataLength != bytes.size() - 44) return info;
+    info.frameCount = info.dataLength / 4;
+    info.left.resize(info.frameCount);
+    info.right.resize(info.frameCount);
+    for (std::uint32_t frame = 0; frame < info.frameCount; ++frame) {
+        const std::size_t offset = 44 + static_cast<std::size_t>(frame) * 4;
+        info.left[frame] = static_cast<std::int16_t>(readLe16(bytes, offset));
+        info.right[frame] = static_cast<std::int16_t>(readLe16(bytes, offset + 2));
+    }
+    info.valid = true;
+    return info;
+}
+
+int maxAbsLeft(const WavInfo& wav) {
+    int best = 0;
+    for (std::int16_t value : wav.left) {
+        const int magnitude = value < 0 ? -static_cast<int>(value) : static_cast<int>(value);
+        if (magnitude > best) best = magnitude;
+    }
+    return best;
+}
+
+int maxAbsRight(const WavInfo& wav) {
+    int best = 0;
+    for (std::int16_t value : wav.right) {
+        const int magnitude = value < 0 ? -static_cast<int>(value) : static_cast<int>(value);
+        if (magnitude > best) best = magnitude;
+    }
+    return best;
+}
+
+bool allSilent(const WavInfo& wav) {
+    for (std::int16_t value : wav.left) {
+        if (value != 0) return false;
+    }
+    for (std::int16_t value : wav.right) {
+        if (value != 0) return false;
+    }
+    return true;
+}
+
+int firstNonZeroLeft(const WavInfo& wav) {
+    for (std::size_t i = 0; i < wav.left.size(); ++i) {
+        if (wav.left[i] != 0) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+// Independent tick -> sample conversion per docs/data-models.md 9.5 (long double seconds, llround),
+// written inside the suite without linking core.
+std::int64_t expectedSampleForTick(std::int64_t tick, int ppq, int sampleRate,
+                                   const std::vector<std::pair<std::int64_t, int>>& tempos) {
+    long double seconds = 0.0L;
+    std::int64_t segmentTick = 0;
+    int microsPerQuarter = 500000;
+    for (std::size_t i = 0; i < tempos.size(); ++i) {
+        const std::int64_t eventTick = tempos[i].first;
+        if (i == 0) {
+            segmentTick = eventTick;
+            microsPerQuarter = tempos[i].second;
+            continue;
+        }
+        if (eventTick > tick) break;
+        seconds += static_cast<long double>(eventTick - segmentTick) *
+                   static_cast<long double>(microsPerQuarter) /
+                   (static_cast<long double>(ppq) * 1000000.0L);
+        segmentTick = eventTick;
+        microsPerQuarter = tempos[i].second;
+    }
+    if (tick > segmentTick) {
+        seconds += static_cast<long double>(tick - segmentTick) *
+                   static_cast<long double>(microsPerQuarter) /
+                   (static_cast<long double>(ppq) * 1000000.0L);
+    }
+    long double frames = seconds * static_cast<long double>(sampleRate);
+    return static_cast<std::int64_t>(frames >= 0 ? frames + 0.5L : frames - 0.5L);
+}
+
+// A minimal v2 project JSON with one or more tracks supplied by the caller.
+json v2Project(const json& tracks, const json& tempoMap = json::array(),
+               const json& timeSignatures = json::array()) {
+    json project;
+    project["format"] = "daw.project";
+    project["version"] = 2;
+    project["ppq"] = 960;
+    project["nextId"] = 1000;
+    project["tempoMap"] = tempoMap.empty()
+        ? json::array({{{"tick", 0}, {"microsecondsPerQuarter", 500000}}})
+        : tempoMap;
+    project["timeSignatures"] = timeSignatures.empty()
+        ? json::array({{{"tick", 0}, {"numerator", 4}, {"denominator", 4}}})
+        : timeSignatures;
+    project["keySignatures"] = json::array();
+    project["tracks"] = tracks;
+    return project;
+}
+
+json v2Note(const std::string& id, int pitch, int velocity, std::int64_t startTick,
+            std::int64_t durationTicks, int channel = 0) {
+    return json{{"id", id}, {"pitch", pitch}, {"velocity", velocity}, {"channel", channel},
+                {"startTick", startTick}, {"durationTicks", durationTicks}};
+}
+
+json v2Track(const std::string& id, const json& clips, double gain = 1.0, double pan = 0.0,
+             bool mute = false, bool solo = false, const std::string& instrumentId = "builtin.synth",
+             const std::string& preset = "default", const json& automation = json::array()) {
+    return json{{"id", id}, {"name", id}, {"channel", 0}, {"gain", gain}, {"pan", pan},
+                {"mute", mute}, {"solo", solo}, {"route", "master"},
+                {"instrument", {{"id", instrumentId}, {"preset", preset}}},
+                {"clips", clips}, {"automation", automation}};
+}
+
+json v2Clip(const std::string& id, std::int64_t startTick, std::int64_t lengthTicks,
+            const json& notes) {
+    return json{{"id", id}, {"startTick", startTick}, {"lengthTicks", lengthTicks},
+                {"notes", notes}, {"controlEvents", json::array()}};
+}
+
+json v2Lane(const std::string& id, const std::string& parameter,
+            const std::vector<std::pair<std::int64_t, double>>& points) {
+    json pointArray = json::array();
+    for (const auto& point : points) {
+        pointArray.push_back(json{{"tick", point.first}, {"value", point.second}});
+    }
+    return json{{"id", id}, {"parameter", parameter}, {"points", pointArray}};
+}
+
+struct RenderFile {
+    fs::path wavPath;
+    RunResult run;
+    WavBytes bytes;
+    WavInfo wav;
+};
+
+// Writes projectText to a temp file and runs `daw_cli render <json> <wav>`.
+RenderFile renderProjectText(const std::string& name, const std::string& projectText) {
+    RenderFile out;
+    out.wavPath = gTmpDir / (name + ".wav");
+    fs::remove(out.wavPath);
+    const fs::path jsonPath = gTmpDir / (name + ".json");
+    writeTextFile(jsonPath, projectText);
+    out.run = runCli({"render", jsonPath.string(), out.wavPath.string()});
+    if (fs::exists(out.wavPath)) {
+        out.bytes = readBytesFile(out.wavPath);
+        out.wav = parseWav(out.bytes);
+    }
+    return out;
+}
+
+RenderFile renderProject(const std::string& name, const json& project) {
+    return renderProjectText(name, project.dump());
+}
+
+// The example project from docs/data-models.md 9.6: 120 BPM, PPQ 960, 48 kHz, one track gain 1 pan 0,
+// one clip start 0 length 960 with Note pitch 60 velocity 100 channel 0 start 0 duration 480.
+json dataModelExampleProject() {
+    const json notes = json::array({v2Note("n3", 60, 100, 0, 480, 0)});
+    return v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 0, 960, notes)}))}));
+}
+
+void testRenderExampleWavHeaderAndSummary() {
+    const RenderFile rendered = renderProject("v3_example", dataModelExampleProject());
+    CHECK_EQ("v0.3 render example", "render exit 0", rendered.run.exitCode, 0);
+    CHECK_EQ("v0.3 render example", "render stderr empty", rendered.run.err, std::string());
+    CHECK_EQ("v0.3 render example", "render exact summary line", rendered.run.out,
+             std::string("rendered: sampleRate=48000 channels=2 frames=14400 duration=0.300s\n"));
+    CHECK_EQ("v0.3 render example", "WAV file length 57644", rendered.bytes.size(), static_cast<std::size_t>(57644));
+    CHECK_TRUE("v0.3 render example", "WAV parses as 16-bit stereo RIFF", rendered.wav.valid);
+    if (!rendered.wav.valid) return;
+
+    CHECK_EQ("v0.3 WAV header", "RIFF tag", tagAt(rendered.bytes, 0), std::string("RIFF"));
+    CHECK_EQ("v0.3 WAV header", "RIFF chunk size = file length - 8", readLe32(rendered.bytes, 4), 57636U);
+    CHECK_EQ("v0.3 WAV header", "WAVE tag", tagAt(rendered.bytes, 8), std::string("WAVE"));
+    CHECK_EQ("v0.3 WAV header", "fmt tag", tagAt(rendered.bytes, 12), std::string("fmt "));
+    CHECK_EQ("v0.3 WAV header", "fmt chunk size 16", readLe32(rendered.bytes, 16), 16U);
+    CHECK_EQ("v0.3 WAV header", "audio format PCM 1", readLe16(rendered.bytes, 20), static_cast<std::uint16_t>(1));
+    CHECK_EQ("v0.3 WAV header", "channels 2", readLe16(rendered.bytes, 22), static_cast<std::uint16_t>(2));
+    CHECK_EQ("v0.3 WAV header", "sampleRate 48000", readLe32(rendered.bytes, 24), 48000U);
+    CHECK_EQ("v0.3 WAV header", "byteRate 192000", readLe32(rendered.bytes, 28), 192000U);
+    CHECK_EQ("v0.3 WAV header", "blockAlign 4", readLe16(rendered.bytes, 32), static_cast<std::uint16_t>(4));
+    CHECK_EQ("v0.3 WAV header", "bitsPerSample 16", readLe16(rendered.bytes, 34), static_cast<std::uint16_t>(16));
+    CHECK_EQ("v0.3 WAV header", "data tag", tagAt(rendered.bytes, 36), std::string("data"));
+    CHECK_EQ("v0.3 WAV header", "data length 57600", readLe32(rendered.bytes, 40), 57600U);
+    CHECK_EQ("v0.3 WAV header", "frame count 14400", rendered.wav.frameCount, 14400U);
+
+    // Header fields are little-endian: bytes 24..27 of a 48000 sample rate are 80 BB 00 00.
+    CHECK_EQ("v0.3 WAV header", "sampleRate stored little-endian",
+             rendered.bytes[24], static_cast<std::uint8_t>(0x80));
+    CHECK_EQ("v0.3 WAV header", "sampleRate second byte", rendered.bytes[25], static_cast<std::uint8_t>(0xBB));
+
+    // Single centred track: left and right channels are identical, the first sample is silent
+    // (attack starts at envelope 0), and the release tail reaches the end of the file.
+    CHECK_EQ("v0.3 render example", "centred mono track has identical L/R", rendered.wav.left, rendered.wav.right);
+    CHECK_EQ("v0.3 render example", "frame 0 is silent", rendered.wav.left[0], static_cast<std::int16_t>(0));
+    CHECK_TRUE("v0.3 render example", "audio is audible", maxAbsLeft(rendered.wav) > 1000);
+    // The final release samples round to 0 in int16: the last non-zero frame is 14396, inside the tail.
+    int lastNonZero = -1;
+    for (std::size_t i = 0; i < rendered.wav.left.size(); ++i) {
+        if (rendered.wav.left[i] != 0) lastNonZero = static_cast<int>(i);
+    }
+    CHECK_TRUE("v0.3 render example", "last non-zero frame is near the end (14396)",
+               lastNonZero >= 14390 && lastNonZero <= 14399);
+    CHECK_TRUE("v0.3 render example", "first audible sample after frame 1", firstNonZeroLeft(rendered.wav) >= 2);
+}
+
+void testRenderDeterminism() {
+    const std::string text = dataModelExampleProject().dump();
+    const RenderFile first = renderProjectText("v3_det_a", text);
+    const RenderFile second = renderProjectText("v3_det_b", text);
+    CHECK_EQ("v0.3 determinism", "first render exit 0", first.run.exitCode, 0);
+    CHECK_EQ("v0.3 determinism", "second render exit 0", second.run.exitCode, 0);
+    CHECK_TRUE("v0.3 determinism", "both WAV files exist",
+               fs::exists(first.wavPath) && fs::exists(second.wavPath));
+    CHECK_TRUE("v0.3 determinism", "same project renders byte-identical WAV files",
+               !first.bytes.empty() && first.bytes == second.bytes);
+
+    // A different project (different pitch) must produce different bytes.
+    const json otherNotes = json::array({v2Note("n3", 64, 100, 0, 480, 0)});
+    const json other = v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 0, 960, otherNotes)}))}));
+    const RenderFile third = renderProjectText("v3_det_other", other.dump());
+    CHECK_EQ("v0.3 determinism", "different pitch render exit 0", third.run.exitCode, 0);
+    CHECK_TRUE("v0.3 determinism", "different pitch produces different bytes", third.bytes != first.bytes);
+}
+
+void testRenderMultiSegmentTempoFrames() {
+    // tempoMap 120 BPM at tick 0, 240 BPM at tick 480; note tick 0..960 crosses the tempo change.
+    // First 480 ticks: 25 samples each = 12000; next 480 ticks: 12.5 samples each = 6000 -> NoteOff at
+    // sample 18000; release 0.050 s = 2400 samples -> totalFrames 20400; file 44 + 20400*4 = 81644.
+    const json tempoMap = json::array({{{"tick", 0}, {"microsecondsPerQuarter", 500000}},
+                                       {{"tick", 480}, {"microsecondsPerQuarter", 250000}}});
+    const json notes = json::array({v2Note("n3", 60, 100, 0, 960, 0)});
+    const json project = v2Project(
+        json::array({v2Track("t1", json::array({v2Clip("c2", 0, 960, notes)}))}), tempoMap);
+
+    const std::vector<std::pair<std::int64_t, int>> tempos = {{0, 500000}, {480, 250000}};
+    const std::int64_t noteOffSample = expectedSampleForTick(960, 960, 48000, tempos);
+    const std::int64_t releaseSamples = 2400;  // llround(0.050 * 48000)
+    const std::int64_t expectedFrames = noteOffSample + releaseSamples;
+    CHECK_EQ("v0.3 tempo", "suite formula: NoteOff sample 18000", noteOffSample, static_cast<std::int64_t>(18000));
+    CHECK_EQ("v0.3 tempo", "suite formula: totalFrames 20400", expectedFrames, static_cast<std::int64_t>(20400));
+
+    const RenderFile rendered = renderProject("v3_multitempo", project);
+    CHECK_EQ("v0.3 tempo", "render exit 0", rendered.run.exitCode, 0);
+    CHECK_EQ("v0.3 tempo", "render exact summary line", rendered.run.out,
+             std::string("rendered: sampleRate=48000 channels=2 frames=20400 duration=0.425s\n"));
+    CHECK_EQ("v0.3 tempo", "WAV file length 81644", rendered.bytes.size(), static_cast<std::size_t>(81644));
+    CHECK_TRUE("v0.3 tempo", "WAV parses", rendered.wav.valid);
+    if (!rendered.wav.valid) return;
+    CHECK_EQ("v0.3 tempo", "WAV frame count 20400", rendered.wav.frameCount, 20400U);
+    CHECK_EQ("v0.3 tempo", "RIFF chunk size = 81636", readLe32(rendered.bytes, 4), 81636U);
+    CHECK_EQ("v0.3 tempo", "data length 81600", readLe32(rendered.bytes, 40), 81600U);
+
+    // The NoteOff itself happens at sample 18000: audio continues through the 2400-sample release
+    // tail after it (the last release samples are still non-zero in int16) and the note starts at 0.
+    CHECK_TRUE("v0.3 tempo", "audio is audible", maxAbsLeft(rendered.wav) > 1000);
+    CHECK_TRUE("v0.3 tempo", "release tail fills to the final frame", rendered.wav.left.back() != 0);
+    CHECK_TRUE("v0.3 tempo", "note starts at sample 0 (first non-zero frame <= 2)",
+               firstNonZeroLeft(rendered.wav) >= 0 && firstNonZeroLeft(rendered.wav) <= 2);
+
+    // A note that starts after the tempo change (tick 480..960) stays within the 240 BPM segment:
+    // NoteOff sample min(18000, 12000 + 480*12.5 = 18000) -> NoteOff at tick 960 => same 20400 frames.
+    // A clip starting at tick 480 (note relative 0..480 -> absolute 480..960) has NoteOn sample 12000.
+    const json lateNotes = json::array({v2Note("n3", 60, 100, 0, 480, 0)});
+    const json lateProject = v2Project(
+        json::array({v2Track("t1", json::array({v2Clip("c2", 480, 480, lateNotes)}))}), tempoMap);
+    const RenderFile late = renderProject("v3_multitempo_late", lateProject);
+    CHECK_EQ("v0.3 tempo", "late note exit 0", late.run.exitCode, 0);
+    CHECK_EQ("v0.3 tempo", "late note frame count 18000 + 2400 = 20400", late.run.out,
+             std::string("rendered: sampleRate=48000 channels=2 frames=20400 duration=0.425s\n"));
+    CHECK_TRUE("v0.3 tempo", "late note starts at sample 12000 (after tempo change)",
+               late.wav.valid && firstNonZeroLeft(late.wav) >= 12000);
+}
+
+void testRenderEmptyProject() {
+    const RenderFile empty = renderProject("v3_empty", v2Project(json::array()));
+    CHECK_EQ("v0.3 empty", "empty project exit 0", empty.run.exitCode, 0);
+    CHECK_EQ("v0.3 empty", "empty project exact summary line", empty.run.out,
+             std::string("rendered: sampleRate=48000 channels=2 frames=0 duration=0.000s\n"));
+    CHECK_EQ("v0.3 empty", "empty project WAV is 44 bytes", empty.bytes.size(), static_cast<std::size_t>(44));
+    CHECK_TRUE("v0.3 empty", "empty WAV parses", empty.wav.valid);
+    if (empty.wav.valid) {
+        CHECK_EQ("v0.3 empty", "empty WAV frame count 0", empty.wav.frameCount, 0U);
+        CHECK_EQ("v0.3 empty", "empty WAV data length 0", empty.wav.dataLength, 0U);
+        CHECK_EQ("v0.3 empty", "empty WAV RIFF size 36", empty.wav.riffSize, 36U);
+        CHECK_EQ("v0.3 empty", "empty WAV sampleRate 48000", empty.wav.sampleRate, 48000U);
+    }
+
+    // Tracks/clips present but no notes: also 0 frames (no NoteOff anywhere).
+    const json silentTrack = v2Track("t1", json::array({v2Clip("c2", 0, 960, json::array())}));
+    const RenderFile tracksOnly = renderProject("v3_empty_tracks", v2Project(json::array({silentTrack})));
+    CHECK_EQ("v0.3 empty", "tracks without notes exit 0", tracksOnly.run.exitCode, 0);
+    CHECK_EQ("v0.3 empty", "tracks without notes frames=0", tracksOnly.run.out,
+             std::string("rendered: sampleRate=48000 channels=2 frames=0 duration=0.000s\n"));
+    CHECK_EQ("v0.3 empty", "tracks without notes WAV is 44 bytes", tracksOnly.bytes.size(), static_cast<std::size_t>(44));
+}
+
+void testRenderV1Migration() {
+    // Reuse the existing kMigrationV1 fixture: 2 tracks (Piano notes at 960..1440 and 1440..1920;
+    // Bass note at 0..960), tempo 500000 from tick 0 and 400000 from tick 960.
+    const RenderFile rendered = renderProjectText("v3_mig_v1", kMigrationV1);
+    CHECK_EQ("v0.3 v1 migration", "render v1 exit 0", rendered.run.exitCode, 0);
+    CHECK_TRUE("v0.3 v1 migration", "render v1 prints migration notice to stderr",
+               rendered.run.err.find("note: migrated project from version 1 to version 2") != std::string::npos);
+    CHECK_TRUE("v0.3 v1 migration", "stdout summary printed",
+               rendered.run.out.rfind("rendered: ", 0) == 0);
+    CHECK_TRUE("v0.3 v1 migration", "WAV file written", fs::exists(rendered.wavPath));
+    CHECK_TRUE("v0.3 v1 migration", "WAV parses", rendered.wav.valid);
+    if (!rendered.wav.valid) return;
+
+    // Expected frames independently per 9.5:
+    //  Piano: notes 960..1440 (dur 480) and 1440..1920 (dur 480). Last NoteOff tick 1920.
+    //  Bass:  note 0..960. Last NoteOff tick 960.
+    //  tick 1920 -> 0.5 s (0..960 at 500000) + 0.4 s (960..1920 at 400000) = 0.9 s -> 43200 samples;
+    //  + release 2400 = 45600.
+    const std::vector<std::pair<std::int64_t, int>> tempos = {{0, 500000}, {960, 400000}};
+    CHECK_EQ("v0.3 v1 migration", "suite formula: tick 1920 sample", expectedSampleForTick(1920, 960, 48000, tempos),
+             static_cast<std::int64_t>(43200));
+    const std::int64_t expectedFrames = expectedSampleForTick(1920, 960, 48000, tempos) + 2400;
+    CHECK_EQ("v0.3 v1 migration", "expected frames 45600", expectedFrames, static_cast<std::int64_t>(45600));
+    CHECK_EQ("v0.3 v1 migration", "frame count matches formula", static_cast<std::int64_t>(rendered.wav.frameCount), expectedFrames);
+    CHECK_EQ("v0.3 v1 migration", "file length 44 + frames*4", rendered.bytes.size(),
+             static_cast<std::size_t>(44 + expectedFrames * 4));
+    CHECK_EQ("v0.3 v1 migration", "exact summary line", rendered.run.out,
+             std::string("rendered: sampleRate=48000 channels=2 frames=45600 duration=0.950s\n"));
+
+    // A v1 file with only the Bass track (migrated) renders the same bytes as the equivalent v2 project.
+    const std::string v1BassOnly =
+        "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
+        "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+        "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],"
+        "\"tracks\":[{\"name\":\"Bass\",\"notes\":[{\"pitch\":36,\"velocity\":90,\"channel\":2,\"startTick\":0,\"durationTicks\":480}],\"controlEvents\":[]}]}";
+    const RenderFile v1Bass = renderProjectText("v3_mig_bass_v1", v1BassOnly);
+    const json v2Notes = json::array({v2Note("n3", 36, 90, 0, 480, 2)});
+    const RenderFile v2Bass = renderProject(
+        "v3_mig_bass_v2", v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 0, 480, v2Notes)}))})));
+    CHECK_EQ("v0.3 v1 migration", "v1 bass-only render exit 0", v1Bass.run.exitCode, 0);
+    CHECK_EQ("v0.3 v1 migration", "v2 bass-only render exit 0", v2Bass.run.exitCode, 0);
+    CHECK_TRUE("v0.3 v1 migration", "v1 and equivalent v2 render identical WAV bytes",
+               !v1Bass.bytes.empty() && v1Bass.bytes == v2Bass.bytes);
+}
+
+void testRenderClipWindow() {
+    // Clip [0, 480): notes outside the window (start >= 480) are dropped entirely; a note crossing the
+    // window end is cut at tick 480 (NoteOff sample 12000), so totalFrames = 12000 + 2400 = 14400.
+    const json droppedNotes = json::array({v2Note("n3", 60, 100, 0, 240), v2Note("n4", 64, 100, 480, 480),
+                                          v2Note("n5", 67, 100, 720, 240)});
+    {
+        const RenderFile dropped = renderProject("v3_clip_drop",
+            v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 0, 480, droppedNotes)}))})));
+        CHECK_EQ("v0.3 clip", "dropped notes render exit 0", dropped.run.exitCode, 0);
+        // Only note n3 (tick 0..240 -> NoteOff sample 6000 + 2400 = 8400) remains.
+        CHECK_EQ("v0.3 clip", "dropped notes summary", dropped.run.out,
+                 std::string("rendered: sampleRate=48000 channels=2 frames=8400 duration=0.175s\n"));
+        CHECK_EQ("v0.3 clip", "dropped notes file length 33644", dropped.bytes.size(), static_cast<std::size_t>(33644));
+        CHECK_TRUE("v0.3 clip", "dropped notes WAV parses", dropped.wav.valid);
+    }
+    {
+        // Same notes with a window [0, 960): all three are inside, clip ends at 960 -> last NoteOff tick
+        // max(240, 960, 960) = 960 -> sample 24000 + 2400 = 26400.
+        const RenderFile kept = renderProject("v3_clip_kept",
+            v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 0, 960, droppedNotes)}))})));
+        CHECK_EQ("v0.3 clip", "window keeps notes exit 0", kept.run.exitCode, 0);
+        CHECK_EQ("v0.3 clip", "window keeps notes summary", kept.run.out,
+                 std::string("rendered: sampleRate=48000 channels=2 frames=26400 duration=0.550s\n"));
+        CHECK_EQ("v0.3 clip", "window keeps notes file length 105644", kept.bytes.size(), static_cast<std::size_t>(105644));
+    }
+    {
+        // Note crossing window end: tick 0..960 with clip [0, 480) -> truncated to tick 0..480, exactly
+        // the same output as the data-model example note (tick 0..480).
+        const json crossNotes = json::array({v2Note("n3", 60, 100, 0, 960, 0)});
+        const RenderFile crossed = renderProject("v3_clip_cross",
+            v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 0, 480, crossNotes)}))})));
+        const RenderFile example = renderProject("v3_clip_cross_ref", dataModelExampleProject());
+        CHECK_EQ("v0.3 clip", "crossing note render exit 0", crossed.run.exitCode, 0);
+        CHECK_EQ("v0.3 clip", "crossing note summary", crossed.run.out,
+                 std::string("rendered: sampleRate=48000 channels=2 frames=14400 duration=0.300s\n"));
+        CHECK_TRUE("v0.3 clip", "crossing note truncated equals explicit 480-tick note",
+                   !crossed.bytes.empty() && crossed.bytes == example.bytes);
+    }
+    {
+        // Clip [480, 960): note relative start 0 -> absolute 480..1200, truncated to tick 960 ->
+        // NoteOff sample 24000 + 2400 = 26400 frames. A note starting at 480+480 is outside and dropped.
+        const json shiftedNotes = json::array({v2Note("n3", 60, 100, 0, 720), v2Note("n4", 64, 100, 480, 480)});
+        const RenderFile shifted = renderProject("v3_clip_shift",
+            v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 480, 480, shiftedNotes)}))})));
+        CHECK_EQ("v0.3 clip", "shifted window exit 0", shifted.run.exitCode, 0);
+        CHECK_EQ("v0.3 clip", "shifted window summary", shifted.run.out,
+                 std::string("rendered: sampleRate=48000 channels=2 frames=26400 duration=0.550s\n"));
+        CHECK_EQ("v0.3 clip", "shifted window file length", shifted.bytes.size(), static_cast<std::size_t>(105644));
+        CHECK_TRUE("v0.3 clip", "shifted window first audio starts at tick 480 (sample 12000)",
+                   shifted.wav.valid && firstNonZeroLeft(shifted.wav) >= 12000);
+    }
+    {
+        // Zero-length window drops every note -> 44-byte WAV.
+        const json notes = json::array({v2Note("n3", 60, 100, 0, 480, 0)});
+        const RenderFile zeroWindow = renderProject("v3_clip_zerowin",
+            v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 0, 0, notes)}))})));
+        CHECK_EQ("v0.3 clip", "zero-length window exit 0", zeroWindow.run.exitCode, 0);
+        CHECK_EQ("v0.3 clip", "zero-length window frames=0", zeroWindow.run.out,
+                 std::string("rendered: sampleRate=48000 channels=2 frames=0 duration=0.000s\n"));
+        CHECK_EQ("v0.3 clip", "zero-length window WAV is 44 bytes", zeroWindow.bytes.size(), static_cast<std::size_t>(44));
+    }
+    {
+        // Two clips on one track: clip [0,480) note 0..480 and clip [960,1440) note 960..1200.
+        // Last NoteOff tick 1200 -> sample 30000 + 2400 = 32400 frames.
+        const json multi = v2Track("t1", json::array({
+            v2Clip("c2", 0, 480, json::array({v2Note("n3", 60, 100, 0, 480)})),
+            v2Clip("c4", 960, 480, json::array({v2Note("n5", 64, 100, 0, 240)})),
+        }));
+        const RenderFile multiClip = renderProject("v3_clip_multi", v2Project(json::array({multi})));
+        CHECK_EQ("v0.3 clip", "multi-clip exit 0", multiClip.run.exitCode, 0);
+        CHECK_EQ("v0.3 clip", "multi-clip summary", multiClip.run.out,
+                 std::string("rendered: sampleRate=48000 channels=2 frames=32400 duration=0.675s\n"));
+        CHECK_EQ("v0.3 clip", "multi-clip file length 129644", multiClip.bytes.size(), static_cast<std::size_t>(129644));
+        // Second note starts at tick 960 (sample 24000), so frames 14400..23999 are silent.
+        CHECK_TRUE("v0.3 clip", "multi-clip gap between clips is silent",
+                   multiClip.wav.valid && multiClip.wav.frameCount == 32400U &&
+                   multiClip.wav.left[14400] == 0 && multiClip.wav.left[20000] == 0 &&
+                   multiClip.wav.left[24000] == 0);
+        CHECK_TRUE("v0.3 clip", "multi-clip second note becomes audible after sample 24000",
+                   multiClip.wav.valid && maxAbsLeft(multiClip.wav) > 1000 &&
+                   multiClip.wav.left[30000] != 0);
+    }
+}
+
+void testRenderZeroDurationNote() {
+    // Note with durationTicks 0 is skipped: no NoteOff anywhere -> 0 frames, 44 bytes.
+    const json notes = json::array({v2Note("n3", 60, 100, 0, 0, 0)});
+    const RenderFile zeroDuration = renderProject("v3_zero_duration",
+        v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 0, 960, notes)}))})));
+    CHECK_EQ("v0.3 empty", "zero-duration note exit 0", zeroDuration.run.exitCode, 0);
+    CHECK_EQ("v0.3 empty", "zero-duration note frames=0", zeroDuration.run.out,
+             std::string("rendered: sampleRate=48000 channels=2 frames=0 duration=0.000s\n"));
+    CHECK_EQ("v0.3 empty", "zero-duration note WAV is 44 bytes", zeroDuration.bytes.size(), static_cast<std::size_t>(44));
+}
+
+void testRenderMixing() {
+    // Reference renders.
+    const RenderFile single60 = renderProject("v3_mix_single60",
+        v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 0, 960,
+            json::array({v2Note("n3", 60, 100, 0, 480)}))}), 1.0)})));
+    const RenderFile single64 = renderProject("v3_mix_single64",
+        v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 0, 960,
+            json::array({v2Note("n3", 64, 100, 0, 480)}))}), 1.0)})));
+    const RenderFile half64 = renderProject("v3_mix_half64",
+        v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 0, 960,
+            json::array({v2Note("n3", 64, 100, 0, 480)}))}), 0.5)})));
+    CHECK_TRUE("v0.3 mixing", "reference renders produce WAVs",
+               single60.wav.valid && single64.wav.valid && half64.wav.valid);
+    if (!single60.wav.valid || !single64.wav.valid || !half64.wav.valid) return;
+    CHECK_TRUE("v0.3 mixing", "single track is audible", maxAbsLeft(single60.wav) > 1000);
+
+    // gain 0 -> silent output, but duration is unchanged (frames still 14400).
+    {
+        const RenderFile gainZero = renderProject("v3_mix_gain0",
+            v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 0, 960,
+                json::array({v2Note("n3", 60, 100, 0, 480)}))}), 0.0)})));
+        CHECK_EQ("v0.3 mixing", "gain 0 exit 0", gainZero.run.exitCode, 0);
+        CHECK_EQ("v0.3 mixing", "gain 0 keeps frame count", gainZero.run.out,
+                 std::string("rendered: sampleRate=48000 channels=2 frames=14400 duration=0.300s\n"));
+        CHECK_TRUE("v0.3 mixing", "gain 0 renders all-zero PCM", gainZero.wav.valid && allSilent(gainZero.wav));
+    }
+    // mute -> silent output; duration unchanged.
+    {
+        const RenderFile muted = renderProject("v3_mix_mute",
+            v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 0, 960,
+                json::array({v2Note("n3", 60, 100, 0, 480)}))}), 1.0, 0.0, true, false)})));
+        CHECK_EQ("v0.3 mixing", "mute exit 0", muted.run.exitCode, 0);
+        CHECK_EQ("v0.3 mixing", "mute keeps frame count", muted.run.out,
+                 std::string("rendered: sampleRate=48000 channels=2 frames=14400 duration=0.300s\n"));
+        CHECK_TRUE("v0.3 mixing", "mute renders all-zero PCM", muted.wav.valid && allSilent(muted.wav));
+    }
+    // solo: track 1 solo -> only track 1 audible (matches the single-track render byte for byte).
+    {
+        const json soloProject = v2Project(json::array({
+            v2Track("t1", json::array({v2Clip("c2", 0, 960, json::array({v2Note("n3", 60, 100, 0, 480)}))}), 1.0, 0.0, false, true),
+            v2Track("t4", json::array({v2Clip("c5", 0, 960, json::array({v2Note("n6", 64, 100, 0, 480)}))})),
+        }));
+        const RenderFile soloFirst = renderProject("v3_mix_solo_first", soloProject);
+        CHECK_EQ("v0.3 mixing", "solo first exit 0", soloFirst.run.exitCode, 0);
+        CHECK_EQ("v0.3 mixing", "solo first frame count", soloFirst.run.out,
+                 std::string("rendered: sampleRate=48000 channels=2 frames=14400 duration=0.300s\n"));
+        CHECK_TRUE("v0.3 mixing", "solo first equals single-track render",
+                   !soloFirst.bytes.empty() && soloFirst.bytes == single60.bytes);
+
+        // solo on the second track -> only track 2 audible (matches its single-track render).
+        const json soloSecondProject = v2Project(json::array({
+            v2Track("t1", json::array({v2Clip("c2", 0, 960, json::array({v2Note("n3", 60, 100, 0, 480)}))})),
+            v2Track("t4", json::array({v2Clip("c5", 0, 960, json::array({v2Note("n6", 64, 100, 0, 480)}))}), 1.0, 0.0, false, true),
+        }));
+        const RenderFile soloSecond = renderProject("v3_mix_solo_second", soloSecondProject);
+        CHECK_EQ("v0.3 mixing", "solo second exit 0", soloSecond.run.exitCode, 0);
+        CHECK_TRUE("v0.3 mixing", "solo second equals single-track render",
+                   !soloSecond.bytes.empty() && soloSecond.bytes == single64.bytes);
+    }
+    // solo + mute on the same track -> no track audible -> silent.
+    {
+        const json soloMuteProject = v2Project(json::array({
+            v2Track("t1", json::array({v2Clip("c2", 0, 960, json::array({v2Note("n3", 60, 100, 0, 480)}))}), 1.0, 0.0, true, true),
+            v2Track("t4", json::array({v2Clip("c5", 0, 960, json::array({v2Note("n6", 64, 100, 0, 480)}))})),
+        }));
+        const RenderFile soloMute = renderProject("v3_mix_solo_mute", soloMuteProject);
+        CHECK_EQ("v0.3 mixing", "solo+mute exit 0", soloMute.run.exitCode, 0);
+        CHECK_TRUE("v0.3 mixing", "solo+mute renders all-zero PCM", soloMute.wav.valid && allSilent(soloMute.wav));
+    }
+    // pan: -1 is all left, +1 is all right, and either equals the centred render on its channel.
+    {
+        const RenderFile panLeft = renderProject("v3_mix_pan_left",
+            v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 0, 960,
+                json::array({v2Note("n3", 60, 100, 0, 480)}))}), 1.0, -1.0)})));
+        const RenderFile panRight = renderProject("v3_mix_pan_right",
+            v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 0, 960,
+                json::array({v2Note("n3", 60, 100, 0, 480)}))}), 1.0, 1.0)})));
+        CHECK_TRUE("v0.3 mixing", "pan left/right produce WAVs", panLeft.wav.valid && panRight.wav.valid);
+        if (panLeft.wav.valid && panRight.wav.valid) {
+            CHECK_EQ("v0.3 mixing", "pan -1 left channel equals centred left", panLeft.wav.left, single60.wav.left);
+            CHECK_EQ("v0.3 mixing", "pan -1 right channel is silent", maxAbsRight(panLeft.wav), 0);
+            CHECK_EQ("v0.3 mixing", "pan +1 right channel equals centred right", panRight.wav.right, single60.wav.right);
+            CHECK_EQ("v0.3 mixing", "pan +1 left channel is silent", maxAbsLeft(panRight.wav), 0);
+        }
+        // Half-left: L stays at full, R is halved (balance law: pan<0 -> L 1, R 1+pan = 0.5).
+        const RenderFile halfLeft = renderProject("v3_mix_pan_half_left",
+            v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 0, 960,
+                json::array({v2Note("n3", 60, 100, 0, 480)}))}), 1.0, -0.5)})));
+        CHECK_TRUE("v0.3 mixing", "pan -0.5 parses", halfLeft.wav.valid);
+        if (halfLeft.wav.valid) {
+            CHECK_EQ("v0.3 mixing", "pan -0.5 left stays full", halfLeft.wav.left, single60.wav.left);
+            CHECK_TRUE("v0.3 mixing", "pan -0.5 right is about half", maxAbsRight(halfLeft.wav) > 0 &&
+                       std::abs(maxAbsRight(halfLeft.wav) * 2 - maxAbsLeft(halfLeft.wav)) <= 2);
+        }
+        const RenderFile halfRight = renderProject("v3_mix_pan_half_right",
+            v2Project(json::array({v2Track("t1", json::array({v2Clip("c2", 0, 960,
+                json::array({v2Note("n3", 60, 100, 0, 480)}))}), 1.0, 0.5)})));
+        CHECK_TRUE("v0.3 mixing", "pan 0.5 parses", halfRight.wav.valid);
+        if (halfRight.wav.valid) {
+            CHECK_EQ("v0.3 mixing", "pan 0.5 right stays full", halfRight.wav.right, single60.wav.right);
+            CHECK_TRUE("v0.3 mixing", "pan 0.5 left is about half", maxAbsLeft(halfRight.wav) > 0 &&
+                       std::abs(maxAbsLeft(halfRight.wav) * 2 - maxAbsRight(halfRight.wav)) <= 2);
+        }
+    }
+    // Multi-track sum: pitch 60 at gain 1.0 + pitch 64 at gain 0.5 equals the sum of their single renders.
+    {
+        const RenderFile summed = renderProject("v3_mix_sum", v2Project(json::array({
+            v2Track("t1", json::array({v2Clip("c2", 0, 960, json::array({v2Note("n3", 60, 100, 0, 480)}))}), 1.0),
+            v2Track("t4", json::array({v2Clip("c5", 0, 960, json::array({v2Note("n6", 64, 100, 0, 480)}))}), 0.5),
+        })));
+        CHECK_EQ("v0.3 mixing", "two-track sum exit 0", summed.run.exitCode, 0);
+        CHECK_TRUE("v0.3 mixing", "two-track sum parses", summed.wav.valid);
+        if (summed.wav.valid) {
+            CHECK_TRUE("v0.3 mixing", "two-track sum is louder than either track alone",
+                       maxAbsLeft(summed.wav) > maxAbsLeft(single60.wav) &&
+                       maxAbsLeft(summed.wav) > maxAbsLeft(half64.wav));
+            int worst = 0;
+            for (std::size_t i = 0; i < summed.wav.left.size(); ++i) {
+                const int diff = std::abs(static_cast<int>(summed.wav.left[i]) -
+                                          static_cast<int>(single60.wav.left[i]) -
+                                          static_cast<int>(half64.wav.left[i]));
+                if (diff > worst) worst = diff;
+            }
+            CHECK_TRUE("v0.3 mixing", "two-track sum equals track 1 + track 2 (rounding <= 2)", worst <= 2);
+        }
+    }
+}
+
+void testRenderAutomation() {
+    const RenderFile reference = renderProject("v3_auto_ref", v2Project(json::array({
+        v2Track("t1", json::array({v2Clip("c2", 0, 960, json::array({v2Note("n3", 60, 100, 0, 480)}))}), 1.0)})));
+    const RenderFile halfStatic = renderProject("v3_auto_half_static", v2Project(json::array({
+        v2Track("t1", json::array({v2Clip("c2", 0, 960, json::array({v2Note("n3", 60, 100, 0, 480)}))}), 0.5)})));
+    CHECK_TRUE("v0.3 automation", "reference renders parse", reference.wav.valid && halfStatic.wav.valid);
+    if (!reference.wav.valid || !halfStatic.wav.valid) return;
+
+    // gain automation ramp 0 -> 1 over ticks 0..480 (samples 0..12000): differs from the static gain 1
+    // render; after the last point (sample >= 12000) the last value 1.0 holds.
+    {
+        const RenderFile ramp = renderProject("v3_auto_gain_ramp", v2Project(json::array({
+            v2Track("t1", json::array({v2Clip("c2", 0, 960, json::array({v2Note("n3", 60, 100, 0, 480)}))}),
+                     1.0, 0.0, false, false, "builtin.synth", "default",
+                     json::array({v2Lane("a7", "gain", {{0, 0.0}, {480, 1.0}})}))})));
+        CHECK_EQ("v0.3 automation", "gain ramp exit 0", ramp.run.exitCode, 0);
+        CHECK_TRUE("v0.3 automation", "gain ramp parses", ramp.wav.valid);
+        if (!ramp.wav.valid) return;
+        CHECK_TRUE("v0.3 automation", "gain ramp differs from static render", ramp.bytes != reference.bytes);
+        CHECK_EQ("v0.3 automation", "gain ramp frame count unchanged", ramp.run.out,
+                 std::string("rendered: sampleRate=48000 channels=2 frames=14400 duration=0.300s\n"));
+        // Linear ramp: sample i is close to reference * i / 12000 (int16 rounding tolerance).
+        int worst = 0;
+        for (std::size_t i = 0; i < 12000; ++i) {
+            const double expected = static_cast<double>(reference.wav.left[i]) *
+                                    static_cast<double>(i) / 12000.0;
+            const int diff = std::abs(static_cast<int>(ramp.wav.left[i]) - static_cast<int>(std::llround(expected)));
+            if (diff > worst) worst = diff;
+        }
+        CHECK_TRUE("v0.3 automation", "gain ramp interpolates linearly (tolerance <= 2)", worst <= 2);
+        // Endpoint hold: from the last point onward the gain is 1.0 -> identical to the static render.
+        bool tailEqual = true;
+        for (std::size_t i = 12000; i < ramp.wav.left.size(); ++i) {
+            if (ramp.wav.left[i] != reference.wav.left[i]) tailEqual = false;
+        }
+        CHECK_TRUE("v0.3 automation", "gain automation holds last point value after last point", tailEqual);
+    }
+    // First point hold: first point at tick 240 (sample 6000) with value 0.5, second point tick 480 value 1.0.
+    // Before sample 6000 the first value 0.5 holds -> equals the static 0.5 render on that prefix.
+    {
+        const RenderFile holdFirst = renderProject("v3_auto_gain_holdfirst", v2Project(json::array({
+            v2Track("t1", json::array({v2Clip("c2", 0, 960, json::array({v2Note("n3", 60, 100, 0, 480)}))}),
+                     1.0, 0.0, false, false, "builtin.synth", "default",
+                     json::array({v2Lane("a7", "gain", {{240, 0.5}, {480, 1.0}})}))})));
+        CHECK_EQ("v0.3 automation", "hold-first exit 0", holdFirst.run.exitCode, 0);
+        CHECK_TRUE("v0.3 automation", "hold-first parses", holdFirst.wav.valid);
+        if (!holdFirst.wav.valid) return;
+        CHECK_TRUE("v0.3 automation", "hold-first differs from static gain 1", holdFirst.bytes != reference.bytes);
+        CHECK_TRUE("v0.3 automation", "hold-first differs from static gain 0.5", holdFirst.bytes != halfStatic.bytes);
+        bool prefixEqual = true;
+        for (std::size_t i = 0; i < 6000; ++i) {
+            if (holdFirst.wav.left[i] != halfStatic.wav.left[i]) prefixEqual = false;
+        }
+        CHECK_TRUE("v0.3 automation", "gain automation holds first point value before first point", prefixEqual);
+        bool tailEqual = true;
+        for (std::size_t i = 12000; i < holdFirst.wav.left.size(); ++i) {
+            if (holdFirst.wav.left[i] != reference.wav.left[i]) tailEqual = false;
+        }
+        CHECK_TRUE("v0.3 automation", "hold-first holds last point value after last point", tailEqual);
+    }
+    // Constant lane overrides the static gain: static 1.0 + lane constant 0.5 equals static 0.5 exactly.
+    {
+        const RenderFile overridden = renderProject("v3_auto_override_static", v2Project(json::array({
+            v2Track("t1", json::array({v2Clip("c2", 0, 960, json::array({v2Note("n3", 60, 100, 0, 480)}))}),
+                     1.0, 0.0, false, false, "builtin.synth", "default",
+                     json::array({v2Lane("a7", "gain", {{0, 0.5}, {480, 0.5}})}))})));
+        CHECK_EQ("v0.3 automation", "constant lane override exit 0", overridden.run.exitCode, 0);
+        CHECK_TRUE("v0.3 automation", "constant lane override equals static 0.5 bytes",
+                   !overridden.bytes.empty() && overridden.bytes == halfStatic.bytes);
+    }
+    // Negative gain values clamp to 0 -> silent.
+    {
+        const RenderFile clamped = renderProject("v3_auto_gain_clamped", v2Project(json::array({
+            v2Track("t1", json::array({v2Clip("c2", 0, 960, json::array({v2Note("n3", 60, 100, 0, 480)}))}),
+                     1.0, 0.0, false, false, "builtin.synth", "default",
+                     json::array({v2Lane("a7", "gain", {{0, -1.0}, {480, -1.0}})}))})));
+        CHECK_EQ("v0.3 automation", "negative gain lane exit 0", clamped.run.exitCode, 0);
+        CHECK_TRUE("v0.3 automation", "negative gain clamps to silence", clamped.wav.valid && allSilent(clamped.wav));
+    }
+    // Single-point lane holds its value everywhere (0.5 equals static 0.5 bytes).
+    {
+        const RenderFile single = renderProject("v3_auto_single_point", v2Project(json::array({
+            v2Track("t1", json::array({v2Clip("c2", 0, 960, json::array({v2Note("n3", 60, 100, 0, 480)}))}),
+                     1.0, 0.0, false, false, "builtin.synth", "default",
+                     json::array({v2Lane("a7", "gain", {{480, 0.5}})}))})));
+        CHECK_EQ("v0.3 automation", "single-point lane exit 0", single.run.exitCode, 0);
+        CHECK_TRUE("v0.3 automation", "single-point lane holds point value everywhere",
+                   !single.bytes.empty() && single.bytes == halfStatic.bytes);
+    }
+
+    // pan automation: sweep -1 at tick 240 (sample 6000) -> +1 at tick 480 (sample 12000).
+    // Before the first point (samples 0..5999) pan is -1: left only. After the last point:
+    // right only. In the middle both channels are audible.
+    {
+        const RenderFile sweep = renderProject("v3_auto_pan_sweep", v2Project(json::array({
+            v2Track("t1", json::array({v2Clip("c2", 0, 960, json::array({v2Note("n3", 60, 100, 0, 480)}))}),
+                     1.0, 0.0, false, false, "builtin.synth", "default",
+                     json::array({v2Lane("a7", "pan", {{240, -1.0}, {480, 1.0}})}))})));
+        CHECK_EQ("v0.3 automation", "pan sweep exit 0", sweep.run.exitCode, 0);
+        CHECK_TRUE("v0.3 automation", "pan sweep parses", sweep.wav.valid);
+        if (!sweep.wav.valid) return;
+        CHECK_TRUE("v0.3 automation", "pan sweep differs from centred render", sweep.bytes != reference.bytes);
+        CHECK_EQ("v0.3 automation", "pan sweep frame count unchanged", sweep.run.out,
+                 std::string("rendered: sampleRate=48000 channels=2 frames=14400 duration=0.300s\n"));
+        bool prefixLeftOnly = true;
+        for (std::size_t i = 0; i < 6000; ++i) {
+            if (sweep.wav.right[i] != 0) prefixLeftOnly = false;
+            if (sweep.wav.left[i] != reference.wav.left[i]) prefixLeftOnly = false;
+        }
+        CHECK_TRUE("v0.3 automation", "pan automation holds first point (-1, left only) before first point",
+                   prefixLeftOnly);
+        bool middleBoth = false;
+        bool middleLeftDominant = false;
+        bool middleRightDominant = false;
+        for (std::size_t i = 6000; i < 12000; ++i) {
+            if (sweep.wav.left[i] != 0 && sweep.wav.right[i] != 0) middleBoth = true;
+        }
+        // Near the start of the sweep left dominates; near its end right dominates.
+        for (std::size_t i = 6500; i < 11500; ++i) {
+            const int l = std::abs(static_cast<int>(sweep.wav.left[i]));
+            const int r = std::abs(static_cast<int>(sweep.wav.right[i]));
+            if (l > r) middleLeftDominant = true;
+            if (r > l) middleRightDominant = true;
+        }
+        CHECK_TRUE("v0.3 automation", "pan automation sweep has both channels audible mid-ramp", middleBoth);
+        CHECK_TRUE("v0.3 automation", "pan automation starts left-weighted", middleLeftDominant);
+        CHECK_TRUE("v0.3 automation", "pan automation ends right-weighted", middleRightDominant);
+        bool tailRightOnly = true;
+        for (std::size_t i = 12000; i < sweep.wav.left.size(); ++i) {
+            if (sweep.wav.left[i] != 0) tailRightOnly = false;
+            if (sweep.wav.right[i] != reference.wav.right[i]) tailRightOnly = false;
+        }
+        CHECK_TRUE("v0.3 automation", "pan automation holds last point (+1, right only) after last point",
+                   tailRightOnly);
+    }
+    // Constant pan lane overrides static pan: static -1.0 with lane constant +1.0 equals static +1.0 bytes.
+    {
+        const RenderFile panStaticRight = renderProject("v3_auto_pan_ref_right", v2Project(json::array({
+            v2Track("t1", json::array({v2Clip("c2", 0, 960, json::array({v2Note("n3", 60, 100, 0, 480)}))}), 1.0, 1.0)})));
+        const RenderFile panOverride = renderProject("v3_auto_pan_override", v2Project(json::array({
+            v2Track("t1", json::array({v2Clip("c2", 0, 960, json::array({v2Note("n3", 60, 100, 0, 480)}))}),
+                     1.0, -1.0, false, false, "builtin.synth", "default",
+                     json::array({v2Lane("a7", "pan", {{0, 1.0}, {480, 1.0}})}))})));
+        CHECK_EQ("v0.3 automation", "constant pan override exit 0", panOverride.run.exitCode, 0);
+        CHECK_TRUE("v0.3 automation", "constant pan lane overrides static pan",
+                   !panOverride.bytes.empty() && panOverride.bytes == panStaticRight.bytes);
+    }
+    // Automation does not change event timing/total frames even when its points are past the note.
+    {
+        const RenderFile late = renderProject("v3_auto_late_points", v2Project(json::array({
+            v2Track("t1", json::array({v2Clip("c2", 0, 960, json::array({v2Note("n3", 60, 100, 0, 480)}))}),
+                     1.0, 0.0, false, false, "builtin.synth", "default",
+                     json::array({v2Lane("a7", "gain", {{960, 0.0}, {1920, 0.0}})}))})));
+        CHECK_EQ("v0.3 automation", "late points exit 0", late.run.exitCode, 0);
+        CHECK_EQ("v0.3 automation", "late gain points hold 0 before first point -> silent",
+                 late.wav.valid && allSilent(late.wav), true);
+        CHECK_EQ("v0.3 automation", "late points keep frame count", late.run.out,
+                 std::string("rendered: sampleRate=48000 channels=2 frames=14400 duration=0.300s\n"));
+    }
+}
+
+void testRenderErrorHandling() {
+    const fs::path probeJson = gTmpDir / "v3_err_probe.json";
+
+    auto expectNoWav = [&](const std::string& name, const json& project, int expectedExit,
+                           const std::string& expectedErrFragment) {
+        const fs::path wav = gTmpDir / (name + ".wav");
+        fs::remove(wav);
+        const fs::path jsonPath = gTmpDir / (name + ".json");
+        writeTextFile(jsonPath, project.is_string() ? project.get<std::string>() : project.dump());
+        const RunResult run = runCli({"render", jsonPath.string(), wav.string()});
+        CHECK_EQ("v0.3 render errors", name + ": exit code", run.exitCode, expectedExit);
+        CHECK_TRUE("v0.3 render errors", name + ": stdout empty", run.out.empty());
+        CHECK_TRUE("v0.3 render errors", name + ": stderr starts with error:",
+                   run.err.rfind("error:", 0) == 0);
+        CHECK_TRUE("v0.3 render errors", name + ": stderr contains expected message",
+                   run.err.find(expectedErrFragment) != std::string::npos);
+        CHECK_TRUE("v0.3 render errors", name + ": no output WAV created", !fs::exists(wav));
+    };
+
+    // Unknown instrument id.
+    {
+        json project = dataModelExampleProject();
+        project["tracks"][0]["instrument"]["id"] = "builtin.other";
+        expectNoWav("v3_err_unknown_inst", project, 1, "unknown instrument");
+    }
+    // Unknown preset.
+    {
+        json project = dataModelExampleProject();
+        project["tracks"][0]["instrument"]["preset"] = "pad";
+        expectNoWav("v3_err_unknown_preset", project, 1, "unknown instrument");
+    }
+    // Invalid JSON text.
+    {
+        const fs::path wav = gTmpDir / "v3_err_badjson.wav";
+        fs::remove(wav);
+        const fs::path jsonPath = gTmpDir / "v3_err_badjson.json";
+        writeTextFile(jsonPath, "{not json");
+        const RunResult run = runCli({"render", jsonPath.string(), wav.string()});
+        CHECK_EQ("v0.3 render errors", "invalid JSON exit code 1", run.exitCode, 1);
+        CHECK_TRUE("v0.3 render errors", "invalid JSON stderr prefix", run.err.rfind("error:", 0) == 0);
+        CHECK_TRUE("v0.3 render errors", "invalid JSON no output", !fs::exists(wav));
+    }
+    // Unknown project version.
+    {
+        json project = dataModelExampleProject();
+        project["version"] = 3;
+        expectNoWav("v3_err_version", project, 1, "unsupported version");
+    }
+    // Missing input file.
+    {
+        const fs::path wav = gTmpDir / "v3_err_missing.wav";
+        fs::remove(wav);
+        const RunResult run = runCli({"render", (gTmpDir / "v3_err_missing.json").string(), wav.string()});
+        CHECK_EQ("v0.3 render errors", "missing input exit code 1", run.exitCode, 1);
+        CHECK_TRUE("v0.3 render errors", "missing input stderr prefix", run.err.rfind("error:", 0) == 0);
+        CHECK_TRUE("v0.3 render errors", "missing input no output", !fs::exists(wav));
+    }
+    // Output directory does not exist: exit 1, no partial file or .tmp left behind.
+    {
+        const fs::path missingDir = gTmpDir / "v3_err_nodir";
+        fs::remove_all(missingDir);
+        writeTextFile(probeJson, dataModelExampleProject().dump());
+        const fs::path wav = missingDir / "out.wav";
+        const RunResult run = runCli({"render", probeJson.string(), wav.string()});
+        CHECK_EQ("v0.3 render errors", "missing output dir exit code 1", run.exitCode, 1);
+        CHECK_TRUE("v0.3 render errors", "missing output dir stderr prefix", run.err.rfind("error:", 0) == 0);
+        CHECK_TRUE("v0.3 render errors", "missing output dir creates nothing", !fs::exists(wav) && !fs::exists(missingDir));
+    }
+    // Output path is an existing directory: exit 1, directory untouched, no .tmp file.
+    {
+        const fs::path dirTarget = gTmpDir / "v3_err_dir_target";
+        fs::remove_all(dirTarget);
+        fs::create_directories(dirTarget);
+        writeTextFile(probeJson, dataModelExampleProject().dump());
+        const RunResult run = runCli({"render", probeJson.string(), dirTarget.string()});
+        CHECK_EQ("v0.3 render errors", "directory output exit code 1", run.exitCode, 1);
+        CHECK_TRUE("v0.3 render errors", "directory output stderr prefix", run.err.rfind("error:", 0) == 0);
+        CHECK_TRUE("v0.3 render errors", "directory output still a directory", fs::is_directory(dirTarget));
+        CHECK_TRUE("v0.3 render errors", "directory output has no temp file",
+                   !fs::exists(gTmpDir / "v3_err_dir_target.tmp"));
+    }
+    // Pre-existing output file is not overwritten on failure (invalid project fails before writing).
+    {
+        const fs::path wav = gTmpDir / "v3_err_preexisting.wav";
+        const std::string marker = "keep me";
+        fs::remove(wav);
+        writeTextFile(wav, marker);
+        const fs::path jsonPath = gTmpDir / "v3_err_preexisting.json";
+        json project = dataModelExampleProject();
+        project["version"] = 9;
+        writeTextFile(jsonPath, project.dump());
+        const RunResult run = runCli({"render", jsonPath.string(), wav.string()});
+        CHECK_EQ("v0.3 render errors", "preexisting output: invalid project exit 1", run.exitCode, 1);
+        CHECK_EQ("v0.3 render errors", "preexisting output untouched on failure", readTextFile(wav), marker);
+    }
+    // Wrong argument count and unknown command -> exit 2.
+    {
+        struct UsageCase {
+            const char* name;
+            std::vector<std::string> args;
+        };
+        const std::vector<UsageCase> cases = {
+            {"render no args", {"render"}},
+            {"render one arg", {"render", "in.json"}},
+            {"render too many args", {"render", "a", "b", "c"}},
+            {"unknown command renderer", {"renderer", "a", "b"}},
+            {"unknown command renderx", {"renderx", "a", "b"}},
+        };
+        for (const auto& c : cases) {
+            const RunResult run = runCli(c.args);
+            CHECK_EQ("v0.3 render usage", std::string(c.name) + ": exit 2", run.exitCode, 2);
+            CHECK_TRUE("v0.3 render usage", std::string(c.name) + ": stderr non-empty", !run.err.empty());
+            CHECK_TRUE("v0.3 render usage", std::string(c.name) + ": stdout empty", run.out.empty());
+        }
+    }
+}
+
+void testRenderPerformance60s() {
+    // 60 seconds at 120 BPM = 120 quarter notes = 115200 ticks.
+    // 8 tracks x 125 notes = 1000 notes spread across the 60 seconds.
+    json tracks = json::array();
+    std::uint64_t nextSequence = 1;
+    auto nextId = [&nextSequence](const char* prefix) {
+        return std::string(prefix) + std::to_string(nextSequence++);
+    };
+    for (int trackIndex = 0; trackIndex < 8; ++trackIndex) {
+        json notes = json::array();
+        for (int k = 0; k < 125; ++k) {
+            const int linear = k * 8 + trackIndex;
+            const std::int64_t startTick = static_cast<std::int64_t>(k) * 920 + trackIndex * 115;
+            const int pitch = 48 + (linear % 24);
+            const int velocity = 70 + (linear % 40);
+            notes.push_back(v2Note(nextId("n"), pitch, velocity, startTick, 219, trackIndex % 16));
+        }
+        const std::string trackId = nextId("t");
+        const std::string clipId = nextId("c");
+        tracks.push_back(v2Track(trackId, json::array({v2Clip(clipId, 0, 115104, notes)}),
+                                 0.6, (trackIndex - 3.5) / 7.0));
+    }
+    json project = v2Project(tracks);
+    project["nextId"] = nextSequence + 10;
+    CHECK_EQ("v0.3 perf", "perf project has 8 tracks", project["tracks"].size(), 8U);
+    std::size_t totalNotes = 0;
+    for (const auto& track : project["tracks"]) {
+        totalNotes += track["clips"][0]["notes"].size();
+    }
+    CHECK_EQ("v0.3 perf", "perf project has 1000 notes total", totalNotes, static_cast<std::size_t>(1000));
+
+    const fs::path jsonPath = gTmpDir / "v3_perf60.json";
+    const fs::path wavPath = gTmpDir / "v3_perf60.wav";
+    fs::remove(wavPath);
+    writeTextFile(jsonPath, project.dump());
+
+    const auto started = std::chrono::steady_clock::now();
+    const RunResult run = runCli({"render", jsonPath.string(), wavPath.string()});
+    const auto finished = std::chrono::steady_clock::now();
+    const long long elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(finished - started).count();
+
+    CHECK_EQ("v0.3 perf", "60s render exit 0", run.exitCode, 0);
+    CHECK_EQ("v0.3 perf", "60s render summary", run.out,
+             std::string("rendered: sampleRate=48000 channels=2 frames=2880000 duration=60.000s\n"));
+    CHECK_TRUE("v0.3 perf", "60s WAV exists", fs::exists(wavPath));
+    if (fs::exists(wavPath)) {
+        const std::uintmax_t size = fs::file_size(wavPath);
+        CHECK_EQ("v0.3 perf", "60s WAV length 44 + 2880000 * 4", size, static_cast<std::uintmax_t>(11520044));
+    }
+    CHECK_TRUE("v0.3 perf", "60s render completes in under 5 seconds", elapsedMs < 5000);
+    std::cout << "perf: render60s=" << elapsedMs << "ms\n";
+    // Do not keep an 11 MB WAV in the temp dir after the check.
+    fs::remove(wavPath);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -3669,6 +4624,18 @@ int main(int argc, char** argv) {
     testImportIdAssignmentOrder();
     testExportAbsoluteTicksAndSameTickPriority();
     testMidiImportExportRoundTripStability();
+
+    testRenderExampleWavHeaderAndSummary();
+    testRenderDeterminism();
+    testRenderMultiSegmentTempoFrames();
+    testRenderEmptyProject();
+    testRenderV1Migration();
+    testRenderClipWindow();
+    testRenderZeroDurationNote();
+    testRenderMixing();
+    testRenderAutomation();
+    testRenderErrorHandling();
+    testRenderPerformance60s();
 
     std::cout << "\nchecks=" << gChecks << " failures=" << gFailures << "\n";
     return gFailures == 0 ? 0 : 1;

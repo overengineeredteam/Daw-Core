@@ -346,7 +346,7 @@
 
 把 `Project` 离线渲染为 WAV 文件：从工程生成只读的渲染快照，经采样级调度与内置合成器合成、混音，输出确定的立体声 PCM 数据并写成 WAV。不涉及实时播放、音频设备、音频 clip、控制事件消费。
 
-本节术语：int16（16 位有符号整数，WAV 的采样格式）、sample（采样点，音频最小时间单位）、span（`std::span`，连续内存视图）、golden（与预存参考输出逐样本比对）、NaN/Inf（非数字/无穷大浮点值）、RF64（超过 4GiB 的扩展 WAV 容器）；PCM、WAV、RIFF 见 `docs/data-models.md` 9.4 节。
+本节术语：int16（16 位有符号整数，WAV 的采样格式）、sample（采样点，音频最小时间单位）、span（`std::span`，连续内存视图）、golden（与手算/预存参考结果逐样本比对）、NaN/Inf（非数字/无穷大浮点值）、RF64（超过 4GiB 的扩展 WAV 容器）；PCM、WAV、RIFF 见 `docs/data-models.md` 9.4 节。
 
 ## 范围
 
@@ -390,7 +390,7 @@
 
 ### FR-2 调度与离线渲染
 
-- `Renderer`（`engine`）构造时接收 `const RenderSnapshot&`；`prepare(RenderConfig)` 允许分配/抛异常；`renderBlock(std::span<float> interleaved, std::size_t frames)` 不分配/不加锁/不做 IO/不抛异常，一次调用处理 `min(frames, blockSize, totalFrames − 当前绝对采样点)` 帧并返回实际处理帧数（`totalFrames` 已到达时返回 0；要求 `interleaved.size() >= 2 × min(frames, blockSize)`）；`Renderer` 暴露被忽略的 `NoteOn` 计数 `ignoredNoteOns()` 供测试断言。
+- `Renderer`（`engine`）构造时接收 `const RenderSnapshot&`；`prepare(RenderConfig)` 允许分配/抛异常；`renderBlock(std::span<float> interleaved, std::size_t frames)` 不分配/不加锁/不做 IO/不抛异常，一次调用处理 `min(frames, blockSize, totalFrames − 当前绝对采样点)` 帧并返回实际处理帧数（`totalFrames` 已到达时返回 0；要求 `interleaved.size() >= 2 × min(frames, blockSize, totalFrames − 当前绝对采样点)`）；`Renderer` 暴露被忽略的 `NoteOn` 计数 `ignoredNoteOns()` 供测试断言。
 - `RenderConfig { sampleRate=48000, blockSize=512 }`；`prepare` 用 `core::TempoMap::framesForTick(tick, sampleRate)` 把事件 tick 换成 sample（与单元测试同一换算口，避免 `double` 秒数再乘采样率在边界 tick 差 1），包络秒换采样数用 `llround(seconds × sampleRate)`；事件按 sample 升序稳定排序，同 sample 保持快照 `events` 的 `tick`→`kind`→`noteInstance` 顺序。
 - 总帧数：对每条轨道取该轨最后一个 `NoteOff` 的 sample + 该轨 `releaseSamples`，`totalFrames` 为各轨结果的最大值；没有任何 `NoteOff` 的工程（含空工程）为 0。
 - `renderOffline(snapshot, config) -> OfflineRenderResult { sampleRate, channels=2, frameCount, interleaved }`：prepare 一次后循环 `renderBlock`（每块请求 `config.blockSize` 帧；最后一块实际处理 `min(blockSize, totalFrames − 当前)` 帧）直到 `totalFrames`；`frameCount == totalFrames`，`interleaved` 长度 = `frameCount × 2`。

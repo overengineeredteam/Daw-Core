@@ -924,7 +924,7 @@ sample = TempoMap::framesForTick(tick, sampleRate)   // 内部按 long double �
 
 **总帧数**：对每条轨道取该轨最后一个 `NoteOff` 的 sample + 该轨的 `releaseSamples`；`totalFrames` = 各轨结果的最大值；没有任何 `NoteOff` 事件的工程（含空工程）为 0。
 
-**renderBlock 规则**：`renderBlock(interleaved, frames)` 调用一次处理 `min(frames, blockSize, totalFrames − 当前绝对采样点)` 帧并返回实际处理帧数；`totalFrames` 已到达时返回 0；要求 `interleaved.size() >= 2 × min(frames, blockSize)`。逐 sample 处理，每个采样点 `s` 按以下顺序：
+**renderBlock 规则**：`renderBlock(interleaved, frames)` 调用一次处理 `min(frames, blockSize, totalFrames − 当前绝对采样点)` 帧并返回实际处理帧数；`totalFrames` 已到达时返回 0；要求 `interleaved.size() >= 2 × min(frames, blockSize, totalFrames − 当前绝对采样点)`。逐 sample 处理，每个采样点 `s` 按以下顺序：
 
 1. **处理事件**：事件游标处理所有 `sample == s` 的事件（同 sample 按调度顺序，依次处理）。`NoteOn` 找空闲 `Voice`（`Renderer` 暴露被忽略计数，测试可断言；满 64 时忽略新音符并计数），初始化 `active=true`、`releasing=false`、`phase=0`、`age=0`、`envelope=0`、`releaseAge=0`、`filterState=0`，`phaseIncrement = 2π × 440 × 2^((pitch − 69) / 12) / sampleRate`，`amplitude = velocity / 127 × 0.1`，音色参数从 `TrackVoiceParams` 拷贝。`NoteOff` 按 `noteInstance` 找 `active && !releasing` 的 voice：`releaseStart` 取该 voice 按当前 `age` 用下方包络分段公式算出的值（不是上一采样遗留的 `envelope` 字段）、`releaseAge = 0`、`releasing = true`；`releaseSamples == 0` 时该 voice 立即 `active = false`（不输出）。
 2. **计算每个 `active` voice 的输出**：

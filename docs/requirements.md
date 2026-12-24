@@ -374,7 +374,7 @@
 - `buildRenderSnapshot(const Project&) -> RenderSnapshot`（`engine` 模块），结构按 `docs/data-models.md` 9.2 节。
 - 速度表/拍号表归一化：通过 `validateProject` 的工程已满足 `docs/data-models.md` 8.4 节时间线规则（非空、首项 tick 0、严格升序），原样使用；不满足时按 `docs/data-models.md` 9.5 节归一化规则兜底（① 空表补 `[{tick 0, 缺省值}]`（速度 500000、拍号 4/4）并结束；② 按 `tick` 稳定排序；③ 同 `tick` 只保留原数组中最靠后的一条；④ 去重后首项 `tick > 0` 则在 tick 0 补缺省值）。
 - 轨道：`gain`/`pan` 校验（`gain` 有限、`pan` 在 `-1..1`，非法抛错）并拷贝；`audible` 由 mute/solo 算好（任意轨道 solo 时只留 `solo && !mute`，否则留 `!mute`）；`(instrument.id, instrument.preset)` 查内置预设表，未知抛错；automation 只保留 `gain`/`pan`。
-- 音符展开：绝对起点 = `Clip.startTick + Note.startTick`，绝对终点 = 起点 + `durationTicks`；播放窗口 `[Clip.startTick, Clip.startTick + Clip.lengthTicks)`：起点在窗口之外（`< Clip.startTick` 或 `>= Clip.startTick + Clip.lengthTicks`）丢弃，终点越过窗口末尾则截到窗口末尾；`durationTicks == 0` 跳过；`velocity == 0` 也跳过（v2 校验要求 `Note.velocity` 1..127，该条仅防御未经校验的 `Project`）；每个实际进入 `events` 的音符产生共享 `noteInstance` 的 `NoteOn`/`NoteOff`，`noteInstance` 从 1 开始按 `tracks` 数组顺序（8.2 节：`tracks` 保持数组顺序）→ 每轨 `clips` 规范顺序（8.2 节：按 `startTick` 升序、同 `startTick` 按 `id` 字典序）→ Clip 内 `notes` 规范顺序（8.2 节：按 `startTick`、`pitch`、`channel`、`durationTicks`、`velocity` 升序）依次分配；被窗口丢弃或零时长的音符不占号。
+- 音符展开：绝对起点 = `Clip.startTick + Note.startTick`，绝对终点 = 起点 + `durationTicks`；播放窗口 `[Clip.startTick, Clip.startTick + Clip.lengthTicks)`：起点在窗口之外（`< Clip.startTick` 或 `>= Clip.startTick + Clip.lengthTicks`）丢弃，终点越过窗口末尾则截到窗口末尾；`durationTicks == 0` 跳过；`velocity == 0` 也跳过（v2 校验要求 `Note.velocity` 1..127，该条仅防御未经校验的 `Project`）；每个实际进入 `events` 的音符产生共享 `noteInstance` 的 `NoteOn`/`NoteOff`，`noteInstance` 从 1 开始按 `docs/data-models.md` 9.2 的分配顺序（`tracks` 数组顺序 → 每轨 `clips` 规范顺序（8.2 节：按 `startTick` 升序、同 `startTick` 按 `id` 字典序）→ Clip 内 `notes` 规范顺序（8.2 节：按 `startTick`、`pitch`、`channel`、`durationTicks`、`velocity` 升序））依次分配；被窗口丢弃或零时长的音符不占号。
 - 事件排序：`tick` 升序 → `kind` 数值升序（`NoteOff` 在前，`NoteOn` 在后）→ `noteInstance` 升序。
 - 快照不含对 `Project` 的引用；控制事件不进入 `events`。
 
@@ -388,10 +388,10 @@
 
 ### FR-2 调度与离线渲染
 
-- `Renderer`（`engine`）构造时接收 `const RenderSnapshot&`；`prepare(RenderConfig)` 允许分配/抛异常；`renderBlock(std::span<float> interleaved, std::size_t frames)` 不分配/不加锁/不做 IO/不抛异常，一次调用最多处理 `min(frames, blockSize)` 帧（实际写入帧数由返回值 `std::size_t` 给出，到 `totalFrames` 后返回 0）；`Renderer` 暴露被忽略的 `NoteOn` 计数 `ignoredNoteOns()` 供测试断言。
+- `Renderer`（`engine`）构造时接收 `const RenderSnapshot&`；`prepare(RenderConfig)` 允许分配/抛异常；`renderBlock(std::span<float> interleaved, std::size_t frames)` 不分配/不加锁/不做 IO/不抛异常，一次调用处理 `min(frames, blockSize, totalFrames − 当前绝对采样点)` 帧并返回实际处理帧数（`totalFrames` 已到达时返回 0；要求 `interleaved.size() >= 2 × min(frames, blockSize)`）；`Renderer` 暴露被忽略的 `NoteOn` 计数 `ignoredNoteOns()` 供测试断言。
 - `RenderConfig { sampleRate=48000, blockSize=512 }`；`prepare` 用 `core::TempoMap::framesForTick(tick, sampleRate)` 把事件 tick 换成 sample（与单元测试同一换算口，避免 `double` 秒数再乘采样率在边界 tick 差 1），包络秒换采样数用 `llround(seconds × sampleRate)`；事件按 sample 升序稳定排序，同 sample 保持快照 `events` 的 `tick`→`kind`→`noteInstance` 顺序。
 - 总帧数：对每条轨道取该轨最后一个 `NoteOff` 的 sample + 该轨 `releaseSamples`，`totalFrames` 为各轨结果的最大值；没有任何 `NoteOff` 的工程（含空工程）为 0。
-- `renderOffline(snapshot, config) -> OfflineRenderResult { sampleRate, channels=2, frameCount, interleaved }`：prepare 一次后循环 `renderBlock`（每块请求 `config.blockSize` 帧）直到 `totalFrames`。
+- `renderOffline(snapshot, config) -> OfflineRenderResult { sampleRate, channels=2, frameCount, interleaved }`：prepare 一次后循环 `renderBlock`（每块请求 `config.blockSize` 帧；最后一块实际处理 `min(blockSize, totalFrames − 当前)` 帧）直到 `totalFrames`；`frameCount == totalFrames`，`interleaved` 长度 = `frameCount × 2`。
 - 确定性：同一 snapshot + config 两次渲染逐字节一致。
 - block size 无关：同一 snapshot，`blockSize` 32 / 64 / 512 渲染结果逐样本相等。
 
@@ -404,16 +404,16 @@
 
 ### FR-3 合成器与 Voice
 
-- 内置预设表：仅 `builtin.synth` / `default`（`SynthPreset{Sine, 0.005, 0.080, 0.70, 0.050, 0.0}`）。
+- 内置预设表：仅 `builtin.synth` / `default`（`SynthPreset{Sine, 0.005, 0.080, 0.70, 0.050, 0.0}`）。`SynthPreset` 字段范围：`attackSeconds`/`decaySeconds`/`releaseSeconds` 不小于 0，`sustainLevel` 在 0..1，`cutoffHz` 不小于 0 且有限。
 - 固定容量 `Voice` 池 64 个；`NoteOn` 找空闲 voice，没有空闲则忽略新音符并计数（`Renderer` 暴露被忽略数量，测试可断言）；`NoteOff` 按 `noteInstance` 匹配进入释放。
 - 频率：`440 × 2^((pitch − 69) / 12)`；`phaseIncrement = 2π × 频率 / sampleRate`。
 - 振幅：`velocity / 127 × 0.1`。
-- 包络：attack 线性升到 1 → decay 线性降到 `sustainLevel` → 保持 → release 从进入时的 envelope 线性降到 0（voice 置空闲）；`durationTicks` 很小/很大的音符都正确。
+- 包络：attack 按 `age / attackSamples` 从 0 升到 `(attackSamples − 1) / attackSamples`，`age = attackSamples` 进入 decay 时取 1 → decay 线性降到 `sustainLevel` → 保持 → release 从进入释放时按当前 `age` 求出的包络值（`releaseStart`）线性下降，最后一个释放采样为 `releaseStart / releaseSamples`，释放完 `releaseSamples` 个采样后 voice 归还（置空闲）；`durationTicks` 很小/很大的音符都正确（含起音中途 NoteOff：`releaseStart` 按 NoteOff 当时 `age` 的分段公式取值）。
 - 一阶低通：`cutoffHz == 0` 时不滤波；`0 < cutoffHz < 0.45 × sampleRate` 时 `filterAlpha = 1 − exp(−2π × cutoffHz / sampleRate)`，状态递推 `filterState += filterAlpha × (x − filterState)`（初值 0，输出取 `filterState`，见 `docs/data-models.md` 9.3 与 9.5）；`cutoffHz ≥ 0.45 × sampleRate` 时旁通（`filterAlpha = 1.0`）。
 - 同类音符重叠：同一音高两个重叠音符各占一个 voice，`NoteOff` 只结束匹配 `noteInstance` 的那个。
 
 验收：
-- 单正弦音符：输出波形与手算/参考一致（前 240 采样线性起音：采样点 0 为 0、239 为 `239/240`；240..4079 衰减到 0.7；4080..11999 保持 0.7；12000..14399 线性释放：12000 为 0.7、14399 为 `0.7/2400`，14400 起 voice 归还；释放期间相位与频率不变）。
+- 单正弦音符：输出波形与手算/参考一致（起音 0→1 共 241 个采样：采样点 0 为 `envelope=0`、239 为 `239/240`、`age=240` 进入衰减且 `envelope=1`；240..4079 衰减到 `1 − 0.3 × 3839/3840`；4080..11999 保持 0.7；12000..14399 线性释放：12000 为 0.7、14399 为最后一个释放采样 `0.7/2400`，14400 起 voice 归还；释放期间相位与频率不变）。
 - 零时长/零力度音符不发声：只有这类音符的工程（无任何 `NoteOff`）`totalFrames = 0`，输出 0 帧（WAV 仅 44 字节头）。
 - 同一音高重叠两音符分别启停，互不影响。
 - 64 voice 池满时新音符被忽略并计数，已发声的不受影响。
@@ -423,11 +423,11 @@
 
 - 轨道静态 `gain` 直接乘；`pan` 用 balance law（声像平衡律）：pan<0 左 1、右 1+pan；pan>0 左 1−pan、右 1；pan=0 两边 1。
 - `audible == false` 的轨道贡献 0。
-- automation：`gain`/`pan` lane 存在且至少 1 个点时，按 sample 线性插值覆盖静态值；首点之前取首点值、末点之后取末点值；gain 结果 clamp（夹取，超出范围时取边界值）到 ≥0，pan clamp 到 -1..1；未知参数忽略。
+- automation：`gain`/`pan` lane 存在且至少 1 个点时，按 sample 线性插值覆盖静态值；首点之前取首点值、末点之后取末点值；gain 结果 clamp（夹取，超出范围时取边界值）到 ≥0（不设上限，`interleaved` 允许超出 ±1，WAV 写出时夹取），pan clamp 到 -1..1；未知参数忽略。
 - automation 不影响事件时序与总帧数。
 
 验收：
-- 多轨相加：两轨增益 1.0 与 0.5 的同一音符，输出为两者之和。
+- 多轨相加：两轨增益 1.0 与 0.5 的同一音符，`interleaved` 浮点值为两者之和（`renderBlock` 内不限幅，超过 ±1 的部分到 WAV 写出时夹取）。
 - pan：左偏、右偏、居中输出左右声道比值正确。
 - mute/solo 与 `audible` 生效。
 - gain automation 随时间变化（例如 0→1 与 1→0 两点线性插值）；`pan` automation 同；首点前/末点后保持端点。
@@ -435,8 +435,8 @@
 
 ### FR-5 WAV 写出
 
-- `io::WavWriter`：`WavFormat { sampleRate, channels, bitsPerSample=16 }`；`serialize` 返回字节、`save` 写文件。
-- 44 字节 RIFF 头：`RIFF` + RIFF chunk size（= 36 + `frameCount × channels × 2` = 文件总字节数 − 8）、`WAVE`、`fmt `(PCM=1, channels, sampleRate, byteRate = sampleRate × channels × 2, blockAlign = channels × 2, bits=16)、`data` + 数据长度（= `frameCount × channels × 2`）；小端 16-bit 交错 PCM。数据长度超过 `0xFFFFFFFF`（RIFF 32 位字段上限）时 `serialize`/`save` 抛 `std::invalid_argument`（v0.3 不切分 RF64）。
+- `io::WavWriter`：`WavFormat { sampleRate, channels, bitsPerSample=16 }`；`serialize(const float* interleaved, std::size_t frameCount, const WavFormat&) -> std::vector<std::uint8_t>`、`save(const std::filesystem::path&, const float* interleaved, std::size_t frameCount, const WavFormat&)`；只接受基础类型输入、不依赖 `engine`（`io` 只依赖 `core`，`cli` 拆包传入 `OfflineRenderResult` 的字段）。
+- 44 字节 RIFF 头：`RIFF` + RIFF chunk size（= 36 + `frameCount × channels × 2` = 文件总字节数 − 8）、`WAVE`、`fmt `(PCM=1, channels, sampleRate, byteRate = sampleRate × channels × 2, blockAlign = channels × 2, bits=16)、`data` + 数据长度（= `frameCount × channels × 2`）；小端 16-bit 交错 PCM。`36 + frameCount × channels × 2 > 0xFFFFFFFF`（RIFF chunk size 超过 32 位）时 `serialize`/`save` 抛 `std::invalid_argument`（v0.3 不切分 RF64）。
 - 浮点 → int16：先把输入夹到 `[-1, 1]`（`x >= 1` 记 1、`x <= -1` 记 -1；NaN 记 0），再 `llround(xClamped × 32767.0)`（四舍五入到最近整数，`std::llround`），结果在 `[-32767, 32767]`：`-1 → -32767`、`0 → 0`、`1 → 32767`、`-2 → -32767`、`2 → 32767`、`NaN → 0`。
 - 空工程（0 帧）输出只有 44 字节头。
 
@@ -460,11 +460,11 @@
 ## 非功能需求
 
 - NFR-1 确定性：同输入同配置输出逐字节一致。
-- NFR-2 跨平台：Windows MinGW 与 Linux CI 构建、测试全过；遵守 `CLAUDE.md` 红线（实时路径无分配/锁/IO/异常；engine 不碰文件系统；依赖方向 engine/io → core，cli → 全部）。
+- NFR-2 跨平台：Linux 由 CI（`ubuntu-latest`）构建、测试全过；Windows MinGW 由开发机 `cmake --preset dev` 构建、测试全过；遵守 `CLAUDE.md` 红线（实时路径无分配/锁/IO/异常；engine 不碰文件系统；依赖方向 engine/io → core，cli → 全部）。
 - NFR-3 测试：每条 FR 的验收有自动化测试；独立黑盒验收套件（`tests/acceptance/acceptance_test.cpp`）保留现有检查并新增 `render` 相关检查，在 PR 贴检查数与失败数。
 - NFR-4 依赖：不新增第三方依赖。
 - NFR-5 性能：渲染不要求实时，但 60 秒、8 轨、1000 音符的工程离线渲染应在 5 秒内完成（在开发机上以测试或人工计时记录实际耗时）。
-- NFR-6 错误处理：未知 instrument、非法工程明确报错；`RenderConfig.sampleRate <= 0` 或 `blockSize <= 0` 时 `prepare` 抛 `std::invalid_argument`；写文件失败不留半成品。
+- NFR-6 错误处理：未知 instrument、非法工程明确报错；`RenderConfig.sampleRate <= 0` 或 `blockSize <= 0` 时 `prepare` 抛 `std::invalid_argument`；未校验 `Project` 的 `microsecondsPerQuarter` 非法时由 `prepare` 构造 `TempoMap` 抛 `std::invalid_argument`；写文件失败不留半成品。
 - 术语：PCM（脉码调制，未压缩音频采样格式）、WAV（标准音频文件格式）、RIFF（WAV 使用的容器格式）见 `docs/data-models.md` 9.4 节；混音结果不限制在 ±1 内，超出部分由 `WavWriter` 转 int16 时夹取。
 
 ## 约束与假设

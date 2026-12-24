@@ -30,7 +30,7 @@
 | M-6 | 查询接口、命令 JSON、CLI（edit/show/notes/controls）、`testdata/midi/鸟之诗.mid` 往返 | v0.2.0 FR-4, FR-5, FR-8（`鸟之诗.mid` 往返部分） | M-1, M-4, M-5 | 完成 |
 | M-7 | 独立黑盒验收套件 `tests/acceptance/` 更新到 v2（人工编译运行，在 PR 贴结果） | v0.2.0 FR-8（`tests/acceptance/` 部分）, NFR-3 | M-6 | 完成 |
 
-## v0.3.0：离线引擎（草案）
+## v0.3.0：离线引擎（已冻结，待实现）
 
 | 编号 | 任务 | 需求 | 依赖 | 状态 |
 |---|---|---|---|---|

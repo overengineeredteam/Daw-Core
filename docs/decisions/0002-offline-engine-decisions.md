@@ -1,6 +1,6 @@
 # ADR-0002：离线引擎（v0.3.0）的关键决策
 
-- 状态：提议（2026-12-24，待负责人确认冻结）
+- 状态：已确认（2026-12-24 冻结）
 - 背景：`docs/roadmap.md` 第 1 阶段（v0.3.0 离线引擎）要把 `Project` 离线渲染成 WAV，数据模型见 `docs/data-models.md` 第 9 节。
 
 ## 决策 1：离线渲染只经 RenderSnapshot，不直接读 Project

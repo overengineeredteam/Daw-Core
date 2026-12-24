@@ -11,7 +11,7 @@
 - `core`：命令集 B（`commands.hpp`/`commands.cpp`）：Clip `add_clip`/`remove_clip`/`move_clip`/`resize_clip`、混音 `set_track_gain`/`set_track_pan`/`set_track_mute`/`set_track_solo`、instrument `set_track_instrument`、automation `add_automation_points`/`set_automation_point`/`remove_automation_points`/`remove_automation_lane`。
 - `core`：只读查询 API（`query.hpp`）：Project 概要、Track/Clip/Note/ControlEvent/AutomationLane 查找与列表、时间线视图；未知 ID 返回 `std::nullopt`/空。
 - `io`：命令 JSON（schema 1，`command_json.hpp`）解析全部 31 个 op 为 `EditCommand`；查询结果 JSON 序列化（`query_json.hpp`）。
-- `cli`：新增 `edit <project.json> <commands.json> <output.json>`、`show <project.json>`、`notes <project.json> <clipId>`、`controls <project.json> <clipId>`；所有命令加载 v1 文件时 stderr 输出迁移提示。
+- `cli`：新增 `edit <project.json> <commands.json> <output.json>`、`show <project.json>`、`notes <project.json> <clipId>`、`controls <project.json> <clipId>`；所有读取工程 JSON 的命令（`json2midi`、`edit`、`show`、`notes`、`controls`）加载 v1 文件时 stderr 输出迁移提示。
 
 ### Changed
 

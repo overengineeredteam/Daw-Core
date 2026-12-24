@@ -438,6 +438,7 @@
 ### FR-5 WAV 写出
 
 - `io::WavWriter`：`WavFormat { sampleRate, channels, bitsPerSample=16 }`；`serialize(const float* interleaved, std::size_t frameCount, const WavFormat&) -> std::vector<std::uint8_t>`、`save(const std::filesystem::path&, const float* interleaved, std::size_t frameCount, const WavFormat&)`；只接受基础类型输入、不依赖 `engine`（`io` 只依赖 `core`，`cli` 拆包传入 `OfflineRenderResult` 的字段）。
+- 校验顺序：先校验格式——`bitsPerSample != 16`、`channels != 2`、`sampleRate <= 0` 抛 `std::invalid_argument`；再做溢出检查——`frameCount > (0xFFFFFFFF − 36) / (channels × 2)`（等价于 RIFF chunk size 超过 32 位，用不溢出的比较）抛 `std::invalid_argument`；最后才读 `interleaved` 缓冲（`frameCount == 0` 时不解引用，可为空指针）。
 - 44 字节 RIFF 头：`RIFF` + RIFF chunk size（= 36 + `frameCount × channels × 2` = 文件总字节数 − 8）、`WAVE`、`fmt `(PCM=1, channels, sampleRate, byteRate = sampleRate × channels × 2, blockAlign = channels × 2, bits=16)、`data` + 数据长度（= `frameCount × channels × 2`）；小端 16-bit 交错 PCM。`36 + frameCount × channels × 2 > 0xFFFFFFFF`（RIFF chunk size 超过 32 位）时 `serialize`/`save` 抛 `std::invalid_argument`（v0.3 不切分 RF64）。
 - 浮点 → int16：先把输入夹到 `[-1, 1]`（`x >= 1` 记 1、`x <= -1` 记 -1；NaN 记 0），再 `llround(xClamped × 32767.0)`（四舍五入到最近整数，`std::llround`），结果在 `[-32767, 32767]`：`-1 → -32767`、`0 → 0`、`1 → 32767`、`-2 → -32767`、`2 → 32767`、`NaN → 0`。
 - 空工程（0 帧）输出只有 44 字节头。
@@ -445,7 +446,8 @@
 验收：
 - WAV 头字段逐字节正确（`RIFF`、`WAVE`、`fmt `、`data`、长度、byteRate、blockAlign）。
 - 已知浮点样本转 16-bit 的边界（`-1 → -32767`、`0 → 0`、`1 → 32767`、`-2 → -32767`、`2 → 32767`、`NaN → 0`）。
-- 空结果 44 字节；有数据时文件长度 = 44 + frameCount × channels × 2。
+- 空结果 44 字节（`interleaved == nullptr` 且 `frameCount == 0` 不解引用）；有数据时文件长度 = 44 + frameCount × channels × 2。
+- `bitsPerSample != 16`、`channels != 2`、`sampleRate <= 0`、RIFF chunk size 超过 32 位时抛 `std::invalid_argument`。
 - `save` 写出的文件长度正确，测试解析其 44 字节头逐字段核对（v0.3.0 不做 WAV 读取，读取留在路线图阶段 6）。
 
 ### FR-6 CLI `render`

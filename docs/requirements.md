@@ -372,7 +372,7 @@
 ### FR-1 渲染快照
 
 - `buildRenderSnapshot(const Project&) -> RenderSnapshot`（`engine` 模块），结构按 `docs/data-models.md` 9.2 节。
-- 速度表/拍号表归一化：按 tick 升序、同 tick 去重、保证 tick 0 有速度（缺省 500000）与拍号（缺省 4/4）。通过 `validateProject` 的工程已由 `docs/data-models.md` 8.4 节时间线规则（`tempoMap`/`timeSignatures` 非空、首项 tick 0、严格升序）保证这些条件；归一化是对未经校验或手工构造的 `Project` 的防御。
+- 速度表/拍号表归一化：通过 `validateProject` 的工程已满足 `docs/data-models.md` 8.4 节时间线规则（非空、首项 tick 0、严格升序），原样使用；不满足时按 `docs/data-models.md` 9.5 节归一化规则兜底（空表补 `[{tick 0, 缺省值}]`：速度 500000、拍号 4/4；首项 `tick > 0` 在 tick 0 补缺省值；同 `tick` 只保留最后一条）。
 - 轨道：`gain`/`pan` 校验并拷贝；`audible` 由 mute/solo 算好（任意轨道 solo 时只留 `solo && !mute`，否则留 `!mute`）；`(instrument.id, instrument.preset)` 查内置预设表，未知抛错；automation 只保留 `gain`/`pan`。
 - 音符展开：绝对起点 = `Clip.startTick + Note.startTick`，绝对终点 = 起点 + `durationTicks`；播放窗口 `[Clip.startTick, Clip.startTick + Clip.lengthTicks)`：起点在窗口之外（`< Clip.startTick` 或 `>= Clip.startTick + Clip.lengthTicks`）丢弃，终点越过窗口末尾则截到窗口末尾；`durationTicks == 0` 跳过；`velocity == 0` 也跳过（v2 校验要求 `Note.velocity` 1..127，该条仅防御未经校验的 `Project`）；每个音符产生共享 `noteInstance` 的 `NoteOn`/`NoteOff`，`noteInstance` 从 1 开始按 `tracks` → `clips` → Clip 内 `notes` 规范顺序依次分配。
 - 事件排序：`tick` 升序 → `kind` 数值升序（`NoteOff` 在前，`NoteOn` 在后）→ `noteInstance` 升序。
@@ -436,12 +436,12 @@
 
 - `io::WavWriter`：`WavFormat { sampleRate, channels, bitsPerSample=16 }`；`serialize` 返回字节、`save` 写文件。
 - 44 字节 RIFF 头：`RIFF` + 文件长度（RIFF chunk size = 文件总字节数 − 8）、`WAVE`、`fmt `(PCM=1, channels, sampleRate, byteRate = sampleRate × channels × 2, blockAlign = channels × 2, bits=16)、`data` + 数据长度（= `frameCount × channels × 2`）；小端 16-bit 交错 PCM。
-- 浮点 → int16：`round(x × 32767)` 并夹到 [-32768, 32767]。
+- 浮点 → int16：`llround(x × 32767.0)`（四舍五入到最近整数，`std::llround`），结果 clamp 到 `[-32768, 32767]`：`x = -1 → -32767`、`0 → 0`、`1 → 32767`、`-2 → -32768`、`2 → 32767`。
 - 空工程（0 帧）输出只有 44 字节头。
 
 验收：
 - WAV 头字段逐字节正确（`RIFF`、`WAVE`、`fmt `、`data`、长度、byteRate、blockAlign）。
-- 已知浮点样本转 16-bit 的边界（−1、0、1、超范围夹取）。
+- 已知浮点样本转 16-bit 的边界（`-1 → -32767`、`0 → 0`、`1 → 32767`、`-2 → -32768`、`2 → 32767`）。
 - 空结果 44 字节；有数据时文件长度 = 44 + frameCount × channels × 2。
 - `save` 写出的文件长度正确，测试解析其 44 字节头逐字段核对（v0.3.0 不做 WAV 读取，读取留在路线图阶段 6）。
 
@@ -460,7 +460,7 @@
 
 - NFR-1 确定性：同输入同配置输出逐字节一致。
 - NFR-2 跨平台：Windows MinGW 与 Linux CI 构建、测试全过；遵守 `CLAUDE.md` 红线（实时路径无分配/锁/IO/异常；engine 不碰文件系统；依赖方向 engine/io → core，cli → 全部）。
-- NFR-3 测试：每条 FR 的验收有自动化测试；独立黑盒验收套件（`tests/acceptance/acceptance_test.cpp`）按 v0.3.0 更新，并在 PR 贴检查数与失败数。
+- NFR-3 测试：每条 FR 的验收有自动化测试；独立黑盒验收套件（`tests/acceptance/acceptance_test.cpp`）保留现有检查并新增 `render` 相关检查，在 PR 贴检查数与失败数。
 - NFR-4 依赖：不新增第三方依赖。
 - NFR-5 性能：渲染不要求实时，但 60 秒、8 轨、1000 音符的工程离线渲染应在 5 秒内完成（在开发机上以测试或人工计时记录实际耗时）。
 - NFR-6 错误处理：未知 instrument、非法工程明确报错；`RenderConfig.sampleRate <= 0` 或 `blockSize <= 0` 时 `prepare` 抛 `std::invalid_argument`；写文件失败不留半成品。

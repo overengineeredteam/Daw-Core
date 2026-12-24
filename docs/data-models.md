@@ -780,8 +780,8 @@ RenderSnapshot
 |---|---|---|---|---|
 | `RenderSnapshot` | `ppq` | 工程 PPQ | int | `960` |
 | | `endTick` | 所有进入 `events` 的事件（控制事件不产生事件）的最大绝对 tick（仅参考，不决定总时长） | int64 | `480` |
-| | `tempoMap` | 归一化的速度表：按 `tick` 升序、同 tick 去重、保证 tick 0 有速度（缺省 500000）；通过 `validateProject` 的工程已由 8.4 节时间线规则（`tempoMap` 非空、首项 tick 0、严格升序）保证这些条件，归一化是对未经校验或手工构造的 `Project` 的防御 | `TempoEvent[]` | `[{0, 500000}]` |
-| | `timeSignatures` | 归一化的拍号表：按 `tick` 升序、同 tick 去重、保证 tick 0 有拍号（缺省 4/4）；同样是对未校验 `Project` 的防御（8.4 节时间线规则：`timeSignatures` 非空、首项 tick 0、严格升序）；v0.3 渲染不使用 | `TimeSignatureEvent[]` | `[{0, 4, 4}]` |
+| | `tempoMap` | 归一化的速度表（规则见 9.5 归一化规则）；通过 `validateProject` 的工程已满足 8.4 节时间线规则（非空、首项 tick 0、严格升序），归一化只对未经校验的 `Project` 生效 | `TempoEvent[]` | `[{0, 500000}]` |
+| | `timeSignatures` | 归一化的拍号表（规则见 9.5 归一化规则）；同样只对未校验 `Project` 生效；v0.3 渲染不使用 | `TimeSignatureEvent[]` | `[{0, 4, 4}]` |
 | | `tracks` | 每条轨道一份渲染参数；下标就是 `RenderEvent.trackIndex` 的值 | `RenderTrack[]` | 1 项 |
 | | `events` | 展开并排序后的播放事件（绝对 tick） | `RenderEvent[]` | 见 9.6 |
 | `RenderTrack` | `gain` | 静态音量（有限数） | double | `1.0` |
@@ -823,7 +823,7 @@ RenderSnapshot
 
 ### 9.3 准备后的模型（`Renderer` 内部，v0.3.0 新建）
 
-头文件位置：`engine/include/daw/engine/renderer.hpp`。这些类型在 `Renderer` 内部，调用方只接触 `Renderer` 的公开方法。
+头文件位置：`engine/include/daw/engine/renderer.hpp`（v0.3.0 新建 `engine` 模块）。这些类型在 `Renderer` 内部，调用方只接触 `Renderer` 的公开方法。
 
 `RenderConfig`（调用方传入的渲染配置）：
 
@@ -882,7 +882,7 @@ RenderSnapshot
 | `frameCount` | 总帧数（frameCount；1 帧 = 左右各 1 个采样点） | `14400` |
 | `interleaved` | 交错的浮点采样：左、右、左、右…（interleaved 指左右声道交替排列） | 长度 `28800` |
 
-`WavFormat`（`io/include/daw/io/wav_writer.hpp`）：
+`WavFormat`（`io/include/daw/io/wav_writer.hpp`，v0.3.0 新建）：
 
 | 字段 | 中文说明 | 例子 |
 |---|---|---|
@@ -903,6 +903,8 @@ sample = TempoMap::framesForTick(tick, sampleRate)   // 内部按 long double �
 
 每段 `secondsPerTick = (microsecondsPerQuarter / 1e6) / ppq`，累计秒与取整都在 `core/src/tempo_map.cpp` 中以 `long double` 完成（`core/include/daw/core/tempo_map.hpp` 注释），因此与单元测试中的 `TempoMap::framesForTick` 结果一致；不用 `secondsForTick` 的 `double` 结果再乘 `sampleRate`（边界 tick 可能差 1 个采样点）。`attackSamples`/`decaySamples`/`releaseSamples` 同样用 `llround(seconds × sampleRate)` 取整。用绝对位置换算，不按块累加，因此没有累计漂移，且与 `blockSize` 无关。
 
+**归一化规则**（`buildRenderSnapshot` 对速度表/拍号表）：输入满足 8.4 节时间线规则（非空、首项 tick 0、严格升序）时原样使用；不满足时按以下确定性规则兜底（只对未经 `validateProject` 的 `Project` 生效）：空表 → 补 `[{tick 0, 缺省值}]`（速度 500000、拍号 4/4）；首项 `tick > 0` → 在 tick 0 补一条缺省值；同 `tick` 多条 → 按 `tick` 稳定排序后同 `tick` 只保留最后一条（后出现的覆盖先出现的）；v0.3 不校验 `Project` 的其他字段。
+
 **note → 事件**（`buildRenderSnapshot`）：
 
 - 绝对起点 = `Clip.startTick + Note.startTick`；绝对终点 = 起点 + `durationTicks`。
@@ -918,7 +920,15 @@ sample = TempoMap::framesForTick(tick, sampleRate)   // 内部按 long double �
 
 **总帧数**：对每条轨道取该轨最后一个 `NoteOff` 的 sample + 该轨的 `releaseSamples`；`totalFrames` = 各轨结果的最大值；没有任何 `NoteOff` 事件的工程（含空工程）为 0。
 
-**renderBlock 规则**：逐 sample 处理：事件游标指向 `sample == s` 的事件（同 sample 按调度顺序）；`NoteOn` 找空闲 `Voice`（`Renderer` 暴露被忽略计数，测试可断言；满 64 时忽略新音符并计数），频率 `440 × 2^((pitch − 69) / 12)`，`phaseIncrement = 2π × 频率 / sampleRate`，振幅 `velocity / 127 × 0.1`；`NoteOff` 按 `noteInstance` 找 voice 进入释放；每个活动 voice 计算包络 `envelope`（按 `age`/`releaseAge` 与 `attackSamples`/`decaySamples`/`releaseSamples`/`sustainLevel`：attack 线性 0→1，decay 线性 1→`sustainLevel`，sustain 保持，release 从进入释放时的包络值线性降到 0 后释放 voice）、`envelope × amplitude` 乘波形 `sin(phase)` 得到 voice 输出 `x`，再按该轨 `filterAlpha` 做一阶低通（`filterAlpha == 1.0` 不滤波；否则 `filterState += filterAlpha × (x − filterState)`，取 `filterState`），乘轨道左右增益加入累加器；`phase += phaseIncrement`、`age += 1`（释放时 `releaseAge += 1`）；静态 gain/pan 先换成左右增益（balance law，声像平衡律：pan<0 左 1、右 1+pan；pan>0 左 1−pan、右 1；中心双 1）；automation 存在且有点时按 sample 线性插值覆盖静态值（首点前取首点、末点后取末点；插值结果 gain clamp 到 ≥0、pan clamp 到 -1..1）；`audible == false` 贡献 0；输出交错写入。
+**renderBlock 规则**：逐 sample 处理，每个采样点 `s` 按以下顺序：
+
+1. **处理事件**：事件游标处理所有 `sample == s` 的事件（同 sample 按调度顺序，依次处理）。`NoteOn` 找空闲 `Voice`（`Renderer` 暴露被忽略计数，测试可断言；满 64 时忽略新音符并计数），初始化 `active=true`、`releasing=false`、`phase=0`、`age=0`、`envelope=0`、`releaseAge=0`、`filterState=0`，`phaseIncrement = 2π × 440 × 2^((pitch − 69) / 12) / sampleRate`，`amplitude = velocity / 127 × 0.1`，音色参数从 `TrackVoiceParams` 拷贝。`NoteOff` 按 `noteInstance` 找 `active && !releasing` 的 voice：`releaseStart = 当前 envelope`、`releaseAge = 0`、`releasing = true`；`releaseSamples == 0` 时该 voice 立即 `active = false`（不输出）。
+2. **计算每个 `active` voice 的输出**：
+   - 包络：未释放时按 `age` 取分段值——`age < attackSamples`：`envelope = age / attackSamples`；`attackSamples <= age < attackSamples + decaySamples`：`envelope = 1 − (1 − sustainLevel) × (age − attackSamples) / decaySamples`；否则 `envelope = sustainLevel`（`attackSamples`/`decaySamples` 为 0 时该段直接跳过）。已释放时无视 `age` 所处阶段，按 `envelope = releaseStart × (releaseSamples − releaseAge) / releaseSamples`（`releaseAge = 0..releaseSamples − 1`），`releaseAge` 到达 `releaseSamples` 后 voice `active = false`。
+   - 波形：`x = sin(phase) × envelope × amplitude`；若该轨 `filterAlpha < 1.0`，一阶低通 `filterState += filterAlpha × (x − filterState)`，取 `filterState` 作为 voice 输出（`filterAlpha == 1.0` 不滤波，直接取 `x`）。
+   - 轨道混音：voice 输出乘该轨当前左/右增益加入该轨累加器。静态 gain/pan 先换成左右增益（balance law，声像平衡律：pan<0 左 1、右 1+pan；pan>0 左 1−pan、右 1；中心双 1）；automation 存在且有点时按 sample 线性插值覆盖静态值（首点前取首点、末点后取末点；插值结果 gain clamp 到 ≥0、pan clamp 到 -1..1）；`audible == false` 的轨道贡献 0。
+   - 推进状态：`phase += phaseIncrement`、`age += 1`（释放中同时 `releaseAge += 1`）。
+3. **交错写入**：左、右依次写入输出缓冲。
 
 **确定性**：同输入同 `RenderConfig` 输出逐字节一致；不同 `blockSize` 逐样本一致（所有状态跟绝对 sample 位置走）。
 
@@ -930,7 +940,7 @@ sample = TempoMap::framesForTick(tick, sampleRate)   // 内部按 long double �
 
 准备（9.3）：`scheduled = [{sample 0, kind NoteOn, noteInstance 1}, {sample 12000, kind NoteOff, noteInstance 1}]`；`attackSamples 240、decaySamples 3840、releaseSamples 2400、filterAlpha 1.0`；`totalFrames = 12000 + 2400 = 14400`（0.3 秒）。
 
-渲染（按 9.5 的 renderBlock 规则）：`interleaved` 长 28800 个 float；前 240 采样点起音、240..4079 衰减到 0.7、保持到 12000、12000..14399 释放到 0。
+渲染（按 9.5 的 renderBlock 规则）：`interleaved` 长 28800 个 float。包络取值：采样点 0..239 起音（`age=0` 时 `envelope=0`，`age=239` 时 `239/240`）；240..4079 衰减（`age=240` 时 1，`age=4079` 时 `1 − 0.3 × 3839/3840`）；4080..11999 保持 0.7；12000 处 `NoteOff` 进入释放，释放采样 `releaseAge=0..2399` 取 `0.7 × (2400 − releaseAge)/2400`（12000 处 0.7，14399 处 `0.7/2400`），随后 voice 归还。
 
 WAV：14400 帧 × 2 声道 × 2 字节 = 57600 字节数据 + 44 字节头。
 

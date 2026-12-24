@@ -62,7 +62,7 @@
 | 阶段 | 名称 | 核心内容 | 退出标准 |
 |---|---|---|---|
 | 0 | 模型地基（v0.2.0） | `Project` 扩展为可编辑权威模型：Clip（局部 tick）、稳定 ID、轨道混音字段、乐器引用、automation lane；`Editor` 命令 + 事务 undo/redo + `baseVersion`；查询接口；tick↔秒↔样本换算与 tempo map；工程 schema 迁移；命令/查询 JSON 与 CLI 入口 | 所有修改经命令；undo/redo 往返一致；旧 v1 JSON 可迁移读取；命令/查询接口版本化并有测试 |
-| 1 | 离线引擎（v0.3.0） | `RenderSnapshot`、采样级调度、内置合成器（`default` 预设：正弦 + ADSR（起音/衰减/保持/释放四段包络）；`0 < cutoffHz < 0.45 × sampleRate` 时一阶低通）、混音、自动化逐样本求值、WAV 导出、块大小无关与确定性测试 | 离线渲染结果与手算参考一致（golden 断言，即与预存的参考输出逐样本比对）；不同块大小结果一致；空工程输出合法 WAV |
+| 1 | 离线引擎（v0.3.0） | `RenderSnapshot`、采样级调度、内置合成器（`default` 预设：正弦 + ADSR（起音/衰减/保持/释放四段包络）；`0 < cutoffHz < 0.45 × sampleRate` 时一阶低通）、混音、自动化逐样本求值、WAV 导出、块大小无关与确定性测试 | 离线渲染结果与手算参考一致（golden 断言，即与预存的参考输出逐样本比对；对应 `docs/requirements.md` v0.3.0 FR-3 验收的 240/4079/12000/14399 采样点包络取值）；不同块大小结果一致；空工程输出合法 WAV |
 | 2 | 实时播放 | `PlaybackSession`（play/stop/locate）、不可变快照原子切换与无锁退役、循环区间、节拍器、locate 状态复位；`AudioDevice` 抽象 + Windows WASAPI 后端；CI 加 Android NDK 交叉编译 | 流式与离线逐样本一致；播放中切换快照不爆音；NDK 编译通过 |
 | 3 | 命令/查询入口完善 | 命令 JSON 与查询 JSON 全覆盖；CLI 覆盖编辑/查询/渲染/播放；Gateway 预留 | 每类命令有 CLI 与 JSON 往返测试 |
 | 4 | MIDI 语义补全 | 引擎消费 CC7/CC11、CC64 延音、Pitch Bend；Program Change/Pressure/SysEx 文档存储与基础消费 | 各控制器独立测试、通道隔离、定位与快照切换恢复 |

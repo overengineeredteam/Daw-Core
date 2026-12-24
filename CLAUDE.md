@@ -144,4 +144,5 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 - 2026-12-24：v0.3.0 的 `engine` 模块与渲染快照（#26）实现：`daw_engine` 静态库、`synth_preset.hpp/.cpp`（`Waveform`、`SynthPreset`、`findBuiltinPreset`）、`render_snapshot.hpp/.cpp`（`RenderSnapshot`/`RenderTrack`/`RenderAutomationLane`/`RenderEvent`/`RenderEventKind`、`buildRenderSnapshot`）；测试 217 个。
 - 2026-12-24：v0.3.0 的 `Renderer` 调度与离线渲染（#27）实现：`renderer.hpp/.cpp` 的 `RenderConfig`、`Renderer`（`prepare`、`renderBlock`、`totalFrames()`、`ignoredNoteOns()`）、`OfflineRenderResult`、`renderOffline`（`TempoMap::framesForTick`、稳定排序、Voice 池 64、包络/低通、固定两级求和、块大小无关）；测试 236 个。
 - 2026-12-25：v0.3.0 的 `io::WavWriter` 与 CLI `render`（#29）实现：`wav_writer.hpp/.cpp`（`WavFormat`、`serialize`/`save`、格式/溢出校验、16-bit PCM）、`cli` 的 `render <project.json> <out.wav>`（摘要行）；测试 250 个。
-- v0.2.0 全部 Issue（#9–#15）完成；v0.3.0 离线引擎进行中（E-1 渲染快照 #26、E-2 Renderer #27 已完成）；尚未实现：混音/automation 渲染、实时播放、Android 后端、UI。
+- 2026-12-25：v0.3.0 的混音与 automation 渲染（#28）实现：`Renderer` 静态 `gain`/`pan`（balance law）、`audible` 归零、`gain`/`pan` automation 逐 sample 线性插值覆盖静态值（`AutomationCurve` 闭式求值、同 frame 去重、clamp、不限幅）；测试 261 个。
+- v0.2.0 全部 Issue（#9–#15）完成；v0.3.0 离线引擎进行中（E-1 渲染快照 #26、E-2 Renderer #27、E-3 混音与 automation #28、E-4 WavWriter 与 CLI render #29 已完成）；尚未实现：E-5 验收套件更新、实时播放、Android 后端、UI。

@@ -7,6 +7,7 @@ add_executable(daw_tests
     core/query_test.cpp
     core/tempo_map_test.cpp
     engine/renderer_test.cpp
+    engine/renderer_mix_test.cpp
     engine/render_snapshot_test.cpp
     engine/synth_preset_test.cpp
     io/smf_reader_test.cpp

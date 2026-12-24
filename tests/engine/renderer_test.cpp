@@ -557,24 +557,15 @@ TEST_CASE(rendererLowPassFilterActiveAndBypass) {
     checkClose(leftAt(belowEdge, 1), alphaBelow * std::sin(inc) * amplitude, 1e-8);
 }
 
-TEST_CASE(rendererMultiTrackIgnoresMixFieldsAndSumsTracks) {
+TEST_CASE(rendererMultiTrackSumsTracksAtUnityMix) {
     const double amp = 100.0 / 127.0 * 0.1;
     // Track 0 and track 2 play the same pitch from sample 0; track 1 plays another pitch
-    // from sample 6000. gain/pan/audible are deliberately non-default: E-2 ignores them
-    // and outputs every track at unity, including inaudible ones.
+    // from sample 6000. Mix fields stay at their defaults (unity gain, center pan, audible)
+    // so this covers the plain multi-track sum described in docs/data-models.md 9.5.
     std::vector<RenderTrack> tracks(3);
     tracks[0].preset = kFlatPreset;
     tracks[1].preset = kFlatPreset;
     tracks[2].preset = kFlatPreset;
-    tracks[0].gain = 0.25;
-    tracks[0].pan = -1.0;
-    tracks[0].audible = false;
-    tracks[1].gain = 2.0;
-    tracks[1].pan = 1.0;
-    tracks[1].audible = false;
-    tracks[2].gain = 0.0;
-    tracks[2].pan = 0.5;
-    tracks[2].audible = false;
     const RenderSnapshot snapshot = makeSnapshot({
         noteEvent(0, RenderEventKind::NoteOn, 0, 60, 100, 1),
         noteEvent(0, RenderEventKind::NoteOn, 2, 60, 100, 2),

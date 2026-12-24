@@ -101,34 +101,34 @@ double envelopeForAge(const Voice& voice) {
 }  // namespace
 
 struct Renderer::Impl {
-    explicit Impl(const RenderSnapshot& snapshot) : snapshot(snapshot) {}
+    explicit Impl(const RenderSnapshot& snapshot_) : snapshot_(snapshot_) {}
 
-    const RenderSnapshot& snapshot;
-    int sampleRate = 48000;
-    int blockSize = 512;
-    std::vector<ScheduledEvent> scheduled;
-    std::vector<TrackVoiceParams> trackParams;
-    std::vector<double> trackLeft;
-    std::vector<double> trackRight;
-    std::array<Voice, kMaxVoices> voices{};
-    std::size_t eventCursor = 0;
-    std::size_t currentSample = 0;
-    std::size_t totalFrames = 0;
-    std::size_t ignoredNoteOns = 0;
+    const RenderSnapshot& snapshot_;
+    int sampleRate_ = 48000;
+    int blockSize_ = 512;
+    std::vector<ScheduledEvent> scheduled_;
+    std::vector<TrackVoiceParams> trackParams_;
+    std::vector<double> trackLeft_;
+    std::vector<double> trackRight_;
+    std::array<Voice, kMaxVoices> voices_{};
+    std::size_t eventCursor_ = 0;
+    std::size_t currentSample_ = 0;
+    std::size_t totalFrames_ = 0;
+    std::size_t ignoredNoteOns_ = 0;
 
     void startNoteOn(const ScheduledEvent& event) {
         Voice* slot = nullptr;
-        for (std::size_t i = 0; i < voices.size(); ++i) {
-            if (!voices[i].active) {
-                slot = &voices[i];
+        for (std::size_t i = 0; i < voices_.size(); ++i) {
+            if (!voices_[i].active) {
+                slot = &voices_[i];
                 break;
             }
         }
         if (slot == nullptr) {
-            ++ignoredNoteOns;
+            ++ignoredNoteOns_;
             return;
         }
-        const TrackVoiceParams& params = trackParams[event.trackIndex];
+        const TrackVoiceParams& params = trackParams_[event.trackIndex];
         slot->active = true;
         slot->releasing = false;
         slot->noteInstance = event.noteInstance;
@@ -143,7 +143,7 @@ struct Renderer::Impl {
         slot->phase = 0.0;
         slot->phaseIncrement = 2.0 * std::numbers::pi * kReferencePitchHz *
                                std::exp2(static_cast<double>(event.pitch - kReferencePitch) / 12.0) /
-                               static_cast<double>(sampleRate);
+                               static_cast<double>(sampleRate_);
         slot->amplitude =
             static_cast<double>(event.velocity) / 127.0 * kAmplitudeScale;
         slot->envelope = 0.0;
@@ -154,8 +154,8 @@ struct Renderer::Impl {
     }
 
     void startNoteOff(const ScheduledEvent& event) {
-        for (std::size_t i = 0; i < voices.size(); ++i) {
-            Voice& voice = voices[i];
+        for (std::size_t i = 0; i < voices_.size(); ++i) {
+            Voice& voice = voices_[i];
             if (!voice.active || voice.releasing ||
                 voice.noteInstance != event.noteInstance) {
                 continue;
@@ -171,22 +171,22 @@ struct Renderer::Impl {
     }
 
     void renderSample(std::size_t absoluteSample, float* output) {
-        while (eventCursor < scheduled.size() &&
-               scheduled[eventCursor].sample == absoluteSample) {
-            const ScheduledEvent& event = scheduled[eventCursor];
+        while (eventCursor_ < scheduled_.size() &&
+               scheduled_[eventCursor_].sample == absoluteSample) {
+            const ScheduledEvent& event = scheduled_[eventCursor_];
             if (event.kind == RenderEventKind::NoteOn) {
                 startNoteOn(event);
             } else if (event.kind == RenderEventKind::NoteOff) {
                 startNoteOff(event);
             }
-            ++eventCursor;
+            ++eventCursor_;
         }
 
-        std::fill(trackLeft.begin(), trackLeft.end(), 0.0);
-        std::fill(trackRight.begin(), trackRight.end(), 0.0);
+        std::fill(trackLeft_.begin(), trackLeft_.end(), 0.0);
+        std::fill(trackRight_.begin(), trackRight_.end(), 0.0);
 
         // Fixed pool-index order keeps floating-point summation deterministic.
-        for (Voice& voice : voices) {
+        for (Voice& voice : voices_) {
             if (!voice.active) continue;
 
             double envelope;
@@ -206,8 +206,8 @@ struct Renderer::Impl {
                 x = voice.filterState;
             }
             // E-2 uses fixed unity gain per track; gain/pan/audible belong to E-3.
-            trackLeft[voice.trackIndex] += x;
-            trackRight[voice.trackIndex] += x;
+            trackLeft_[voice.trackIndex] += x;
+            trackRight_[voice.trackIndex] += x;
 
             voice.phase += voice.phaseIncrement;
             voice.age += 1;
@@ -221,9 +221,9 @@ struct Renderer::Impl {
 
         double left = 0.0;
         double right = 0.0;
-        for (std::size_t track = 0; track < trackParams.size(); ++track) {
-            left += trackLeft[track];
-            right += trackRight[track];
+        for (std::size_t track = 0; track < trackParams_.size(); ++track) {
+            left += trackLeft_[track];
+            right += trackRight_[track];
         }
         output[0] = static_cast<float>(left);
         output[1] = static_cast<float>(right);
@@ -247,26 +247,31 @@ void Renderer::prepare(const RenderConfig& config) {
     }
 
     // Built first so an invalid tempoMap throws before any renderer state is modified.
-    const core::TempoMap tempoMap(impl_->snapshot.tempoMap);
-
-    Impl& impl = *impl_;
-    impl.sampleRate = config.sampleRate;
-    impl.blockSize = config.blockSize;
-
-    impl.trackParams.clear();
-    impl.trackParams.reserve(impl.snapshot.tracks.size());
-    for (const RenderTrack& track : impl.snapshot.tracks) {
-        impl.trackParams.push_back(makeTrackVoiceParams(track.preset, config.sampleRate));
-    }
-
-    impl.scheduled.clear();
-    impl.scheduled.reserve(impl.snapshot.events.size());
-    for (const RenderEvent& event : impl.snapshot.events) {
+    const core::TempoMap tempoMap(impl_->snapshot_.tempoMap);
+    for (const RenderEvent& event : impl_->snapshot_.events) {
         if (event.kind != RenderEventKind::NoteOn && event.kind != RenderEventKind::NoteOff) {
             continue;
         }
-        if (event.trackIndex >= impl.trackParams.size()) {
+        if (event.trackIndex >= impl_->snapshot_.tracks.size()) {
             throw std::invalid_argument("RenderSnapshot: event references an unknown track");
+        }
+    }
+
+    Impl& impl = *impl_;
+    impl.sampleRate_ = config.sampleRate;
+    impl.blockSize_ = config.blockSize;
+
+    impl.trackParams_.clear();
+    impl.trackParams_.reserve(impl.snapshot_.tracks.size());
+    for (const RenderTrack& track : impl.snapshot_.tracks) {
+        impl.trackParams_.push_back(makeTrackVoiceParams(track.preset, config.sampleRate));
+    }
+
+    impl.scheduled_.clear();
+    impl.scheduled_.reserve(impl.snapshot_.events.size());
+    for (const RenderEvent& event : impl.snapshot_.events) {
+        if (event.kind != RenderEventKind::NoteOn && event.kind != RenderEventKind::NoteOff) {
+            continue;
         }
         ScheduledEvent scheduled;
         scheduled.sample =
@@ -277,60 +282,60 @@ void Renderer::prepare(const RenderConfig& config) {
         scheduled.noteInstance = event.noteInstance;
         scheduled.kind = event.kind;
         scheduled.channel = event.channel;
-        impl.scheduled.push_back(scheduled);
+        impl.scheduled_.push_back(scheduled);
     }
     // Stable: same-sample events keep the snapshot's tick -> kind -> noteInstance order.
-    std::stable_sort(impl.scheduled.begin(), impl.scheduled.end(),
+    std::stable_sort(impl.scheduled_.begin(), impl.scheduled_.end(),
                      [](const ScheduledEvent& left, const ScheduledEvent& right) {
                          return left.sample < right.sample;
                      });
 
-    impl.totalFrames = 0;
-    std::vector<std::size_t> lastNoteOff(impl.trackParams.size(), 0);
-    std::vector<bool> hasNoteOff(impl.trackParams.size(), false);
-    for (const ScheduledEvent& event : impl.scheduled) {
+    impl.totalFrames_ = 0;
+    std::vector<std::size_t> lastNoteOff(impl.trackParams_.size(), 0);
+    std::vector<bool> hasNoteOff(impl.trackParams_.size(), false);
+    for (const ScheduledEvent& event : impl.scheduled_) {
         if (event.kind != RenderEventKind::NoteOff) continue;
         lastNoteOff[event.trackIndex] =
             std::max(lastNoteOff[event.trackIndex], event.sample);
         hasNoteOff[event.trackIndex] = true;
     }
-    for (std::size_t track = 0; track < impl.trackParams.size(); ++track) {
+    for (std::size_t track = 0; track < impl.trackParams_.size(); ++track) {
         if (!hasNoteOff[track]) continue;
-        impl.totalFrames = std::max(
-            impl.totalFrames, lastNoteOff[track] + impl.trackParams[track].releaseSamples);
+        impl.totalFrames_ = std::max(
+            impl.totalFrames_, lastNoteOff[track] + impl.trackParams_[track].releaseSamples);
     }
 
-    impl.trackLeft.assign(impl.trackParams.size(), 0.0);
-    impl.trackRight.assign(impl.trackParams.size(), 0.0);
-    for (Voice& voice : impl.voices) {
+    impl.trackLeft_.assign(impl.trackParams_.size(), 0.0);
+    impl.trackRight_.assign(impl.trackParams_.size(), 0.0);
+    for (Voice& voice : impl.voices_) {
         voice = Voice{};
     }
-    impl.eventCursor = 0;
-    impl.currentSample = 0;
-    impl.ignoredNoteOns = 0;
+    impl.eventCursor_ = 0;
+    impl.currentSample_ = 0;
+    impl.ignoredNoteOns_ = 0;
 }
 
 std::size_t Renderer::renderBlock(std::span<float> interleaved, std::size_t frames) {
     Impl& impl = *impl_;
-    if (impl.currentSample >= impl.totalFrames) {
+    if (impl.currentSample_ >= impl.totalFrames_) {
         return 0;
     }
-    const std::size_t remaining = impl.totalFrames - impl.currentSample;
+    const std::size_t remaining = impl.totalFrames_ - impl.currentSample_;
     const std::size_t count = std::min(
-        {frames, static_cast<std::size_t>(impl.blockSize), remaining});
+        {frames, static_cast<std::size_t>(impl.blockSize_), remaining});
     for (std::size_t i = 0; i < count; ++i) {
-        impl.renderSample(impl.currentSample, interleaved.data() + i * 2);
-        impl.currentSample += 1;
+        impl.renderSample(impl.currentSample_, interleaved.data() + i * 2);
+        impl.currentSample_ += 1;
     }
     return count;
 }
 
 std::size_t Renderer::totalFrames() const {
-    return impl_->totalFrames;
+    return impl_->totalFrames_;
 }
 
 std::size_t Renderer::ignoredNoteOns() const {
-    return impl_->ignoredNoteOns;
+    return impl_->ignoredNoteOns_;
 }
 
 OfflineRenderResult renderOffline(const RenderSnapshot& snapshot, RenderConfig config) {

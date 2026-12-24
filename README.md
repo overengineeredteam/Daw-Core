@@ -48,7 +48,7 @@ build/dev/bin/daw_cli.exe controls project.json <clipId>
 
 ## 范围
 
-本仓库仅负责平台无关的 C++ 核心库。当前已有代码的模块是 `core/`、`io/`、`cli/`；`engine/`、`platform/` 为规划中模块，`gateway/` 更晚。Android 应用壳、UI 与语音前端不在本仓库。详见 [路线图](docs/roadmap.md)。
+本仓库仅负责平台无关的 C++ 核心库。当前已有代码的模块是 `core/`、`io/`、`engine/`、`cli/`；`platform/` 为规划中模块，`gateway/` 更晚。Android 应用壳、UI 与语音前端不在本仓库。详见 [路线图](docs/roadmap.md)。
 
 ## 技术方向
 

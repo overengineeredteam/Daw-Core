@@ -60,6 +60,8 @@ void writeText(const std::filesystem::path& path, const std::string& text) {
 
 std::filesystem::path tempDir(const char* name) {
     const auto dir = std::filesystem::temp_directory_path() / name;
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
     std::filesystem::create_directories(dir);
     return dir;
 }
@@ -349,6 +351,13 @@ TEST_CASE(wavWriterSaveFailureLeavesNoPartialFile) {
     CHECK(std::filesystem::is_directory(occupied));
     CHECK(std::filesystem::exists(occupied / "keep.txt"));
     CHECK(!std::filesystem::exists(siblingTemp));
+
+    // Output path is an existing empty directory: must fail and keep the directory.
+    const auto emptyDir = dir / "empty_dir.wav";
+    std::filesystem::create_directories(emptyDir);
+    CHECK(throwsRuntimeError([&] { WavWriter::save(emptyDir, samples, 1, kFormat); }));
+    CHECK(std::filesystem::is_directory(emptyDir));
+    CHECK(!std::filesystem::exists(std::filesystem::path(emptyDir.string() + ".tmp")));
 
     // Parent path is a regular file, so the temp file cannot be opened.
     const auto parentFile = dir / "parent_file";

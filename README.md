@@ -14,7 +14,7 @@
 - MIDI → `Project`（`ImportReport` 记录转换结果与告警）
 - `Project` ↔ `daw.project` JSON v2（读取 v1 时自动迁移为 v2）；v2 含 Clip、稳定 ID、混音字段、instrument、automation lane
 - `Project` → SMF format 1 导出（`ExportReport`）
-- CLI：`daw_cli midi2json <in.mid> <out.json>`、`daw_cli json2midi <in.json> <out.mid>`
+- CLI：`daw_cli midi2json <in.mid> <out.json>`、`daw_cli json2midi <in.json> <out.mid>`；另有 `edit`/`show`/`notes`/`controls` 与离线渲染 `render <project.json> <out.wav>`
 - 往返一致性：`MIDI → JSON → MIDI → JSON`、`JSON → MIDI → JSON` 语义逐字段相等
 
 ## 构建与测试

@@ -136,7 +136,15 @@ void WavWriter::save(const std::filesystem::path& path, const float* interleaved
     std::error_code error;
     std::filesystem::rename(tempPath, path, error);
     if (error) {
-        // Windows rename does not replace an existing file.
+        // Windows rename does not replace an existing file. Never remove a directory
+        // target: replacing a user's directory with a WAV would be destructive.
+        std::error_code typeError;
+        if (std::filesystem::is_directory(path, typeError)) {
+            std::error_code ignored;
+            std::filesystem::remove(tempPath, ignored);
+            throw std::runtime_error("WavWriter: output path is a directory: " +
+                                     pathToUtf8(path));
+        }
         std::error_code removeError;
         std::filesystem::remove(path, removeError);
         error.clear();

@@ -346,6 +346,8 @@
 
 把 `Project` 离线渲染为 WAV 文件：从工程生成只读的渲染快照，经采样级调度与内置合成器合成、混音，输出确定的立体声 PCM 数据并写成 WAV。不涉及实时播放、音频设备、音频 clip、控制事件消费。
 
+本节术语：int16（16 位有符号整数，WAV 的采样格式）、sample（采样点，音频最小时间单位）、span（`std::span`，连续内存视图）、golden（与预存参考输出逐样本比对）、NaN/Inf（非数字/无穷大浮点值）、RF64（超过 4GiB 的扩展 WAV 容器）；PCM、WAV、RIFF 见 `docs/data-models.md` 9.4 节。
+
 ## 范围
 
 ### 做（v0.3.0）
@@ -372,9 +374,9 @@
 ### FR-1 渲染快照
 
 - `buildRenderSnapshot(const Project&) -> RenderSnapshot`（`engine` 模块），结构按 `docs/data-models.md` 9.2 节。
-- 速度表/拍号表归一化：通过 `validateProject` 的工程已满足 `docs/data-models.md` 8.4 节时间线规则（非空、首项 tick 0、严格升序），原样使用；不满足时按 `docs/data-models.md` 9.5 节归一化规则兜底（① 空表补 `[{tick 0, 缺省值}]`（速度 500000、拍号 4/4）并结束；② 按 `tick` 稳定排序；③ 同 `tick` 只保留原数组中最靠后的一条；④ 去重后首项 `tick > 0` 则在 tick 0 补缺省值）。
+- 速度表/拍号表归一化：通过 `validateProject` 的工程已满足 `docs/data-models.md` 8.4 节时间线规则（非空、首项 tick 0、严格升序），原样使用；不满足时按 `docs/data-models.md` 9.5 节归一化规则兜底（① 空表补 `[{tick 0, 缺省值}]`（速度 500000、拍号 4/4）并结束；② 按 `tick` 稳定排序；③ 同 `tick` 只保留原数组中最靠后的一条；④ 去重后首项 `tick > 0` 则在 tick 0 补缺省值；去重后首项 `tick < 0` 不改动，交 `prepare` 构造 `TempoMap` 时抛 `std::invalid_argument`）。
 - 轨道：`gain`/`pan` 校验（`gain` 有限、`pan` 在 `-1..1`，非法抛错）并拷贝；`audible` 由 mute/solo 算好（任意轨道 solo 时只留 `solo && !mute`，否则留 `!mute`）；`(instrument.id, instrument.preset)` 查内置预设表，未知抛错；automation 只保留 `gain`/`pan`。
-- 音符展开：绝对起点 = `Clip.startTick + Note.startTick`，绝对终点 = 起点 + `durationTicks`；播放窗口 `[Clip.startTick, Clip.startTick + Clip.lengthTicks)`：起点在窗口之外（`< Clip.startTick` 或 `>= Clip.startTick + Clip.lengthTicks`）丢弃，终点越过窗口末尾则截到窗口末尾；`durationTicks == 0` 跳过；`velocity == 0` 也跳过（v2 校验要求 `Note.velocity` 1..127，该条仅防御未经校验的 `Project`）；每个实际进入 `events` 的音符产生共享 `noteInstance` 的 `NoteOn`/`NoteOff`，`noteInstance` 从 1 开始按 `docs/data-models.md` 9.2 的分配顺序（`tracks` 数组顺序 → 每轨 `clips` 规范顺序（8.2 节：按 `startTick` 升序、同 `startTick` 按 `id` 字典序）→ Clip 内 `notes` 规范顺序（8.2 节：按 `startTick`、`pitch`、`channel`、`durationTicks`、`velocity` 升序））依次分配；被窗口丢弃或零时长的音符不占号。
+- 音符展开：绝对起点 = `Clip.startTick + Note.startTick`，绝对终点 = 起点 + `durationTicks`；播放窗口 `[Clip.startTick, Clip.startTick + Clip.lengthTicks)`：起点在窗口之外（`< Clip.startTick` 或 `>= Clip.startTick + Clip.lengthTicks`）丢弃，终点越过窗口末尾则截到窗口末尾；`durationTicks == 0` 跳过；`velocity == 0` 也跳过（v2 校验要求 `Note.velocity` 1..127，该条仅防御未经校验的 `Project`）；每个实际进入 `events` 的音符产生共享 `noteInstance` 的 `NoteOn`/`NoteOff`，`noteInstance` 从 1 开始按 `docs/data-models.md` 9.2 的分配顺序（`tracks` 数组顺序 → 每轨 `clips` 规范顺序（8.2 节：按 `startTick` 升序、同 `startTick` 按 `id` 字典序）→ Clip 内 `notes` 规范顺序（8.2 节：按 `startTick`、`pitch`、`channel`、`durationTicks`、`velocity` 升序））依次分配；被窗口丢弃、零时长、零力度的音符不占号。
 - 事件排序：`tick` 升序 → `kind` 数值升序（`NoteOff` 在前，`NoteOn` 在后）→ `noteInstance` 升序。
 - 快照不含对 `Project` 的引用；控制事件不进入 `events`。
 
@@ -404,7 +406,7 @@
 
 ### FR-3 合成器与 Voice
 
-- 内置预设表：仅 `builtin.synth` / `default`（`SynthPreset{Sine, 0.005, 0.080, 0.70, 0.050, 0.0}`）。`SynthPreset` 字段范围：`attackSeconds`/`decaySeconds`/`releaseSeconds` 不小于 0，`sustainLevel` 在 0..1，`cutoffHz` 不小于 0 且有限。
+- 内置预设表：仅 `builtin.synth` / `default`（`SynthPreset{Sine, 0.005, 0.080, 0.70, 0.050, 0.0}`）。`SynthPreset` 字段范围：`attackSeconds`/`decaySeconds`/`releaseSeconds` 不小于 0，`sustainLevel` 在 0..1，`cutoffHz` 不小于 0 且有限（`cutoffHz` 为 0 或 ≥ `0.45 × sampleRate` 时不滤波）。
 - 固定容量 `Voice` 池 64 个；`NoteOn` 找空闲 voice，没有空闲则忽略新音符并计数（`Renderer` 暴露被忽略数量，测试可断言）；`NoteOff` 按 `noteInstance` 匹配进入释放。
 - 频率：`440 × 2^((pitch − 69) / 12)`；`phaseIncrement = 2π × 频率 / sampleRate`。
 - 振幅：`velocity / 127 × 0.1`。
@@ -449,7 +451,7 @@
 ### FR-6 CLI `render`
 
 - `daw_cli render <project.json> <out.wav>`：加载工程（含 v1 迁移提示）→ `buildRenderSnapshot` → `renderOffline(snapshot, {48000, 512})` → `WavWriter::save`；stdout 输出一行摘要 `rendered: sampleRate=<n> channels=<n> frames=<n> duration=<秒>s`（`duration` = `frames / sampleRate`，按 `std::fixed` + `std::setprecision(3)` 格式化，如 0 帧为 `0.000`）；失败 stderr `error: <message>`、退出码非 0、不写输出文件。
-- 参数个数错误退出码 2；未知 version / 非法工程 / 未知 instrument 报错。
+- 沿用现有 CLI 约定：参数个数错误或未知命令退出码 2；运行失败（未知 version / 非法工程 / 未知 instrument / 写文件失败）stderr 输出 `error: <message>`、退出码 1。
 
 验收：
 - 合法工程 → 生成 WAV，头/长度正确；摘要行可断言。
@@ -460,7 +462,7 @@
 ## 非功能需求
 
 - NFR-1 确定性：同输入同配置输出逐字节一致。
-- NFR-2 跨平台：Linux 由 CI（`ubuntu-latest`）构建、测试全过；Windows MinGW 由开发机 `cmake --preset dev` 构建、测试全过；遵守 `CLAUDE.md` 红线（实时路径无分配/锁/IO/异常；engine 不碰文件系统；依赖方向 engine/io → core，cli → 全部）。
+- NFR-2 跨平台：Linux 由 CI（`ubuntu-latest`）构建、测试全过；Windows MinGW 由开发机 `cmake --preset dev` 构建、测试全过；遵守 `CLAUDE.md` 红线（实时路径无分配/锁/IO/异常；engine 不碰文件系统；依赖方向 `engine`/`io` → `core`，`cli` → `core`/`engine`/`io`/`platform`）。
 - NFR-3 测试：每条 FR 的验收有自动化测试；独立黑盒验收套件（`tests/acceptance/acceptance_test.cpp`）保留现有检查并新增 `render` 相关检查，在 PR 贴检查数与失败数。
 - NFR-4 依赖：不新增第三方依赖。
 - NFR-5 性能：渲染不要求实时，但 60 秒、8 轨、1000 音符的工程离线渲染应在 5 秒内完成（在开发机上以测试或人工计时记录实际耗时）。

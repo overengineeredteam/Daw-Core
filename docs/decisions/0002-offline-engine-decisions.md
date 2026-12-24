@@ -35,7 +35,7 @@
 
 ## 决策 4：新建 `engine` 模块与 `io` 的 WAV 写出，`cli` 只做接线
 
-- `engine/` 模块（当前为空，仅有 `.gitkeep`）新增 `render_snapshot` / `renderer` / `synth_preset`；只依赖 `core`，不做文件 I/O。
+- 新建 `engine/` 模块，新增 `render_snapshot` / `renderer` / `synth_preset`；只依赖 `core`，不做文件 I/O。
 - `io/` 新增 `WavWriter`：16-bit PCM、立体声、44 字节 RIFF 头、小端；空工程写 44 字节头。
 - `cli/` 新增 `render <project.json> <out.wav>`：读取工程（含 v1 迁移提示）→ 快照 → `renderOffline` → `WavWriter::save`；失败 `error: ...` 非 0。
 - `core` 不改（`TempoMap` 已存在）；不改 `Project` 模型。

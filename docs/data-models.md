@@ -779,7 +779,7 @@ RenderSnapshot
 | 结构 | 字段（英文） | 中文说明 | 类型 | 例子 |
 |---|---|---|---|---|
 | `RenderSnapshot` | `ppq` | 工程 PPQ | int | `960` |
-| | `endTick` | 所有进入 `events` 的事件（控制事件不产生事件）的最大绝对 tick（仅参考，不决定总时长） | int64 | `480` |
+| | `endTick` | 所有进入 `events` 的事件（控制事件不产生事件）的最大绝对 tick（仅参考，不决定总时长）；`events` 为空时为 0 | int64 | `480` |
 | | `tempoMap` | 归一化的速度表（规则见 9.5 归一化规则）；通过 `validateProject` 的工程已满足 8.4 节时间线规则（非空、首项 tick 0、严格升序），归一化只对未经校验的 `Project` 生效 | `TempoEvent[]` | `[{0, 500000}]` |
 | | `timeSignatures` | 归一化的拍号表（规则见 9.5 归一化规则）；同样只对未校验 `Project` 生效；v0.3 渲染不使用 | `TimeSignatureEvent[]` | `[{0, 4, 4}]` |
 | | `tracks` | 每条轨道一份渲染参数；下标就是 `RenderEvent.trackIndex` 的值 | `RenderTrack[]` | 1 项 |
@@ -821,7 +821,7 @@ RenderSnapshot
 | `releaseSeconds` | 释放（release）：松开后降到 0 的秒数 | double | `0.050` |
 | `cutoffHz` | 一阶低通滤波截止频率（cutoff，赫兹 Hz）；`0` 表示不滤波 | double | `0.0` |
 
-字段范围：`attackSeconds`/`decaySeconds`/`releaseSeconds` 不小于 0，`sustainLevel` 在 0..1，`cutoffHz` 不小于 0 且有限（v0.3 只查内置 `default` 预设，这些范围由内置表保证）。
+字段范围：`attackSeconds`/`decaySeconds`/`releaseSeconds` 不小于 0，`sustainLevel` 在 0..1，`cutoffHz` 不小于 0 且有限（`cutoffHz` 为 0 或 ≥ `0.45 × sampleRate` 时不滤波，见 9.3 `filterAlpha`）；v0.3 只查内置 `default` 预设，这些范围由内置表保证。
 
 ### 9.3 准备后的模型（`Renderer` 内部，v0.3.0 新建）
 
@@ -884,7 +884,7 @@ RenderSnapshot
 | `frameCount` | 总帧数（frameCount；1 帧 = 左右各 1 个采样点；等于 `Renderer::totalFrames`） | `14400` |
 | `interleaved` | 交错的浮点采样：左、右、左、右…（interleaved 指左右声道交替排列） | 长度 `28800` |
 
-`WavWriter` 只接受基础类型输入，不依赖 `engine`（`io` 与 `engine` 都只依赖 `core`，见 `CLAUDE.md` 架构红线 9）：`serialize(const float* interleaved, std::size_t frameCount, const WavFormat&) -> std::vector<std::uint8_t>`、`save(const std::filesystem::path&, const float* interleaved, std::size_t frameCount, const WavFormat&)`；`cli` 负责把 `OfflineRenderResult` 的字段拆包传入。
+`WavWriter` 类与 `WavFormat` 同在 `io/include/daw/io/wav_writer.hpp`，`serialize`/`save` 为其静态成员；只接受基础类型输入，不依赖 `engine`（`io` 与 `engine` 都只依赖 `core`，见 `CLAUDE.md` 架构红线 9）：`serialize(const float* interleaved, std::size_t frameCount, const WavFormat&) -> std::vector<std::uint8_t>`、`save(const std::filesystem::path&, const float* interleaved, std::size_t frameCount, const WavFormat&)`；`cli` 负责把 `OfflineRenderResult` 的字段拆包传入。
 
 `WavFormat`（`io/include/daw/io/wav_writer.hpp`，v0.3.0 新建）：
 
@@ -905,9 +905,9 @@ secondsForTick(tick) = 各段累计秒 + (tick − 段起点) × 每段 secondsP
 sample = TempoMap::framesForTick(tick, sampleRate)   // 内部按 long double 精确秒数 llround
 ```
 
-每段 `secondsPerTick = (microsecondsPerQuarter / 1e6) / ppq`，累计秒与取整都在 `core/src/tempo_map.cpp` 中以 `long double` 完成（`core/include/daw/core/tempo_map.hpp` 注释），因此与单元测试中的 `TempoMap::framesForTick` 结果一致；不用 `secondsForTick` 的 `double` 结果再乘 `sampleRate`（边界 tick 可能差 1 个采样点）。`attackSamples`/`decaySamples`/`releaseSamples` 同样用 `llround(seconds × sampleRate)` 取整。用绝对位置换算，不按块累加，因此没有累计漂移，且与 `blockSize` 无关。
+每段 `secondsPerTick = (microsecondsPerQuarter / 1e6) / ppq`，`TempoMap` 内部累计秒用 `long double`（`TempoMap::secondsAt`），`secondsForTick` 是它的 `double` 投影；`framesForTick` 内部用 `long double` 精确秒数 `llround`，因此与单元测试中的 `TempoMap::framesForTick` 结果一致；不要拿 `secondsForTick` 的 `double` 结果再乘 `sampleRate`（边界 tick 可能差 1 个采样点）。`attackSamples`/`decaySamples`/`releaseSamples` 同样用 `llround(seconds × sampleRate)` 取整。用绝对位置换算，不按块累加，因此没有累计漂移，且与 `blockSize` 无关。
 
-**归一化规则**（`buildRenderSnapshot` 对速度表/拍号表）：输入满足 8.4 节时间线规则（非空、首项 tick 0、严格升序）时原样使用；不满足时按固定顺序兜底（只对未经 `validateProject` 的 `Project` 生效）：① 空表 → 补 `[{tick 0, 缺省值}]`（速度 500000、拍号 4/4）并结束；② 按 `tick` 稳定排序；③ 同 `tick` 多条 → 只保留原数组中该 `tick` 最靠后的一条；④ 若去重后首项 `tick > 0` → 在 tick 0 补一条缺省值。`buildRenderSnapshot` 只校验 `gain`/`pan`（`gain` 必须有限、`pan` 在 -1..1，非法抛错）与 `instrument`（未知抛错），不校验 `Project` 的其余字段。
+**归一化规则**（`buildRenderSnapshot` 对速度表/拍号表）：输入满足 8.4 节时间线规则（非空、首项 tick 0、严格升序）时原样使用；不满足时按固定顺序兜底（只对未经 `validateProject` 的 `Project` 生效）：① 空表 → 补 `[{tick 0, 缺省值}]`（速度 500000、拍号 4/4）并结束；② 按 `tick` 稳定排序；③ 同 `tick` 多条 → 只保留原数组中该 `tick` 最靠后的一条；④ 若去重后首项 `tick > 0` → 在 tick 0 补一条缺省值，归一化结果交给 `prepare` 构造 `TempoMap`；若去重后首项 `tick < 0`（未校验工程）则不再改动，`prepare` 构造 `TempoMap` 时抛 `std::invalid_argument`。`buildRenderSnapshot` 只校验 `gain`/`pan`（`gain` 必须有限、`pan` 在 -1..1，非法抛错）与 `instrument`（未知抛错），不校验 `Project` 的其余字段。
 
 **note → 事件**（`buildRenderSnapshot`）：
 

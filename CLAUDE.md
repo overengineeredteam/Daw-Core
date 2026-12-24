@@ -141,4 +141,5 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 - 2026-12-24：v0.2.0 的查询接口、命令 JSON 与 CLI（#14）实现：`core/query.hpp`、`io/command_json.hpp`、`io/query_json.hpp`、CLI `edit`/`show`/`notes`/`controls`；测试 189 个。
 - 2026-12-24：v0.2.0 的独立黑盒验收套件（#15）更新到 v2：`tests/acceptance/acceptance_test.cpp` 检查数 2077、0 失败，独立编译（`g++ -std=c++20 -static -I third_party tests/acceptance/acceptance_test.cpp -o build/acceptance_test.exe`）。
 - 2026-12-24：v0.3.0 离线引擎设计文档冻结为已确认状态：`docs/requirements.md` v0.3.0 节（FR-1..FR-6、NFR-1..NFR-6）、`docs/data-models.md` 第 9 节（`RenderSnapshot`、`Renderer` 准备后模型、`OfflineRenderResult`、`WavFormat`）、`docs/decisions/0002-offline-engine-decisions.md`、`docs/backlog.md` E-1..E-5；`engine` 模块与 `io::WavWriter` 的边界决定已确认。
+- 2026-12-24：v0.3.0 的 `engine` 模块与渲染快照（#26）实现：`daw_engine` 静态库、`synth_preset.hpp/.cpp`（`Waveform`、`SynthPreset`、`findBuiltinPreset`）、`render_snapshot.hpp/.cpp`（`RenderSnapshot`/`RenderTrack`/`RenderAutomationLane`/`RenderEvent`/`RenderEventKind`、`buildRenderSnapshot`）；测试 217 个。
 - v0.2.0 全部 Issue（#9–#15）完成；尚未实现：离线引擎、实时播放、Android 后端、UI。

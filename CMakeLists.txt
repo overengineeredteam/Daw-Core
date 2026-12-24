@@ -28,6 +28,7 @@ target_include_directories(nlohmann_json SYSTEM INTERFACE ${CMAKE_SOURCE_DIR}/th
 enable_testing()
 
 add_subdirectory(core)
+add_subdirectory(engine)
 add_subdirectory(io)
 add_subdirectory(cli)
 add_subdirectory(tests)

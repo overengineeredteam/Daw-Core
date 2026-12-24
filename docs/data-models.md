@@ -1,6 +1,6 @@
 # 数据模型说明
 
-- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）
+- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型草案
 - 日期：2026-12-22
 - 说明：v0.2.0 的模型与 JSON 见第 8 节；第 2、3 节保留为 v0.1.0 的历史格式（`version 1`），并可由 8.5 节迁移。
 
@@ -717,3 +717,226 @@ JSON 字段顺序固定：
 - `midi → Project v2 → JSON v2 → Project v2 → MIDI` 语义一致（绝对 tick 角度）；导入器生成单 Clip，`startTick` 取该轨最早事件绝对 tick，事件相对 tick，`lengthTicks` 取内容跨度（最大结束 tick − `startTick`，零跨度时为 0，截断到 `0x0FFFFFFF - startTick`；与 8.5 迁移的 0→1 规则不同）；ID 分配顺序同 8.5 节：`t`、`c`、然后按 notes 规范序 `n`、再按 controlEvents 规范序 `e`。
 - 导出 SMF 时，`Note.startTick`、`ControlEvent.tick` 转回绝对 tick = `clip.startTick + event.tick`。
 - 同 tick 导出优先级：轨道名/时间线 meta → 控制事件 → `NoteOn` → `NoteOff`。
+
+
+---
+
+## 9. v0.3.0：离线引擎数据模型（草案）
+
+本节描述 v0.3.0「离线引擎」（offline engine，不接音频设备、一次性把工程渲染成文件）的数据模型。第 8 节的 `Project` 是输入、不改变；本节新增四类模型：
+
+1. **渲染快照 `RenderSnapshot`**：从 `Project` 生成的只读扁平数据，时间单位仍是 tick（刻度）。
+2. **准备后的模型**：`Renderer::prepare` 把 tick 换算成 sample（采样点，音频的最小时间单位）之后的调度表与状态。
+3. **输出模型**：`OfflineRenderResult`（浮点 PCM 结果）。
+4. **WAV 写出模型**：`WavFormat`（WAV 是标准音频文件格式）。
+
+时间单位约定（同 `docs/roadmap.md` 设计原则）：`Project` 与 `RenderSnapshot` 只用 tick；`prepare` 之后只用 sample；`TempoMap`（`core/tempo_map.hpp` 已有的时间换算工具）是唯一换算口。
+
+### 9.1 四步链路
+
+```text
+Project（第 8 节）
+  │ buildRenderSnapshot()       控制线程，可分配/可抛异常
+  ▼
+RenderSnapshot（只读，绝对 tick）
+  │ Renderer::prepare(config)   控制线程，可分配/可抛异常
+  ▼
+调度表 + 轨道参数 + Voice 池（sample 单位，固定容量）
+  │ Renderer::renderBlock()     音频线程，无分配/无锁/无 IO/无异常
+  ▼
+float 立体声 PCM 块
+  │ renderOffline() 循环 + WavWriter
+  ▼
+out.wav
+```
+
+### 9.2 `RenderSnapshot`（渲染快照）
+
+头文件位置：`engine/include/daw/engine/render_snapshot.hpp`（v0.3.0 新建 `engine` 模块）。
+
+```text
+RenderSnapshot
+├─ ppq            工程 PPQ（pulses per quarter note，每四分音符多少 tick）
+├─ endTick        所有事件的最大绝对 tick（仅参考，不决定总时长）
+├─ tempoMap[]     归一化后的速度表（类型复用 core 的 TempoEvent）
+├─ timeSignatures[] 归一化后的拍号表（v0.3 渲染不用，供后续节拍器）
+├─ tracks[]
+│  └─ RenderTrack
+│     ├─ gain / pan / audible
+│     ├─ preset   SynthPreset
+│     └─ automation[]
+│        └─ RenderAutomationLane { parameter, points }
+└─ events[]
+   └─ RenderEvent
+      ├─ tick / kind / trackIndex
+      ├─ pitch / velocity / noteInstance / channel
+      └─ controller / value（预留）
+```
+
+| 结构 | 字段（英文） | 中文说明 | 类型 | 例子 |
+|---|---|---|---|---|
+| `RenderSnapshot` | `ppq` | 工程 PPQ | int | `960` |
+| | `endTick` | 所有事件的最大绝对 tick（仅参考） | int64 | `480` |
+| | `tempoMap` | 归一化的速度表：按 `tick` 升序、同 tick 去重、保证 tick 0 有速度 | `TempoEvent[]` | `[{0, 500000}]` |
+| | `timeSignatures` | 归一化的拍号表：同 `tempoMap` 规则；v0.3 渲染不使用 | `TimeSignatureEvent[]` | `[{0, 4, 4}]` |
+| | `tracks` | 每条轨道一份渲染参数；下标就是 `RenderEvent.trackIndex` 的值 | `RenderTrack[]` | 1 项 |
+| | `events` | 展开并排序后的播放事件（绝对 tick） | `RenderEvent[]` | 见 9.6 |
+| `RenderTrack` | `gain` | 静态音量（有限数） | double | `1.0` |
+| | `pan` | 静态声像（pan，-1 全左 .. +1 全右） | double | `0.0` |
+| | `audible` | 是否发声：有任意轨道 `solo` 时只留 `solo && !mute`，否则留 `!mute` | bool | `true` |
+| | `preset` | 由 `Track.instrument`（乐器引用）查内置预设表得到的音色参数 | `SynthPreset` | 见下 |
+| | `automation` | 只保留 `parameter` 为 `gain` 或 `pan` 的自动化曲线（lane，轨道级自动化） | `RenderAutomationLane[]` | `[]` |
+| `RenderAutomationLane` | `parameter` | 参数名：`"gain"` 或 `"pan"` | string | `"gain"` |
+| | `points` | 曲线点，绝对 tick，复用 core 的 `AutomationPoint {tick, value}` | `AutomationPoint[]` | `[{0, 0.5}, {960, 1.0}]` |
+| `RenderEvent` | `tick` | 绝对 tick（已把 Clip 相对 tick 加到 `Clip.startTick` 上） | int64 | `0` |
+| | `kind` | 事件种类，见 `RenderEventKind` | enum | `NoteOn` |
+| | `trackIndex` | 所属轨道在 `RenderSnapshot.tracks` 中的下标（不是字符串 ID，渲染路径不做字符串查找） | size_t | `0` |
+| | `pitch` | 音高 0..127（仅音符事件） | int | `60` |
+| | `velocity` | 力度 0..127（仅音符事件） | int | `100` |
+| | `noteInstance` | 音符实例号：同一音符的 NoteOn 与 NoteOff 共用一个值，全局递增；同一音高可重叠，靠它配对 | uint32 | `1` |
+| | `channel` | MIDI 通道 0..15 | int | `0` |
+| | `controller` | 控制器编号（v0.3 预留，恒 0） | int | `0` |
+| | `value` | 控制值（v0.3 预留，恒 0） | int | `0` |
+
+`RenderEventKind`（事件种类枚举；**数值顺序是排序语义**，同 tick 排序用）：
+
+| 枚举值 | 数值 | 中文说明 | v0.3 |
+|---|---|---|---|
+| `ControlChange` | 0 | 控制器变化（预留给 v0.4） | 不产生 |
+| `PitchBend` | 1 | 弯音（预留给 v0.4） | 不产生 |
+| `NoteOff` | 2 | 松开音符 | 使用 |
+| `NoteOn` | 3 | 按下音符 | 使用 |
+
+`SynthPreset`（音色预设参数）：
+
+| 字段（英文） | 中文说明 | 类型 | `default` 例子 |
+|---|---|---|---|
+| `waveform` | 波形（waveform）枚举：`Sine` 正弦、`Triangle` 三角、`Saw` 锯齿、`Square` 方波 | enum | `Sine` |
+| `attackSeconds` | 起音（attack）：从 0 升到峰值的秒数 | double | `0.005` |
+| `decaySeconds` | 衰减（decay）：从峰值降到保持电平的秒数 | double | `0.080` |
+| `sustainLevel` | 保持电平（sustain，0..1） | double | `0.70` |
+| `releaseSeconds` | 释放（release）：松开后降到 0 的秒数 | double | `0.050` |
+| `cutoffHz` | 一阶低通滤波截止频率（cutoff，赫兹 Hz）；`0` 表示不滤波 | double | `0.0` |
+
+### 9.3 准备后的模型（`Renderer` 内部，v0.3.0 新建）
+
+头文件位置：`engine/include/daw/engine/renderer.hpp`。这些类型在 `Renderer` 内部，调用方只接触 `Renderer` 的公开方法。
+
+`RenderConfig`（调用方传入的渲染配置）：
+
+| 字段 | 中文说明 | 默认 |
+|---|---|---|
+| `sampleRate` | 采样率（sample rate）：每秒多少个采样点 | `48000` |
+| `blockSize` | 块大小（block size）：每次 `renderBlock` 处理多少个采样点 | `512` |
+
+`ScheduledEvent`（已调度事件，`RenderEvent` 的 sample 版本，按 `sample` 排序）：
+
+| 字段 | 中文说明 | 例子 |
+|---|---|---|
+| `sample` | 绝对采样点位置（从工程开头第 0 个采样点算起） | `0` / `12000` |
+| `trackIndex`、`pitch`、`velocity`、`noteInstance`、`kind`、`channel` | 同 `RenderEvent` | — |
+
+`TrackVoiceParams`（每条轨道的音色参数，时间换算成采样点数）：
+
+| 字段 | 中文说明 | `default` 例子 |
+|---|---|---|
+| `waveform` | 波形 | `Sine` |
+| `attackSamples` | 起音采样数 = `attackSeconds × sampleRate` 四舍五入 | `240` |
+| `decaySamples` | 衰减采样数 | `3840` |
+| `releaseSamples` | 释放采样数 | `2400` |
+| `sustainLevel` | 保持电平 | `0.70` |
+| `filterAlpha` | 一阶低通系数（`1.0` 表示不滤波） | `1.0` |
+
+`Voice`（发声单元；固定容量数组中一格，对应一个正在发声的音符）：
+
+| 字段 | 中文说明 |
+|---|---|
+| `active` | 是否占用 |
+| `releasing` | 是否处于释放阶段 |
+| `noteInstance`、`trackIndex`、`channel` | 属于哪个音符、哪条轨道、哪个通道 |
+| 音色参数副本：`waveform`、`attackSamples`、`decaySamples`、`releaseSamples`、`sustainLevel`、`filterAlpha` | 按下时从 `TrackVoiceParams` 拷贝 |
+| `phase`、`phaseIncrement` | 相位（phase，波形走到了哪，单位弧度）与每采样点增量（由频率与采样率决定） |
+| `amplitude` | 固定振幅 = `velocity / 127 × 余量`（余量暂定 `0.1`，防止多 voice 叠加削波） |
+| `envelope` | 当前包络（envelope，0..1 的音量乘数） |
+| `age` | 按下后经过的采样数（决定起音/衰减位置） |
+| `releaseStart`、`releaseAge` | 进入释放时的包络值、释放后经过的采样数 |
+| `filterState` | 一阶低通滤波器的当前状态 |
+
+`TempoSegment`（速度分段）：`startTick`（段起点 tick）、`startSeconds`（从工程开头到段起点的秒数）、`secondsPerTick`（该段每 tick 多少秒）。
+
+`AutomationCurve`（自动化的 sample 版本）：`points`（`{frame, value}` 列表，`frame` 为采样点位置）、`nextIndex`（求值游标）、`previousFrame`、`previousValue`（上一个点的位置与值）、`active`（是否启用）。
+
+常量：`kMaxVoices = 64`（同时发声上限）、`kMidiChannelCount = 16`。
+
+### 9.4 输出与 WAV 模型
+
+`OfflineRenderResult`（离线渲染结果）：
+
+| 字段 | 中文说明 | 例子 |
+|---|---|---|
+| `sampleRate` | 采样率 | `48000` |
+| `channels` | 声道数（channels） | `2` |
+| `frameCount` | 总帧数（frameCount；1 帧 = 左右各 1 个采样点） | `14400` |
+| `interleaved` | 交错的浮点采样：左、右、左、右…（interleaved 指左右声道交替排列） | 长度 `28800` |
+
+`WavFormat`（`io/include/daw/io/wav_writer.hpp`）：
+
+| 字段 | 中文说明 | 例子 |
+|---|---|---|
+| `sampleRate` | 采样率 | `48000` |
+| `channels` | 声道数 | `2` |
+| `bitsPerSample` | 位深（每个采样点多少位） | `16` |
+
+v0.3 写出固定为 PCM（脉码调制，未压缩）16 位、小端（little-endian，低字节在前）、立体声、44 字节 RIFF（一种容器格式头）文件头。
+
+### 9.5 转换规则
+
+**tick → sample**（`prepare` 使用，同 `TempoMap`）：
+
+```text
+secondsForTick(tick) = 各段累计秒 + (tick − 段起点) × 每段 secondsPerTick
+sample = llround(secondsForTick(tick) × sampleRate)
+```
+
+每段 `secondsPerTick = (microsecondsPerQuarter / 1e6) / ppq`。用绝对位置换算，不按块累加，因此没有累计漂移，且与 `blockSize` 无关。
+
+**note → 事件**（`buildRenderSnapshot`）：
+
+- 绝对起点 = `Clip.startTick + Note.startTick`；绝对终点 = 起点 + `durationTicks`。
+- 播放窗口 = `[Clip.startTick, Clip.startTick + Clip.lengthTicks)`：起点 ≥ 窗口末尾 → 整条跳过；终点 > 窗口末尾 → 终点截到窗口末尾。
+- `durationTicks == 0` 或 `velocity == 0` 跳过。
+- 生成 `NoteOn`（`tick = 起点`）与 `NoteOff`（`tick = 终点`），共享同一 `noteInstance`。
+
+**排序**：`events` 按 `tick` 升序 → `kind` 数值升序（NoteOff 在前、NoteOn 在后）→ `noteInstance` 升序。
+
+**轨道**：`audible` 先算好放进 `RenderTrack`；`preset` 由 `(instrument.id, instrument.preset)` 查内置表，未知则 `buildRenderSnapshot` 抛错；只保留 `gain`/`pan` 自动化。
+
+**控制事件**：v0.3.0 忽略，不进入 `events`。
+
+**总帧数**：最后一个 NoteOff 的 sample + 该轨道的 `releaseSamples`；多轨时取所有轨道中最大值；空工程为 0。
+
+**renderBlock 规则**：逐 sample 处理：事件游标指向 `sample == s` 的事件（同 sample 按调度顺序）；`NoteOn` 找空闲 `Voice`（满 64 时忽略新音符并计数）；`NoteOff` 按 `noteInstance` 找 voice 进入释放；每个活动 voice 计算 `sin(phase) × envelope × amplitude`，乘轨道左右增益加入累加器；静态 gain/pan 先换成左右增益（balance law：pan<0 左 1、右 1+pan；pan>0 左 1−pan、右 1；中心双 1）；automation 存在且有点时按 sample 线性插值覆盖静态值（首点前取首点、末点后取末点）；`audible == false` 贡献 0；输出交错写入。
+
+**确定性**：同输入同 `RenderConfig` 输出逐字节一致；不同 `blockSize` 逐样本一致（所有状态跟绝对 sample 位置走）。
+
+### 9.6 例子
+
+工程（同 v0.2 例子）：`tempoMap = [{0, 500000}]`（120 BPM）、PPQ 960、采样率 48000 → `secondsPerTick = 0.000520833`，每 tick `25` 采样点；一条轨道 `gain 1.0, pan 0.0, instrument builtin.synth/default`；一个 Clip `startTick 0, lengthTicks 960`；一个 Note `pitch 60, velocity 100, channel 0, startTick 0, durationTicks 480`。
+
+快照（9.2）：`events = [{tick 0, NoteOn, pitch 60, velocity 100, instance 1, track 0}, {tick 480, NoteOff, ...}]`；`tracks[0].preset = {Sine, 0.005, 0.080, 0.70, 0.050, 0}`。
+
+准备（9.3）：`scheduled = [{sample 0, NoteOn}, {sample 12000, NoteOff}]`；`attackSamples 240、decaySamples 3840、releaseSamples 2400`；`totalFrames = 12000 + 2400 = 14400`（0.3 秒）。
+
+渲染（9.4）：`interleaved` 长 28800 个 float；前 240 采样点起音、240..4079 衰减到 0.7、保持到 12000、12000..14399 释放到 0。
+
+WAV：14400 帧 × 2 声道 × 2 字节 = 57600 字节数据 + 44 字节头。
+
+### 9.7 待确认的设计点（v0.3.0 需求冻结前定）
+
+1. `RenderEvent` 是否预留 `ControlChange`/`PitchBend` 枚举值以及 `controller`/`value` 字段（建议：预留）。
+2. 总帧数规则：最后一个 NoteOff 的 sample + 该轨 releaseSamples（建议：多轨取最大值；空工程 0 帧）。
+3. `RenderSnapshot` 是否带 `timeSignatures`（建议：带，成本低，供后续节拍器）。
+4. 未知 `instrument.id`/`preset`：构建快照时抛错（建议）。
+5. `audible` 在快照里算好（建议）还是留给渲染。
+6. `Voice` 满 64 时忽略新音符并计数（建议）。
+7. `default` 之外的 preset 留到后续版本还是 v0.3 一并做（建议：v0.3 只做 `default`）。

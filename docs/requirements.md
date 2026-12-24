@@ -333,3 +333,142 @@
 - NFR-4 依赖：不新增第三方依赖。
 - NFR-5 性能：10000 音符工程的快照 undo 在合理时间内（目标 < 100ms/事务，测试可放宽）。
 - NFR-6 错误处理：非法输入明确报错，不产生半成品文件。
+
+---
+
+# 需求文档：离线引擎（v0.3.0）
+
+- 状态：草案（2026-12-24，待负责人确认冻结）
+- 日期：2026-12-24
+- 设计依据：`docs/decisions/0002-offline-engine-decisions.md`、`docs/data-models.md` 第 9 节。
+
+## 目标
+
+把 `Project` 离线渲染为 WAV 文件：从工程生成只读的渲染快照，经采样级调度与内置合成器合成、混音，输出确定的立体声 PCM 数据并写成 WAV。不涉及实时播放、音频设备、音频 clip、控制事件消费。
+
+## 范围
+
+### 做（v0.3.0）
+
+- 新建 `engine/` 模块：`RenderSnapshot`、`Renderer`、`SynthPreset`（仅内置 `default`）。
+- 快照构建：速度表/拍号表归一化、轨道参数与 `audible`、`instrument` 解析、automation 只留 `gain`/`pan`、音符按 Clip 播放窗口展开为绝对 tick 的 `NoteOn`/`NoteOff`（带 `noteInstance`）、事件排序。
+- 调度与渲染：`Renderer::prepare`（tick → sample、包络秒 → 采样数、总帧数）、`Renderer::renderBlock`（逐 sample 触发事件、`Voice` 合成、包络、混音、automation 逐 sample 插值）。
+- 混音：轨道 gain、pan、mute/solo、voice 固定余量。
+- 离线渲染 API：`renderOffline(snapshot, config) -> OfflineRenderResult`。
+- `io`：`WavWriter`（16-bit PCM 立体声 RIFF）。
+- `cli`：`render <project.json> <out.wav>`。
+- 测试：确定性、block size 无关、事件时序、混音、automation、Clip 窗口、总帧数、空工程、WAV 头。
+
+### 不做（v0.3.0 非目标）
+
+- 实时播放、音频设备（WASAPI/Oboe）、循环、节拍器、播放中快照切换（阶段 2）。
+- 控制事件消费（CC64 延音、Pitch Bend、CC7/CC11）、Program Change/Pressure 消费（阶段 4）。
+- 除 `default` 外的 preset；效果器、bus/发送、延迟补偿；采样器、时间拉伸、音频 clip（阶段 6/7）。
+- 修改 `core` 模型或 `Project` 字段；多声道输出（只支持立体声）；采样率/位深可配（固定 48000 采样率与 16-bit；`RenderConfig.sampleRate` 可传入，但 WAV 默认用结果里的采样率）。
+- Android/NDK、UI。
+
+## 功能需求
+
+### FR-1 渲染快照
+
+- `buildRenderSnapshot(const Project&) -> RenderSnapshot`（`engine` 模块），结构按 `docs/data-models.md` 9.2。
+- 速度表/拍号表归一化：按 tick 升序、同 tick 去重、保证 tick 0 有速度（缺省 500000）与拍号（缺省 4/4）。
+- 轨道：`gain`/`pan` 校验并拷贝；`audible` 由 mute/solo 算好（任意轨道 solo 时只留 `solo && !mute`，否则留 `!mute`）；`(instrument.id, instrument.preset)` 查内置预设表，未知抛错；automation 只保留 `gain`/`pan`。
+- 音符展开：绝对起点 = `Clip.startTick + Note.startTick`，绝对终点 = 起点 + `durationTicks`；播放窗口 `[Clip.startTick, Clip.startTick + Clip.lengthTicks)`：起点在窗口外丢弃，终点越过窗口末尾则截到窗口末尾；`durationTicks == 0` 或 `velocity == 0` 跳过；每个音符产生共享 `noteInstance` 的 `NoteOn`/`NoteOff`。
+- 事件排序：`tick` 升序 → `kind` 数值升序（`NoteOff` 在前，`NoteOn` 在后）→ `noteInstance` 升序。
+- 快照不含对 `Project` 的引用；控制事件不进入 `events`。
+
+验收：
+- 单音符工程：`events` 两条，`tick` 为绝对 tick，`noteInstance` 相同，顺序正确。
+- Clip 窗口：起点在窗口外丢弃；跨窗口末尾截断；零时长/零力度跳过。
+- `audible`：单轨 mute 不发声；两轨一个 solo 只留 solo；solo+mute 不发声；无 solo 时留未被 mute 的。
+- 未知 `instrument.id`/`preset` 抛错；`gain`/`pan` 非法抛错。
+- 多 Clip 同轨、多轨事件的 `trackIndex` 与绝对 tick 正确；automation 只保留 `gain`/`pan`。
+
+### FR-2 调度与离线渲染
+
+- `Renderer`（`engine`）构造时接收 `const RenderSnapshot&`；`prepare(RenderConfig)` 允许分配/抛异常；`renderBlock(std::span<float> interleaved, std::size_t frames)` 不分配/不加锁/不做 IO/不抛异常。
+- `RenderConfig { sampleRate=48000, blockSize=512 }`；`prepare` 用 `core::TempoMap` 把事件 tick 换成 `sample = llround(secondsForTick(tick) × sampleRate)`，包络秒换成采样数；事件按 sample 稳定排序。
+- 总帧数：`totalFrames = max(最后一个 NoteOff 的 sample + 该轨 releaseSamples)`（多轨取最大）；空工程 0。
+- `renderOffline(snapshot, config) -> OfflineRenderResult { sampleRate, channels=2, frameCount, interleaved }`：prepare 一次后循环 `renderBlock`（块大小 = `config.blockSize`）直到 `totalFrames`。
+- 确定性：同一 snapshot + config 两次渲染逐字节一致。
+- block size 无关：同一 snapshot，`blockSize` 32 / 64 / 512 渲染结果逐样本相等。
+
+验收：
+- 示例工程（9.6）：NoteOn@0 → sample 0，NoteOff@480 → sample 12000，totalFrames 14400（120 BPM、PPQ 960、48000 采样率）。
+- 多段 tempo：事件 sample 位置与 `TempoMap` 一致。
+- `renderBlock` 返回实际写入帧数，调用到 `totalFrames` 为止；输出长度 = frameCount × 2。
+- block size 32/64/512 三份 `interleaved` 相等（逐样本 `==`）。
+- 同输入两次 `renderOffline` 结果逐字节相等。
+
+### FR-3 合成器与 Voice
+
+- 内置预设表：仅 `builtin.synth` / `default`（`SynthPreset{Sine, 0.005, 0.080, 0.70, 0.050, 0.0}`）。
+- 固定容量 `Voice` 池 64 个；`NoteOn` 找空闲 voice，没有空闲则忽略新音符并计数（`Renderer` 暴露被忽略数量，测试可断言）；`NoteOff` 按 `noteInstance` 匹配进入释放。
+- 频率：`440 × 2^((pitch − 69) / 12)`；`phaseIncrement = 2π × 频率 / sampleRate`。
+- 振幅：`velocity / 127 × 0.1`。
+- 包络：attack 线性升到 1 → decay 线性降到 `sustainLevel` → 保持 → release 从进入时的 envelope 线性降到 0（voice 置空闲）；`durationTicks` 很小/很大的音符都正确。
+- 一阶低通：`cutoffHz == 0` 时不滤波；`cutoffHz > 0` 时用一阶低通（`filterAlpha = 1 − exp(−2π × cutoff / sampleRate)` 或等价形式，`cutoff ≥ 0.45×sampleRate` 时旁通）。
+- 同类音符重叠：同一音高两个重叠音符各占一个 voice，`NoteOff` 只结束匹配 `noteInstance` 的那个。
+
+验收：
+- 单正弦音符：输出波形与手算/参考一致（前 240 采样线性起音、240..4079 衰减、保持 0.7 到 12000、12000..14399 线性释放到 0）。
+- 零时长/零力度音符不发声。
+- 同一音高重叠两音符分别启停，互不影响。
+- 64 voice 池满时新音符被忽略并计数，已发声的不受影响。
+- 频率：A4（pitch 69）= 440 Hz；C4（pitch 60）≈ 261.63 Hz（以过零/FFT 或采样断言）。
+- 未知 `instrument` 抛错。
+
+### FR-4 混音与 Automation
+
+- 轨道静态 `gain` 直接乘；`pan` 用 balance law：pan<0 左 1、右 1+pan；pan>0 左 1−pan、右 1；pan=0 两边 1。
+- `audible == false` 的轨道贡献 0。
+- automation：`gain`/`pan` lane 存在且至少 1 个点时，按 sample 线性插值覆盖静态值；首点之前取首点值、末点之后取末点值；gain 结果 clamp 到 ≥0，pan clamp 到 -1..1；未知参数忽略。
+- automation 不影响事件时序与总帧数。
+
+验收：
+- 多轨相加：两轨增益 1.0 与 0.5 的同一音符，输出为两者之和。
+- pan：左偏、右偏、居中输出左右声道比值正确。
+- mute/solo 与 `audible` 生效。
+- gain automation 随时间变化（例如 0→1 与 1→0 两点线性插值）；`pan` automation 同；首点前/末点后保持端点。
+- automation 与实际静态值同时存在时覆盖静态值。
+
+### FR-5 WAV 写出
+
+- `io::WavWriter`：`WavFormat { sampleRate, channels, bitsPerSample=16 }`；`serialize` 返回字节、`save` 写文件。
+- 44 字节 RIFF 头：`RIFF` + 文件长度、`WAVE`、`fmt `(PCM=1, channels, sampleRate, byteRate, blockAlign, bits=16)、`data` + 数据长度；小端 16-bit 交错 PCM。
+- 浮点 → int16：`round(x × 32767)` 并夹到 [-32768, 32767]。
+- 空工程（0 帧）输出只有 44 字节头。
+
+验收：
+- WAV 头字段逐字节正确（`RIFF`、`WAVE`、`fmt `、`data`、长度、byteRate、blockAlign）。
+- 已知浮点样本转 16-bit 的边界（−1、0、1、超范围夹取）。
+- 空结果 44 字节；有数据时文件长度 = 44 + frameCount × channels × 2。
+- `save` 写出的文件可被重新读回（头与数据长度一致）。
+
+### FR-6 CLI `render`
+
+- `daw_cli render <project.json> <out.wav>`：加载工程（含 v1 迁移提示）→ `buildRenderSnapshot` → `renderOffline(snapshot, {48000, 512})` → `WavWriter::save`；stdout 输出一行摘要（`rendered: sampleRate=<n> channels=<n> frames=<n> duration=<秒>s` 形式，具体字段在实现前确认）；失败 stderr `error: <message>`、退出码非 0、不写输出文件。
+- 参数个数错误退出码 2；未知 version / 非法工程 / 未知 instrument 报错。
+
+验收：
+- 合法工程 → 生成 WAV，头/长度正确；摘要行可断言。
+- 非法工程（未知 instrument、非法 JSON）→ 非 0、不写输出。
+- v1 JSON 输入 → stderr 迁移提示、正常渲染。
+- 空工程 → 44 字节 WAV。
+
+## 非功能需求
+
+- NFR-1 确定性：同输入同配置输出逐字节一致。
+- NFR-2 跨平台：Windows MinGW 与 Linux CI 构建、测试全过；遵守 `CLAUDE.md` 红线（实时路径无分配/锁/IO/异常；engine 不碰文件系统；依赖方向 engine/io → core，cli → 全部）。
+- NFR-3 测试：每条 FR 的验收有自动化测试；独立黑盒验收套件按 v0.3.0 更新（可选，若更新则在 PR 贴结果）。
+- NFR-4 依赖：不新增第三方依赖。
+- NFR-5 性能：渲染不要求实时，但 60 秒、8 轨、1000 音符的工程离线渲染在合理时间内（记录实际耗时，不设硬阈值）。
+- NFR-6 错误处理：未知 instrument、非法工程、非法配置明确报错，不产生半成品文件。
+
+## 约束与假设
+
+- 工程 PPQ 固定 960；采样率可通过 `RenderConfig.sampleRate` 指定（默认 48000），WAV 的 `sampleRate` 用渲染结果的采样率。
+- 控制事件在 v0.3.0 被忽略（不进入事件流）；`RenderEventKind` 与 `controller`/`value` 预留。
+- 只做 `builtin.synth`/`default` 一个预设；其他 preset 名在快照构建时报错。
+- 只输出立体声、16-bit PCM；不做软削波/限幅器。

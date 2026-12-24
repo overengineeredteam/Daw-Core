@@ -30,6 +30,16 @@
 | M-6 | 查询接口、命令 JSON、CLI（edit/show/notes/controls）、`testdata/midi/鸟之诗.mid` 往返 | v0.2.0 FR-4, FR-5, FR-8（`鸟之诗.mid` 往返部分） | M-1, M-4, M-5 | 完成 |
 | M-7 | 独立黑盒验收套件 `tests/acceptance/` 更新到 v2（人工编译运行，在 PR 贴结果） | v0.2.0 FR-8（`tests/acceptance/` 部分）, NFR-3 | M-6 | 完成 |
 
+## v0.3.0：离线引擎（草案）
+
+| 编号 | 任务 | 需求 | 依赖 | 状态 |
+|---|---|---|---|---|
+| E-1 | `engine` 模块与渲染快照：`RenderSnapshot`/`RenderTrack`/`RenderEvent`/`SynthPreset`、`buildRenderSnapshot`（速度/拍号归一化、轨道参数与 `audible`、instrument 解析、automation 过滤、音符展开/Clip 窗口裁剪、事件排序） | v0.3.0 FR-1 | — | 待开始 |
+| E-2 | `Renderer` 调度与离线渲染：`RenderConfig`、`prepare`（tick→sample、包络采样数、总帧数）、`renderBlock`（事件游标、`Voice` 池、合成、包络、低通）、`renderOffline` → `OfflineRenderResult` | v0.3.0 FR-2, FR-3 | E-1 | 待开始 |
+| E-3 | 混音与 automation 渲染：轨道 gain/pan/`audible`、balance law、gain/pan automation 按 sample 线性插值覆盖静态值 | v0.3.0 FR-4 | E-2 | 待开始 |
+| E-4 | `io::WavWriter` 与 CLI `render <project.json> <out.wav>` | v0.3.0 FR-5, FR-6 | E-2 | 待开始 |
+| E-5 | v0.3.0 验收测试：确定性、block size 无关、事件时序、混音、automation、Clip 窗口、空工程、WAV 头 | v0.3.0 NFR-1, NFR-3 | E-2, E-3, E-4 | 待开始 |
+
 ## 后续版本
 
 见 `docs/roadmap.md` 第 4 节阶段 1–8（1 离线引擎、2 实时播放、3 命令/查询入口完善、4 MIDI 语义补全、5 编辑增强、6 音频能力、7 效果与插件、8 Android 音频后端）。

@@ -9,6 +9,7 @@
 - `engine`：`Renderer` 调度与离线渲染（`renderer.hpp`/`renderer.cpp`）：`RenderConfig`、`Renderer`（`prepare`、`renderBlock`、`totalFrames()`、`ignoredNoteOns()`）、`OfflineRenderResult` 与 `renderOffline`；`TempoMap::framesForTick` 换算、`Voice` 池 64、正弦 + ADSR + 一阶低通、两级固定求和顺序、块大小无关与确定性。
 - `io`：`WavWriter`（`wav_writer.hpp`/`wav_writer.cpp`）：`WavFormat`、`serialize`/`save` 写 16-bit 立体声 PCM WAV（44 字节 RIFF 头、小端、格式/溢出校验、浮点转 int16 夹取与 `llround`）；不依赖 `engine`。
 - `cli`：新增 `render <project.json> <out.wav>`：`buildRenderSnapshot` → `renderOffline` → `WavWriter::save`，stdout 输出 `rendered: sampleRate=... channels=... frames=... duration=...s` 摘要行。
+- `engine`：`Renderer` 混音与 automation（`renderer.cpp`）：静态 `gain`/`pan`（balance law）与 `audible` 归零，`gain`/`pan` automation 按 sample 线性插值覆盖静态值（首点前/末点后保持、同 frame 保留最后一条、`gain` clamp ≥0 无上限、`pan` clamp [-1,1]），混音结果不限幅。
 
 ## v0.2.0 - 2026-12-24
 

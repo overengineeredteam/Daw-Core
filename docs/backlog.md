@@ -36,7 +36,7 @@
 |---|---|---|---|---|
 | E-1 | `engine` 模块与渲染快照：`RenderSnapshot`/`RenderTrack`/`RenderEvent`/`SynthPreset`、`buildRenderSnapshot`（速度/拍号归一化、轨道参数与 `audible`、instrument 解析、automation 过滤、音符展开/Clip 窗口裁剪、事件排序） | v0.3.0 FR-1 | — | 完成 |
 | E-2 | `Renderer` 调度与离线渲染：`RenderConfig`、`prepare`（tick→sample、包络采样数、总帧数）、`renderBlock`（事件游标、`Voice` 池、合成、包络、低通）、`renderOffline` → `OfflineRenderResult` | v0.3.0 FR-2（不涉混音的部分）, FR-3, NFR-2 | E-1 | 完成 |
-| E-3 | 混音与 automation 渲染：轨道 gain/pan/`audible`、balance law、gain/pan automation 按 sample 线性插值覆盖静态值 | v0.3.0 FR-2（多轨混音验收）, FR-4 | E-2 | 待开始 |
+| E-3 | 混音与 automation 渲染：轨道 gain/pan/`audible`、balance law、gain/pan automation 按 sample 线性插值覆盖静态值 | v0.3.0 FR-2（多轨混音验收）, FR-4 | E-2 | 完成 |
 | E-4 | `io::WavWriter` 与 CLI `render <project.json> <out.wav>` | v0.3.0 FR-5, FR-6, NFR-6 | E-2 | 完成 |
 | E-5 | v0.3.0 验收测试：确定性、block size 无关、事件时序、混音、automation、Clip 窗口、空工程、WAV 头；错误处理与性能（NFR-5/NFR-6 由跨任务实现满足、E-5 验收）；跨平台与依赖由 Linux CI、开发机验证与构建检查覆盖（NFR-2/NFR-4） | v0.3.0 NFR-1, NFR-3, NFR-5 | E-2, E-3, E-4 | 待开始 |
 

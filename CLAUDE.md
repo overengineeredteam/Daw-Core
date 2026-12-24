@@ -145,5 +145,5 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 - 2026-12-24：v0.3.0 的 `Renderer` 调度与离线渲染（#27）实现：`renderer.hpp/.cpp` 的 `RenderConfig`、`Renderer`（`prepare`、`renderBlock`、`totalFrames()`、`ignoredNoteOns()`）、`OfflineRenderResult`、`renderOffline`（`TempoMap::framesForTick`、稳定排序、Voice 池 64、包络/低通、固定两级求和、块大小无关）；测试 236 个。
 - 2026-12-25：v0.3.0 的 `io::WavWriter` 与 CLI `render`（#29）实现：`wav_writer.hpp/.cpp`（`WavFormat`、`serialize`/`save`、格式/溢出校验、16-bit PCM）、`cli` 的 `render <project.json> <out.wav>`（摘要行）；测试 250 个。
 - 2026-12-25：v0.3.0 的混音与 automation 渲染（#28）实现：`Renderer` 静态 `gain`/`pan`（balance law）、`audible` 归零、`gain`/`pan` automation 逐 sample 线性插值覆盖静态值（`AutomationCurve` 闭式求值、同 frame 去重、clamp、不限幅）；测试 261 个。
-- 2026-12-25：v0.3.0 的独立黑盒验收套件（#30）更新到 v0.3.0：`tests/acceptance/acceptance_test.cpp` 检查数 2288、0 失败，覆盖 `render` 示例、确定性、多段 tempo、v1 迁移、Clip 窗口、混音、automation、错误处理与性能（60 秒 8 轨 1000 音符 1133ms）。
+- 2026-12-25：v0.3.0 的独立黑盒验收套件（#30）更新到 v0.3.0：`tests/acceptance/acceptance_test.cpp` 检查数 2288、0 失败，覆盖 `render` 示例、确定性、多段 tempo、v1 迁移、Clip 窗口、混音、automation、错误处理与性能（60 秒 8 轨 1000 音符实测约 1.0–1.2 s，< 5 s 预算）。
 - v0.2.0 全部 Issue（#9–#15）完成；v0.3.0 离线引擎 Issue（#26–#30）全部完成；尚未实现：实时播放、Android 后端、UI。

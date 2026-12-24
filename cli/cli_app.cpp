@@ -2,16 +2,21 @@
 
 #include "daw/core/editor.hpp"
 #include "daw/core/query.hpp"
+#include "daw/engine/render_snapshot.hpp"
+#include "daw/engine/renderer.hpp"
 #include "daw/io/command_json.hpp"
 #include "daw/io/midi_importer.hpp"
 #include "daw/io/project_json.hpp"
 #include "daw/io/query_json.hpp"
 #include "daw/io/smf_reader.hpp"
+#include "daw/io/wav_writer.hpp"
 
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -37,7 +42,8 @@ void printUsage(std::ostream& out) {
         << "  daw_cli edit <project.json> <commands.json> <output.json>\n"
         << "  daw_cli show <project.json>\n"
         << "  daw_cli notes <project.json> <clipId>\n"
-        << "  daw_cli controls <project.json> <clipId>\n";
+        << "  daw_cli controls <project.json> <clipId>\n"
+        << "  daw_cli render <project.json> <out.wav>\n";
 }
 
 // Every command that reads a project goes through loadProject so the v1 migration notice
@@ -159,6 +165,27 @@ int printControls(const std::filesystem::path& inPath, const std::string& clipId
     return 0;
 }
 
+// The engine only sees a RenderSnapshot, so rendering a project is a straight pipeline:
+// project -> snapshot -> offline render -> WAV writer (docs/decisions/0002 decision 4).
+int renderProject(const std::filesystem::path& inPath, const std::filesystem::path& outPath) {
+    const daw::core::Project project = loadProject(inPath);
+    const daw::engine::RenderSnapshot snapshot = daw::engine::buildRenderSnapshot(project);
+    const daw::engine::OfflineRenderResult result =
+        daw::engine::renderOffline(snapshot, {48000, 512});
+    daw::io::WavWriter::save(
+        outPath, result.interleaved.data(), result.frameCount,
+        daw::io::WavFormat{result.sampleRate, result.channels, 16});
+
+    std::ostringstream duration;
+    duration << std::fixed << std::setprecision(3)
+             << static_cast<double>(result.frameCount) / static_cast<double>(result.sampleRate);
+    std::cout << "rendered: sampleRate=" << result.sampleRate
+              << " channels=" << result.channels
+              << " frames=" << result.frameCount
+              << " duration=" << duration.str() << "s\n";
+    return 0;
+}
+
 }  // namespace
 
 int run(int argc, char** argv) {
@@ -178,7 +205,8 @@ int run(int argc, char** argv) {
         expectedArgs = 3;
     }
     const bool known = command == "midi2json" || command == "json2midi" || command == "edit" ||
-                       command == "show" || command == "notes" || command == "controls";
+                       command == "show" || command == "notes" || command == "controls" ||
+                       command == "render";
     if (!known) {
         std::cerr << "unknown command: " << command << '\n';
         printUsage(std::cerr);
@@ -204,6 +232,9 @@ int run(int argc, char** argv) {
         }
         if (command == "notes") {
             return printNotes(pathFromUtf8(args[2]), args[3]);
+        }
+        if (command == "render") {
+            return renderProject(pathFromUtf8(args[2]), pathFromUtf8(args[3]));
         }
         return printControls(pathFromUtf8(args[2]), args[3]);
     } catch (const std::exception& error) {

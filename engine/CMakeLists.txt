@@ -1,5 +1,6 @@
 add_library(daw_engine STATIC
     src/click_track.cpp
+    src/playback.cpp
     src/renderer.cpp
     src/render_snapshot.cpp
     src/synth_preset.cpp

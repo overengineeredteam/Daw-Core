@@ -22,7 +22,7 @@
 
 理由：Windows 是当前开发环境；共享模式无需管理员权限；接口抽象让后续 Oboe 后端不改 engine/CLI 上层。
 
-被否方案：放进 `engine`（违反“平台 API 不进 engine”与依赖方向红线）；v0.4 一起做 Android/NDK（需要装 NDK，属全局依赖，且与实时逻辑正确性无关）。
+被否方案：放进 `engine`（违反架构红线 9：`platform` 只依赖标准库和 OS API、不依赖 core/engine/io，依赖方向不得反向）；v0.4 一起做 Android/NDK（需要装 NDK，属全局依赖，且与实时逻辑正确性无关）。
 
 ## 决策 3：走带/循环/节拍器是会话状态，不进 `Document`
 

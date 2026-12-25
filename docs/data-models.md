@@ -1115,7 +1115,7 @@ Windows 后端（`platform/src/audio_device_wasapi.cpp`，只在 Windows 编译�
 9. **节拍器**：`metronomeEnabled_` 为 true 时，对每段刚渲染好的缓冲（在渲染器输出之后）调用 `active_->click.mix(段缓冲指针, 段帧数, 段绝对起始帧)`；叠加直接相加、不做限幅（超过 ±1 的部分由设备/系统混音器削波）。
 10. **更新位置**：`positionFrames_ = 本块结束位置`（块级位置，不是逐样本精确报告）。
 
-`play()` / `stop()` / `locateFrame()` 只写原子量并立即返回；它们的效果在下一次 `render` 的块边界体现（`playing()`/`finished()`/`positionFrames()` 反映的是最近一次 `render` 之后的状态）。`playRequested_` 与 `stopRequested_` 两个请求标志由控制线程写、音频线程在块边界 `exchange(false)` 取走：两者同时为 true（控制线程在极短时间内先后调用 `stop` 与 `play`）时，第 3 步先消费停止、第 4 步再消费播放，结果取决于调用顺序，这是允许的。
+`play()` / `stop()` / `locateFrame()` 只写原子量并立即返回；它们的效果在下一次 `render` 的块边界体现（`playing()`/`finished()`/`positionFrames()` 反映的是最近一次 `render` 之后的状态）。`playRequested_` 与 `stopRequested_` 两个请求标志由控制线程写、音频线程在块边界 `exchange(false)` 取走：正常单线程调用时 `play()` 与 `stop()` 互相清掉对方的请求标志，两者不会同时为 true；若两个线程并发调用 `play()` 与 `stop()` 导致块边界看到两者同时为 true，第 3 步先消费停止、第 4 步再消费播放，结果取决于调用顺序，这是允许的。
 
 ### 10.5 `ClickTrack`（节拍器）
 

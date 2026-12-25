@@ -4,7 +4,10 @@
 #include "daw/core/query.hpp"
 #include "daw/io/query_json.hpp"
 
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -51,6 +54,62 @@ Project makeProject() {
     project.tracks = {piano};
     project.nextId = 12;
     return project;
+}
+
+// Second track with IDs that sort before the first track's IDs and content stored out of
+// canonical order, so list_tracks output shows the canonical sorting done by core::query.
+Project makeMultiProject() {
+    Project project = makeProject();
+
+    Track drums;
+    drums.id = "t0";
+    drums.name = "Drums";
+    drums.channel = 9;
+    drums.gain = 0.75;
+    drums.pan = 0.5;
+    drums.solo = true;
+    drums.instrument = Instrument{"builtin.drum", "kit"};
+    Clip first;
+    first.id = "c0";
+    first.startTick = 0;
+    first.lengthTicks = 480;
+    first.notes = {
+        Note{"n2", 64, 80, 9, 240, 120},
+        Note{"n1", 36, 100, 9, 0, 120},
+    };
+    first.controlEvents = {
+        ControlEvent{"e14", 100, ControlEventType::ControlChange, 9, 64, 127, 0},
+        ControlEvent{"e13", 0, ControlEventType::ProgramChange, 9, 0, 0, 0},
+    };
+    Clip second;
+    second.id = "c1";
+    second.startTick = 960;
+    second.lengthTicks = 240;
+    drums.clips = {second, first};
+    drums.automation = {
+        AutomationLane{"a20", "pan", {{960, 0.25}, {0, -0.25}}},
+        AutomationLane{"a21", "gain", {{480, 0.5}, {0, 0.75}}},
+    };
+    project.tracks.push_back(drums);
+    return project;
+}
+
+std::string wrapQueries(std::string_view queries, std::string_view extraTopLevel = "") {
+    return "{\"schema\":1" + std::string(extraTopLevel) + ",\"queries\":[" +
+           std::string(queries) + "]}";
+}
+
+std::string queryError(std::string_view json, const Project& project = makeProject()) {
+    try {
+        (void)QueryJson::run(project, json);
+    } catch (const QueryJsonError& error) {
+        return error.what();
+    }
+    return {};
+}
+
+bool hasPrefix(const std::string& text, std::string_view prefix) {
+    return text.compare(0, prefix.size(), prefix) == 0;
 }
 
 }  // namespace
@@ -107,3 +166,290 @@ TEST_CASE(queryJsonEmptyContainers) {
           R"({"id":"","name":"","channel":0,"gain":1.0,"pan":0.0,"mute":false,"solo":false,"route":"master",)"
           R"("instrument":{"id":"builtin.synth","preset":"default"},"clips":[],"automation":[]})");
 }
+
+TEST_CASE(queryJsonSummaryFormatsCountsInFixedKeyOrder) {
+    CHECK(QueryJson::summary(summarizeProject(makeProject())) ==
+          R"({"ppq":960,"tracks":1,"clips":1,"notes":2,"controlEvents":5})");
+    CHECK(QueryJson::summary(summarizeProject(makeMultiProject())) ==
+          R"({"ppq":960,"tracks":2,"clips":3,"notes":4,"controlEvents":7})");
+    CHECK(QueryJson::summary(ProjectSummary{}) ==
+          R"({"ppq":0,"tracks":0,"clips":0,"notes":0,"controlEvents":0})");
+    // ppq comes from summary.ppq, not from a hard-coded constant.
+    CHECK(QueryJson::summary(ProjectSummary{480, 2, 3, 4, 5}) ==
+          R"({"ppq":480,"tracks":2,"clips":3,"notes":4,"controlEvents":5})");
+}
+
+TEST_CASE(queryJsonTracksFormatsTrackArrayInProjectOrder) {
+    CHECK(QueryJson::tracks({}) == "[]");
+    const std::vector<Track> tracks = listTracks(makeMultiProject());
+    CHECK(tracks.size() == 2U);
+    CHECK(QueryJson::tracks(tracks) ==
+          "[" +
+          QueryJson::track(tracks[0]) + "," + QueryJson::track(tracks[1]) + "]");
+    CHECK(QueryJson::tracks(tracks) ==
+          R"([{"id":"t1","name":"Piano","channel":1,"gain":0.5,"pan":-0.25,"mute":true,"solo":false,"route":"master",)"
+          R"("instrument":{"id":"builtin.synth","preset":"lead"},"clips":[{"id":"c2","startTick":100,"lengthTicks":1000,)"
+          R"("notes":[{"id":"n3","pitch":60,"velocity":100,"channel":1,"startTick":0,"durationTicks":240},)"
+          R"({"id":"n4","pitch":64,"velocity":90,"channel":1,"startTick":240,"durationTicks":120}],)"
+          R"("controlEvents":[)"
+          R"({"id":"e5","tick":0,"type":"control_change","channel":1,"number":7,"value":100},)"
+          R"({"id":"e6","tick":10,"type":"program_change","channel":1,"program":3},)"
+          R"({"id":"e7","tick":20,"type":"pitch_bend","channel":1,"value":8192},)"
+          R"({"id":"e8","tick":30,"type":"poly_pressure","channel":1,"number":60,"value":10},)"
+          R"({"id":"e9","tick":40,"type":"channel_pressure","channel":1,"value":20}]}],)"
+          R"("automation":[{"id":"a10","parameter":"gain","points":[{"tick":0,"value":1.0},{"tick":480,"value":0.5}]},)"
+          R"({"id":"a11","parameter":"pan","points":[{"tick":0,"value":-0.5}]}]},)"
+          R"({"id":"t0","name":"Drums","channel":9,"gain":0.75,"pan":0.5,"mute":false,"solo":true,"route":"master",)"
+          R"("instrument":{"id":"builtin.drum","preset":"kit"},"clips":[)"
+          R"({"id":"c1","startTick":960,"lengthTicks":240,"notes":[],"controlEvents":[]},)"
+          R"({"id":"c0","startTick":0,"lengthTicks":480,)"
+          R"("notes":[{"id":"n1","pitch":36,"velocity":100,"channel":9,"startTick":0,"durationTicks":120},)"
+          R"({"id":"n2","pitch":64,"velocity":80,"channel":9,"startTick":240,"durationTicks":120}],)"
+          R"("controlEvents":[{"id":"e13","tick":0,"type":"program_change","channel":9,"program":0},)"
+          R"({"id":"e14","tick":100,"type":"control_change","channel":9,"number":64,"value":127}]}],)"
+          R"("automation":[{"id":"a21","parameter":"gain","points":[{"tick":0,"value":0.75},{"tick":480,"value":0.5}]},)"
+          R"({"id":"a20","parameter":"pan","points":[{"tick":0,"value":-0.25},{"tick":960,"value":0.25}]}]}])");
+}
+
+TEST_CASE(queryJsonAutomationFormatsLaneArrayInParameterOrder) {
+    CHECK(QueryJson::automation({}) == "[]");
+    const Project project = makeMultiProject();
+    const auto lanes = *automationOfTrack(project, "t0");
+    CHECK(lanes.size() == 2U);
+    CHECK(lanes[0].parameter == "gain");
+    CHECK(lanes[1].parameter == "pan");
+    CHECK(QueryJson::automation(lanes) ==
+          R"([{"id":"a21","parameter":"gain","points":[{"tick":0,"value":0.75},{"tick":480,"value":0.5}]},)"
+          R"({"id":"a20","parameter":"pan","points":[{"tick":0,"value":-0.25},{"tick":960,"value":0.25}]}])");
+    CHECK(QueryJson::automation(*automationOfTrack(project, "t1")) ==
+          R"([{"id":"a10","parameter":"gain","points":[{"tick":0,"value":1.0},{"tick":480,"value":0.5}]},)"
+          R"({"id":"a11","parameter":"pan","points":[{"tick":0,"value":-0.5}]}])");
+    CHECK(QueryJson::automation({}) == "[]");
+}
+
+TEST_CASE(queryJsonRunAllEightOpsMatchDirectQueryOutput) {
+    static_assert(std::is_base_of_v<std::runtime_error, QueryJsonError>);
+    const Project project = makeMultiProject();
+
+    const std::string allQueries = R"(
+        {"op":"get_project_summary"},
+        {"op":"list_tracks"},
+        {"op":"get_track","args":{"trackId":"t0"}},
+        {"op":"get_clip","args":{"clipId":"c0"}},
+        {"op":"get_clip_notes","args":{"clipId":"c0"}},
+        {"op":"get_clip_control_events","args":{"clipId":"c0"}},
+        {"op":"get_track_automation","args":{"trackId":"t0"}},
+        {"op":"get_timeline"}
+    )";
+    const std::string expected =
+        "[" + QueryJson::summary(summarizeProject(project)) + "," +
+        QueryJson::tracks(listTracks(project)) + "," +
+        QueryJson::track(*findTrack(project, "t0")) + "," +
+        QueryJson::clip(*findClip(project, "c0")) + "," +
+        QueryJson::notes(*notesOfClip(project, "c0")) + "," +
+        QueryJson::controlEvents(*controlEventsOfClip(project, "c0")) + "," +
+        QueryJson::automation(*automationOfTrack(project, "t0")) + "," +
+        QueryJson::timeline(timelineOf(project)) + "]";
+
+    const std::string actual = QueryJson::run(project, wrapQueries(allQueries));
+    CHECK(actual == expected);
+    // The direct shapes agree in content.
+    CHECK(actual.find(QueryJson::track(*findTrack(project, "t0"))) != std::string::npos);
+    CHECK(actual.find(R"("clips":3,"notes":4,"controlEvents":7)") != std::string::npos);
+
+    // Empty queries -> [], and omitted/empty args are equivalent.
+    CHECK(QueryJson::run(project, R"({"schema":1,"queries":[]})") == "[]");
+    CHECK(QueryJson::run(project,
+                         R"({"schema":1,"queries":[{"op":"get_project_summary","args":{}}]})") ==
+          "[" + QueryJson::summary(summarizeProject(project)) + "]");
+
+    // A second run on the same project is byte-identical.
+    const std::string queryFile = wrapQueries(allQueries);
+    CHECK(QueryJson::run(project, queryFile) == actual);
+}
+
+TEST_CASE(queryJsonRunReturnsResultsInQueryOrder) {
+    const Project project = makeProject();
+    const std::string queries = R"(
+        {"op":"get_timeline"},
+        {"op":"get_clip_notes","args":{"clipId":"c2"}},
+        {"op":"get_project_summary"}
+    )";
+    const std::string expected =
+        "[" + QueryJson::timeline(timelineOf(project)) + "," +
+        QueryJson::notes(*notesOfClip(project, "c2")) + "," +
+        QueryJson::summary(summarizeProject(project)) + "]";
+    CHECK(QueryJson::run(project, wrapQueries(queries)) == expected);
+}
+
+TEST_CASE(queryJsonRunDoesNotModifyProject) {
+    const Project project = makeMultiProject();
+    const Project snapshot = project;
+    (void)QueryJson::run(project, wrapQueries(R"(
+        {"op":"get_project_summary"},
+        {"op":"list_tracks"},
+        {"op":"get_track","args":{"trackId":"t1"}},
+        {"op":"get_clip","args":{"clipId":"c2"}},
+        {"op":"get_clip_notes","args":{"clipId":"c2"}},
+        {"op":"get_clip_control_events","args":{"clipId":"c2"}},
+        {"op":"get_track_automation","args":{"trackId":"t1"}},
+        {"op":"get_timeline"}
+    )"));
+    CHECK(project == snapshot);
+}
+
+TEST_CASE(queryJsonRunIgnoresUnknownTopLevelAndQueryFields) {
+    const Project project = makeProject();
+    const std::string json =
+        R"({"schema":1,"baseVersion":7,"queries":[{"op":"get_project_summary","futureField":true},)"
+        R"({"op":"get_track","args":{"trackId":"t1","futureArg":42}}]})";
+    CHECK(QueryJson::run(project, json) ==
+          "[" + QueryJson::summary(summarizeProject(project)) + "," +
+          QueryJson::track(*findTrack(project, "t1")) + "]");
+}
+
+namespace {
+
+void expectQueryParseError(std::string_view json, const char* keyword, const char* label) {
+    const std::string message = queryError(json);
+    if (message.empty()) {
+        throw Failure(std::string("expected QueryJsonError for: ") + label);
+    }
+    if (!hasPrefix(message, "Query JSON: ")) {
+        throw Failure(std::string("missing 'Query JSON: ' prefix for: ") + label + " -> " + message);
+    }
+    if (message.find(keyword) == std::string::npos) {
+        throw Failure(std::string("missing '") + keyword + "' for: " + label + " -> " + message);
+    }
+}
+
+}  // namespace
+
+TEST_CASE(queryJsonRunRejectsBadEnvelope) {
+    expectQueryParseError("{ not json", "invalid JSON", "invalid JSON");
+    expectQueryParseError("", "invalid JSON", "empty input");
+    expectQueryParseError("[]", "root must be an object", "root array");
+    expectQueryParseError("null", "root must be an object", "root null");
+    expectQueryParseError(R"({"queries":[]})", "schema is required", "missing schema");
+    expectQueryParseError(R"({"schema":0,"queries":[]})", "unsupported schema 0", "schema zero");
+    expectQueryParseError(R"({"schema":2,"queries":[]})", "unsupported schema 2", "schema two");
+    expectQueryParseError(R"({"schema":-1,"queries":[]})", "unsupported schema -1", "schema negative");
+    expectQueryParseError(R"({"schema":1.0,"queries":[]})", "schema must be the integer 1",
+                          "schema float");
+    expectQueryParseError(R"({"schema":"1","queries":[]})", "schema must be the integer 1",
+                          "schema string");
+    expectQueryParseError(R"({"schema":null,"queries":[]})", "schema must be the integer 1",
+                          "schema null");
+    expectQueryParseError(R"({"schema":true,"queries":[]})", "schema must be the integer 1",
+                          "schema bool");
+    expectQueryParseError(R"({"schema":1})", "queries is required", "missing queries");
+    expectQueryParseError(R"({"schema":1,"queries":{}})", "queries must be an array",
+                          "queries object");
+    expectQueryParseError(R"({"schema":1,"queries":"x"})", "queries must be an array",
+                          "queries string");
+    expectQueryParseError(R"({"schema":1,"queries":null})", "queries must be an array",
+                          "queries null");
+    // Envelope errors are reported before any query item is examined.
+    expectQueryParseError(R"({"schema":2,"queries":[{"op":"bogus"}]})", "unsupported schema 2",
+                          "schema checked before queries");
+}
+
+TEST_CASE(queryJsonRunRejectsBadQueryItems) {
+    expectQueryParseError(wrapQueries("[]"), "queries[0] must be an object", "item array");
+    expectQueryParseError(wrapQueries(R"("get_project_summary")"), "queries[0] must be an object",
+                          "item string");
+    expectQueryParseError(wrapQueries("1"), "queries[0] must be an object", "item number");
+    expectQueryParseError(wrapQueries("null"), "queries[0] must be an object", "item null");
+    expectQueryParseError(wrapQueries(R"({"op":"get_project_summary"}, 5)"),
+                          "queries[1] must be an object", "second item not object");
+    expectQueryParseError(wrapQueries(R"({"args":{}})"), "queries[0].op is required",
+                          "missing op");
+    expectQueryParseError(wrapQueries(R"({"op":5})"), "queries[0].op must be a string",
+                          "non-string op");
+    expectQueryParseError(wrapQueries(R"({"op":null,"args":{"trackId":"t1"}})"),
+                          "queries[0].op must be a string", "null op");
+    expectQueryParseError(wrapQueries(R"({"op":"rename_track","args":{"trackId":"t1"}})"),
+                          "unknown query op: rename_track", "unknown op");
+    expectQueryParseError(wrapQueries(R"({"op":"rename_track","args":{"trackId":"t1"}})"),
+                          "queries[0].op", "unknown op context");
+    // Unknown op is reported before args are inspected.
+    expectQueryParseError(wrapQueries(R"({"op":"rename_track","args":[]})"),
+                          "unknown query op: rename_track", "unknown op before bad args");
+    expectQueryParseError(wrapQueries(R"({"op":"","args":{}})"), "unknown query op:",
+                          "empty op");
+    expectQueryParseError(wrapQueries(R"({"op":"Get_Project_Summary"})"),
+                          "unknown query op: Get_Project_Summary", "op is case-sensitive");
+    expectQueryParseError(wrapQueries(R"({"op":"get_project_summary","args":[]})"),
+                          "queries[0].args must be an object", "args array");
+    expectQueryParseError(wrapQueries(R"({"op":"get_project_summary","args":null})"),
+                          "queries[0].args must be an object", "args null");
+    expectQueryParseError(wrapQueries(R"({"op":"get_project_summary","args":"x"})"),
+                          "queries[0].args must be an object", "args string");
+    expectQueryParseError(wrapQueries(R"({"op":"get_project_summary","args":1})"),
+                          "queries[0].args must be an object", "args number");
+    expectQueryParseError(wrapQueries(R"({"op":"list_tracks"},{"op":"get_track","args":[]})"),
+                          "queries[1].args must be an object", "second item bad args");
+}
+
+TEST_CASE(queryJsonRunRejectsMissingOrWrongTypedIdArgs) {
+    expectQueryParseError(wrapQueries(R"({"op":"get_track"})"),
+                          "queries[0].args.trackId is required", "get_track missing trackId");
+    expectQueryParseError(wrapQueries(R"({"op":"get_track","args":{}})"),
+                          "queries[0].args.trackId is required", "get_track empty args");
+    expectQueryParseError(wrapQueries(R"({"op":"get_track","args":{"trackId":1}})"),
+                          "queries[0].args.trackId must be a string", "get_track non-string trackId");
+    expectQueryParseError(wrapQueries(R"({"op":"get_track_automation"})"),
+                          "queries[0].args.trackId is required",
+                          "get_track_automation missing trackId");
+    expectQueryParseError(wrapQueries(R"({"op":"get_track_automation","args":{"trackId":null}})"),
+                          "queries[0].args.trackId must be a string",
+                          "get_track_automation null trackId");
+    expectQueryParseError(wrapQueries(R"({"op":"get_clip"})"),
+                          "queries[0].args.clipId is required", "get_clip missing clipId");
+    expectQueryParseError(wrapQueries(R"({"op":"get_clip_notes","args":{}})"),
+                          "queries[0].args.clipId is required", "get_clip_notes missing clipId");
+    expectQueryParseError(wrapQueries(R"({"op":"get_clip_notes","args":{"clipId":7}})"),
+                          "queries[0].args.clipId must be a string",
+                          "get_clip_notes non-string clipId");
+    expectQueryParseError(wrapQueries(R"({"op":"get_clip_control_events","args":{"clipId":true}})"),
+                          "queries[0].args.clipId must be a string",
+                          "get_clip_control_events non-string clipId");
+    expectQueryParseError(wrapQueries(R"({"op":"get_clip","args":{"clipId":[]}})"),
+                          "queries[0].args.clipId must be a string", "get_clip array clipId");
+    // Wrong-typed args are reported before ID lookup.
+    expectQueryParseError(
+        wrapQueries(R"({"op":"get_track","args":{"trackId":"t1"}},)"
+                    R"({"op":"get_clip","args":{"clipId":false}})"),
+        "queries[1].args.clipId must be a string", "args checked before missing ID");
+    expectQueryParseError(
+        wrapQueries(R"({"op":"get_track","args":{"trackId":"missing"}},)"
+                    R"({"op":"get_clip","args":{"clipId":"missing"}})"),
+        "Query JSON: track 'missing' does not exist", "unknown ID before later item");
+}
+
+TEST_CASE(queryJsonRunRejectsUnknownIds) {
+    expectQueryParseError(wrapQueries(R"({"op":"get_track","args":{"trackId":"nope"}})"),
+                          "Query JSON: track 'nope' does not exist", "get_track unknown id");
+    expectQueryParseError(wrapQueries(R"({"op":"get_track_automation","args":{"trackId":"c2"}})"),
+                          "Query JSON: track 'c2' does not exist",
+                          "get_track_automation unknown track id");
+    expectQueryParseError(wrapQueries(R"({"op":"get_clip","args":{"clipId":"nope"}})"),
+                          "Query JSON: clip 'nope' does not exist", "get_clip unknown id");
+    expectQueryParseError(wrapQueries(R"({"op":"get_clip_notes","args":{"clipId":"t1"}})"),
+                          "Query JSON: clip 't1' does not exist", "get_clip_notes unknown id");
+    expectQueryParseError(
+        wrapQueries(R"({"op":"get_clip_control_events","args":{"clipId":"missing"}})"),
+        "Query JSON: clip 'missing' does not exist", "get_clip_control_events unknown id");
+    // Unknown IDs use the exact message shape (no category confusion).
+    CHECK(queryError(wrapQueries(R"({"op":"get_clip","args":{"clipId":"x"}})")) ==
+          "Query JSON: clip 'x' does not exist");
+    CHECK(queryError(wrapQueries(R"({"op":"get_track","args":{"trackId":"x"}})")) ==
+          "Query JSON: track 'x' does not exist");
+    // No partial results: an earlier good query does not hide a later failure.
+    expectQueryParseError(wrapQueries(R"({"op":"get_project_summary"},)"),
+                          "invalid JSON", "trailing comma is invalid JSON");
+    expectQueryParseError(
+        wrapQueries(R"({"op":"list_tracks"},{"op":"get_clip","args":{"clipId":"missing"}})"),
+        "clip 'missing' does not exist", "failure after a valid query");
+}
+

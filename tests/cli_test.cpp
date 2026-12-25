@@ -2,6 +2,8 @@
 #include "smf_builder.hpp"
 #include "test_framework.hpp"
 
+#include "platform/fake_audio_device.hpp"
+
 #include "daw/core/document.hpp"
 #include "daw/core/editor.hpp"
 #include "daw/core/query.hpp"
@@ -1349,14 +1351,22 @@ TEST_CASE(cliSessionErrorsKeepSessionAlive) {
                                "status\n";
     const SessionRun run = runSessionText(makeSessionProject(), script);
     CHECK(run.exitCode == 0);
-    CHECK(run.factoryCalls == 0);
+    // Q-4: play now calls the factory (which throws in this test). stop/loop/metronome
+    // are handled by the session, so their outputs move from err to out.
+    CHECK(run.factoryCalls == 1);
     CHECK(run.outText ==
           "undo: nothing to undo\n"
           "redo: nothing to redo\n"
+          "not playing\n"
+          "loop: on 0..1920\n"
+          "loop: off\n"
+          "loop: off\n"
+          "metronome: on\n"
+          "metronome: on\n"
           "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
-          "playback: inactive loop=off metronome=off\n");
+          "playback: inactive loop=off metronome=on\n");
     const std::vector<std::string> errLines = linesOf(run.errText);
-    CHECK(errLines.size() == 18U);
+    CHECK(errLines.size() == 12U);
     CHECK(errLines[0] == "error: unknown command: bogus");
     CHECK(errLines[1] == "error: unknown command: bogus");
     CHECK(errLines[2] == "error: batch requires a commands file");
@@ -1368,13 +1378,7 @@ TEST_CASE(cliSessionErrorsKeepSessionAlive) {
     CHECK(errLines[8] == "error: controls requires a clip id");
     CHECK(errLines[9] == "error: automation requires a track id");
     CHECK(errLines[10] == "error: save requires a path");
-    CHECK(errLines[11] == "error: unknown command: play");
-    CHECK(errLines[12] == "error: unknown command: stop");
-    CHECK(errLines[13] == "error: unknown command: loop");
-    CHECK(errLines[14] == "error: unknown command: loop");
-    CHECK(errLines[15] == "error: unknown command: loop");
-    CHECK(errLines[16] == "error: unknown command: metronome");
-    CHECK(errLines[17] == "error: unknown command: metronome");
+    CHECK(errLines[11] == "error: unexpected device");
 }
 
 TEST_CASE(cliSessionQueriesMatchTopLevelCommands) {
@@ -1519,3 +1523,590 @@ TEST_CASE(cliSessionUsageErrorsAndMigrationNotice) {
     CHECK(err.str() == kMigrationNotice);
     CHECK(out.str() == "ppq=960 tracks=1 clips=1 notes=1 controlEvents=0\n");
 }
+
+
+// ---------------------------------------------------------------------------------------
+// Session playback commands (docs/requirements.md v0.5.0 FR-5, docs/data-models.md 11.5).
+// Every test drives runSession with a FakeDevice factory: no real audio device is opened.
+// ---------------------------------------------------------------------------------------
+
+namespace {
+
+// Records lifecycle counts outside the device object: runSession destroys a device when
+// the session stops, so counters on the FakeDevice are unreadable afterwards.
+struct DeviceStats {
+    int startCalls = 0;
+    int stopCalls = 0;
+};
+
+// Wraps a FakeDevice configured as AudioDeviceInfo{48000, 2, 1056}: bufferFrames == 0
+// would make RenderConfig.blockSize == 0. Start/stop counts go into DeviceStats, which
+// outlives the device.
+class CountingFakeDevice final : public daw::platform::AudioDevice {
+public:
+    CountingFakeDevice(daw::test::FakeDevice* inner, DeviceStats* stats)
+        : inner_(inner), stats_(stats) {}
+    daw::platform::AudioDeviceInfo info() const noexcept override { return inner_->info(); }
+    bool running() const noexcept override { return inner_->running(); }
+    void start(daw::platform::AudioRenderCallback callback, void* context) override {
+        inner_->start(callback, context);
+        ++stats_->startCalls;
+    }
+    void stop() noexcept override {
+        ++stats_->stopCalls;
+        inner_->stop();
+    }
+
+private:
+    std::unique_ptr<daw::test::FakeDevice> inner_;
+    DeviceStats* stats_;
+};
+
+// Every play creates a fresh FakeDevice(48000, 2, 1056); the raw pointer is kept so tests
+// can pump the device the session is currently driving (valid only while it is active).
+// `results` scripts one factory outcome per call ("device" | "throw" | "null"); entries
+// beyond the list default to "device".
+struct PlaybackDeviceFactory {
+    std::vector<daw::test::FakeDevice*> devices;  // valid while the owning device is alive
+    std::vector<DeviceStats> stats;               // one per created device, outlives it
+    std::vector<std::string> results;
+    std::string throwMessage = "no audio backend";
+    int calls = 0;
+
+    daw::cli::AudioDeviceFactory make() {
+        return [this]() -> std::unique_ptr<daw::platform::AudioDevice> {
+            const std::size_t index = static_cast<std::size_t>(calls++);
+            const std::string mode = index < results.size() ? results[index] : "device";
+            if (mode == "throw") throw std::runtime_error(throwMessage);
+            if (mode == "null") return nullptr;
+            stats.emplace_back();
+            auto* raw = new daw::test::FakeDevice(daw::platform::AudioDeviceInfo{48000, 2, 1056});
+            devices.push_back(raw);
+            return std::make_unique<CountingFakeDevice>(raw, &stats.back());
+        };
+    }
+
+    daw::test::FakeDevice* latest() const { return devices.back(); }
+    const DeviceStats& latestStats() const { return stats.back(); }
+};
+
+// Output stream buffer that captures everything written so far.
+class CapturingOutBuf : public std::streambuf {
+public:
+    explicit CapturingOutBuf(std::string* sink) : sink_(sink) {}
+
+protected:
+    int overflow(int ch) override {
+        if (ch == traits_type::eof()) return traits_type::not_eof(ch);
+        sink_->push_back(static_cast<char>(ch));
+        return ch;
+    }
+    std::streamsize xsputn(const char* data, std::streamsize count) override {
+        sink_->append(data, static_cast<std::size_t>(count));
+        return count;
+    }
+    int sync() override { return 0; }
+
+private:
+    std::string* sink_;
+};
+
+// Input stream buffer: invokes onLine(index) right before script line `index` is handed
+// out (index == number of lines at EOF). By then the session has finished writing the
+// previous command's output, so the out/err sinks are complete up to that command.
+class SteppingInBuf : public std::streambuf {
+public:
+    SteppingInBuf(std::string script, std::function<void(std::size_t)> onLine)
+        : script_(std::move(script)), onLine_(std::move(onLine)) {}
+
+protected:
+    int underflow() override {
+        onLine_(nextIndex_++);
+        if (pos_ >= script_.size()) return traits_type::eof();
+        const std::size_t newline = script_.find('\n', pos_);
+        const std::size_t end = newline == std::string::npos ? script_.size() : newline;
+        line_ = script_.substr(pos_, end - pos_) + "\n";
+        pos_ = newline == std::string::npos ? script_.size() : newline + 1;
+        setg(line_.data(), line_.data(), line_.data() + line_.size());
+        return traits_type::to_int_type(*gptr());
+    }
+
+private:
+    std::string script_;
+    std::function<void(std::size_t)> onLine_;
+    std::size_t pos_ = 0;
+    std::size_t nextIndex_ = 0;
+    std::string line_;
+};
+
+std::size_t countScriptLines(const std::string& script) {
+    std::size_t count = 0;
+    for (const char c : script) {
+        if (c == '\n') ++count;
+    }
+    return count;
+}
+
+struct PlaybackRun {
+    int exitCode = -1;
+    std::string outText;
+    std::string errText;
+};
+
+// Runs `script` against `project` with the FakeDevice factory. `beforeLine(index)` runs
+// before script line `index` is read, with outText/errText holding all output produced so
+// far (index == number of script lines runs at EOF). It may pump the active FakeDevice.
+PlaybackRun runPlayback(const daw::core::Project& project, const std::string& script,
+                        const daw::cli::AudioDeviceFactory& deviceFactory,
+                        const std::function<void(std::size_t, std::string&, std::string&)>&
+                            beforeLine = {}) {
+    daw::core::Editor editor(project);
+    std::string outText;
+    std::string errText;
+    const std::size_t lines = countScriptLines(script);
+    SteppingInBuf inBuf(script, [&](std::size_t index) {
+        if (index <= lines && beforeLine) beforeLine(index, outText, errText);
+    });
+    CapturingOutBuf outBuf(&outText);
+    CapturingOutBuf errBuf(&errText);
+    std::istream in(&inBuf);
+    std::ostream out(&outBuf);
+    std::ostream err(&errBuf);
+    PlaybackRun run;
+    run.exitCode = daw::cli::runSession(editor, in, out, err, deviceFactory);
+    run.outText = std::move(outText);
+    run.errText = std::move(errText);
+    return run;
+}
+
+daw::core::Project makePlaybackProject() {
+    return makeRenderExampleProject();  // 14400 frames at 48000 Hz
+}
+
+// Writes a commands file with the given baseVersion and one command.
+std::filesystem::path writePlaybackBatch(const std::filesystem::path& dir, const char* name,
+                                         int baseVersion, const std::string& commandJson) {
+    const auto path = dir / name;
+    writeText(path, R"({"schema":1,"baseVersion":)" + std::to_string(baseVersion) +
+                        R"(,"commands":[)" + commandJson + "]}");
+    return path;
+}
+
+}  // namespace
+
+TEST_CASE(cliSessionPlayStartsAndStops) {
+    PlaybackDeviceFactory factory;
+    const PlaybackRun run = runPlayback(makePlaybackProject(),
+                                       "play\n"
+                                       "status\n"
+                                       "stop\n"
+                                       "stop\n"
+                                       "status\n",
+                                       factory.make());
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(factory.calls == 1);
+    CHECK(factory.devices.size() == 1U);
+    CHECK(run.outText ==
+          "playing: frames=14400 sampleRate=48000\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: active position=0/14400 frames loop=off metronome=off\n"
+          "stopped\n"
+          "not playing\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: inactive loop=off metronome=off\n");
+    CHECK(factory.stats.size() == 1U);
+    CHECK(factory.latestStats().startCalls == 1);
+    CHECK(factory.latestStats().stopCalls == 1);
+}
+
+TEST_CASE(cliSessionPlayTwiceReportsAlreadyPlaying) {
+    PlaybackDeviceFactory factory;
+    const PlaybackRun run = runPlayback(makePlaybackProject(),
+                                       "play\n"
+                                       "play\n"
+                                       "status\n",
+                                       factory.make());
+    CHECK(run.exitCode == 0);
+    CHECK(factory.calls == 1);
+    CHECK(run.outText ==
+          "playing: frames=14400 sampleRate=48000\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: active position=0/14400 frames loop=off metronome=off\n");
+    CHECK(run.errText == "error: already playing\n");
+}
+
+TEST_CASE(cliSessionFinishedPlaybackRestartsOnNewDevice) {
+    PlaybackDeviceFactory factory;
+    // Lines: 0 play, 1 status, 2 play (finished), 3 status. Pump 14 times before line 1
+    // so status and the second play both see the finished session.
+    const PlaybackRun run = runPlayback(
+        makePlaybackProject(),
+        "play\n"
+        "status\n"
+        "play\n"
+        "status\n",
+        factory.make(),
+        [&](std::size_t index, std::string&, std::string&) {
+            if (index != 1) return;
+            CHECK(factory.devices.size() == 1U);
+            for (int i = 0; i < 14; ++i) factory.latest()->pump();
+            CHECK(factory.latest()->callbackCount() == 14);
+        });
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(factory.calls == 2);
+    CHECK(factory.devices.size() == 2U);
+    CHECK(factory.stats[0].stopCalls == 1);
+    CHECK(factory.stats[1].startCalls == 1);
+    CHECK(run.outText ==
+          "playing: frames=14400 sampleRate=48000\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: active position=14400/14400 frames finished loop=off metronome=off\n"
+          "playing: frames=14400 sampleRate=48000\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: active position=0/14400 frames loop=off metronome=off\n");
+}
+
+TEST_CASE(cliSessionFinishedRestartStopsOldDeviceWhenNewFactoryThrows) {
+    PlaybackDeviceFactory factory;
+    factory.results = {"device", "throw"};
+    factory.throwMessage = "no audio backend";
+    const PlaybackRun run = runPlayback(
+        makePlaybackProject(),
+        "play\n"
+        "play\n"
+        "status\n",
+        factory.make(),
+        [&](std::size_t index, std::string&, std::string&) {
+            if (index != 1) return;
+            for (int i = 0; i < 14; ++i) factory.latest()->pump();
+            CHECK(factory.latest()->callbackCount() == 14);
+        });
+    CHECK(run.exitCode == 0);
+    CHECK(factory.calls == 2);
+    CHECK(factory.devices.size() == 1U);
+    CHECK(factory.stats[0].stopCalls == 1);
+    CHECK(run.outText ==
+          "playing: frames=14400 sampleRate=48000\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: inactive loop=off metronome=off\n");
+    CHECK(run.errText == "error: no audio backend\n");
+}
+
+TEST_CASE(cliSessionLoopAndMetronomeStateAndValidation) {
+    PlaybackDeviceFactory factory;
+    const PlaybackRun run = runPlayback(makePlaybackProject(),
+                                       "loop\n"
+                                       "loop 0 1920\n"
+                                       "status\n"
+                                       "loop off\n"
+                                       "loop\n"
+                                       "loop x y\n"
+                                       "loop 10 10\n"
+                                       "loop 0 9999999999\n"
+                                       "loop -1 10\n"
+                                       "loop 0 10 20\n"
+                                       "loop off extra\n"
+                                       "loop 0 10x\n"
+                                       "loop 0\n"
+                                       "loop 0 +10\n"
+                                       "loop +0 +1920\n"
+                                       "loop off\n"
+                                       "metronome\n"
+                                       "metronome on\n"
+                                       "status\n"
+                                       "metronome ON\n"
+                                       "metronome on off\n"
+                                       "metronome off\n"
+                                       "metronome\n",
+                                       factory.make());
+    CHECK(run.exitCode == 0);
+    CHECK(factory.calls == 0);
+    CHECK(run.outText ==
+          "loop: off\n"
+          "loop: on 0..1920\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: inactive loop=on 0..1920 metronome=off\n"
+          "loop: off\n"
+          "loop: off\n"
+          "loop: on 0..10\n"
+          "loop: on 0..1920\n"
+          "loop: off\n"
+          "metronome: off\n"
+          "metronome: on\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: inactive loop=off metronome=on\n"
+          "metronome: off\n"
+          "metronome: off\n");
+    CHECK(run.errText ==
+          "error: invalid loop region\n"
+          "error: invalid loop region\n"
+          "error: invalid loop region\n"
+          "error: invalid loop region\n"
+          "error: invalid loop region\n"
+          "error: invalid loop region\n"
+          "error: invalid loop region\n"
+          "error: invalid loop region\n"
+          "error: metronome requires on or off\n"
+          "error: metronome requires on or off\n");
+}
+
+TEST_CASE(cliSessionLoopAndMetronomeSurviveStopAndReapplyOnPlay) {
+    std::size_t pumpedAtLastStatus = 0;
+    PlaybackDeviceFactory factory;
+    // 0 play, 1 loop 0 1920, 2 metronome on, 3 status, 4 status (pump 30x here, past
+    // totalFrames: the loop wraps, so finished stays false), 5 stop, 6 status, 7 play,
+    // 8 status, 9 status (12x pump here: 12672 frames, before endFrame).
+    const PlaybackRun run = runPlayback(
+        makePlaybackProject(),
+        "play\n"
+        "loop 0 1920\n"
+        "metronome on\n"
+        "status\n"
+        "status\n"
+        "stop\n"
+        "status\n"
+        "play\n"
+        "status\n"
+        "status\n",
+        factory.make(),
+        [&](std::size_t index, std::string&, std::string&) {
+            if (index == 4) {
+                for (int i = 0; i < 30; ++i) factory.latest()->pump();
+            }
+            if (index == 9) {
+                for (int i = 0; i < 12; ++i) factory.latest()->pump();
+                pumpedAtLastStatus = factory.latest()->callbackCount();
+            }
+        });
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(factory.calls == 2);
+    CHECK(factory.devices.size() == 2U);
+    CHECK(factory.stats[0].stopCalls == 1);
+    CHECK(factory.stats[1].startCalls == 1);
+    CHECK(run.outText ==
+          "playing: frames=14400 sampleRate=48000\n"
+          "loop: on 0..1920\n"
+          "metronome: on\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: active position=0/14400 frames loop=on 0..1920 metronome=on\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: active position=2880/14400 frames loop=on 0..1920 metronome=on\n"
+          "stopped\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: inactive loop=on 0..1920 metronome=on\n"
+          "playing: frames=14400 sampleRate=48000\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: active position=0/14400 frames loop=on 0..1920 metronome=on\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: active position=12672/14400 frames loop=on 0..1920 metronome=on\n");
+    // 30 pumps past totalFrames kept looping; 12 more pumps reach 12672 frames (no wrap yet).
+    CHECK(pumpedAtLastStatus == 12U);
+}
+
+TEST_CASE(cliSessionLoopOffDuringPlaybackEndsNormally) {
+    PlaybackDeviceFactory factory;
+    // 0 play, 1 loop 0 1920, 2 status, 3 loop off, 4 status (pump 14x here -> finished).
+    const PlaybackRun run = runPlayback(
+        makePlaybackProject(),
+        "play\n"
+        "loop 0 1920\n"
+        "status\n"
+        "loop off\n"
+        "status\n",
+        factory.make(),
+        [&](std::size_t index, std::string&, std::string&) {
+            if (index == 4) {
+                for (int i = 0; i < 14; ++i) factory.latest()->pump();
+            }
+        });
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(run.outText ==
+          "playing: frames=14400 sampleRate=48000\n"
+          "loop: on 0..1920\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: active position=0/14400 frames loop=on 0..1920 metronome=off\n"
+          "loop: off\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: active position=14400/14400 frames finished loop=off metronome=off\n");
+}
+
+TEST_CASE(cliSessionSnapshotUpdateOnlyWhileActive) {
+    const auto dir = tempDir();
+    const auto changeName = writePlaybackBatch(
+        dir, "session_snapshot_name.json", 0,
+        R"({"op":"set_track_name","args":{"trackId":"t1","name":"Renamed"}})");
+
+    // Not playing: batch output has no snapshot line.
+    PlaybackDeviceFactory idleFactory;
+    const PlaybackRun idle = runPlayback(makePlaybackProject(),
+                                        "batch " + changeName.string() + "\n",
+                                        idleFactory.make());
+    CHECK(idle.exitCode == 0);
+    CHECK(idle.errText.empty());
+    CHECK(idleFactory.calls == 0);
+    CHECK(idle.outText == "applied: tracks=1 notes=1 controlEvents=0 created=\n");
+
+    // Playing: batch prints the extra snapshot line; undo and redo too.
+    // 0 play, 1 status (pump 1x -> position 1056), 2 batch, 3 undo, 4 redo.
+    PlaybackDeviceFactory liveFactory;
+    const PlaybackRun live = runPlayback(
+        makePlaybackProject(),
+        "play\n"
+        "status\n"
+        "batch " + changeName.string() + "\n"
+        "undo\n"
+        "redo\n",
+        liveFactory.make(),
+        [&](std::size_t index, std::string&, std::string&) {
+            if (index != 1) return;
+            liveFactory.latest()->pump();
+            CHECK(liveFactory.latest()->callbackCount() == 1);
+        });
+    CHECK(live.exitCode == 0);
+    CHECK(live.errText.empty());
+    CHECK(live.outText ==
+          "playing: frames=14400 sampleRate=48000\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: active position=1056/14400 frames loop=off metronome=off\n"
+          "applied: tracks=1 notes=1 controlEvents=0 created=\n"
+          "snapshot: updated\n"
+          "undo: ok\n"
+          "snapshot: updated\n"
+          "redo: ok\n"
+          "snapshot: updated\n");
+    CHECK(liveFactory.stats.size() == 1U);
+}
+
+TEST_CASE(cliSessionSnapshotFailureKeepsSessionPlaying) {
+    const auto dir = tempDir();
+    // Sets the track to an unknown instrument: executeBatch succeeds (the editor does not
+    // validate instruments), then buildRenderSnapshot for the playback snapshot throws.
+    const auto badInstrument = writePlaybackBatch(
+        dir, "session_snapshot_bad_instrument.json", 0,
+        R"({"op":"set_track_instrument","args":{"trackId":"t1","instrument":{"id":"ext.sampler","preset":"x"}}})");
+    // 0 play, 1 batch (snapshot fails), 2 status, 3 stop, 4 undo, 5 play, 6 status.
+    // undo restores the known instrument, so play succeeds again; also batch the bad
+    // instrument at version 2 (baseVersion 2) while stopped: no snapshot line is printed.
+    const auto badInstrumentAgain = writePlaybackBatch(
+        dir, "session_snapshot_bad_instrument_v2.json", 2,
+        R"({"op":"set_track_instrument","args":{"trackId":"t1","instrument":{"id":"ext.sampler","preset":"x"}}})");
+    PlaybackDeviceFactory factory;
+    const PlaybackRun run = runPlayback(makePlaybackProject(),
+                                       "play\n"
+                                       "batch " + badInstrument.string() + "\n"
+                                       "status\n"
+                                       "stop\n"
+                                       "undo\n"
+                                       "play\n"
+                                       "status\n"
+                                       "stop\n"
+                                       "batch " + badInstrumentAgain.string() + "\n"
+                                       "status\n",
+                                       factory.make());
+    CHECK(run.exitCode == 0);
+    CHECK(factory.calls == 2);
+    CHECK(run.outText ==
+          "playing: frames=14400 sampleRate=48000\n"
+          "applied: tracks=1 notes=1 controlEvents=0 created=\n"
+          "version=1 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: active position=0/14400 frames loop=off metronome=off\n"
+          "stopped\n"
+          "undo: ok\n"
+          "playing: frames=14400 sampleRate=48000\n"
+          "version=2 undoDepth=0 redoDepth=1 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: active position=0/14400 frames loop=off metronome=off\n"
+          "stopped\n"
+          "applied: tracks=1 notes=1 controlEvents=0 created=\n"
+          "version=3 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: inactive loop=off metronome=off\n");
+    CHECK(run.errText ==
+          "error: snapshot: track 0 uses unknown instrument 'ext.sampler' / preset 'x'\n");
+}
+
+TEST_CASE(cliSessionPlayFactoryFailuresKeepSessionAlive) {
+    PlaybackDeviceFactory factory;
+    factory.results = {"throw"};
+    const PlaybackRun thrown = runPlayback(makePlaybackProject(),
+                                          "play\n"
+                                          "status\n"
+                                          "undo\n",
+                                          factory.make());
+    CHECK(thrown.exitCode == 0);
+    CHECK(factory.calls == 1);
+    CHECK(thrown.outText ==
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: inactive loop=off metronome=off\n"
+          "undo: nothing to undo\n");
+    CHECK(thrown.errText == "error: no audio backend\n");
+
+    PlaybackDeviceFactory nullFactory;
+    nullFactory.results = {"null"};
+    const PlaybackRun nullDevice = runPlayback(makePlaybackProject(),
+                                              "play\n"
+                                              "status\n",
+                                              nullFactory.make());
+    CHECK(nullDevice.exitCode == 0);
+    CHECK(nullFactory.calls == 1);
+    CHECK(nullFactory.devices.empty());
+    CHECK(nullDevice.outText ==
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: inactive loop=off metronome=off\n");
+    CHECK(nullDevice.errText == "error: audio device factory returned null\n");
+}
+
+TEST_CASE(cliSessionPlayRejectsInvalidDeviceFormat) {
+    // bufferFrames == 0 makes RenderConfig.blockSize == 0, which PlaybackSession rejects;
+    // the device is stopped before the error is reported and the session stays inactive.
+    int calls = 0;
+    DeviceStats stats;
+    daw::cli::AudioDeviceFactory factory = [&]() -> std::unique_ptr<daw::platform::AudioDevice> {
+        ++calls;
+        auto* raw = new daw::test::FakeDevice(daw::platform::AudioDeviceInfo{48000, 2, 0});
+        return std::make_unique<CountingFakeDevice>(raw, &stats);
+    };
+    const PlaybackRun run = runPlayback(makePlaybackProject(),
+                                       "play\n"
+                                       "status\n",
+                                       factory);
+    CHECK(run.exitCode == 0);
+    CHECK(calls == 1);
+    CHECK(stats.stopCalls == 1);
+    CHECK(stats.startCalls == 0);
+
+    CHECK(run.outText ==
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
+          "playback: inactive loop=off metronome=off\n");
+    CHECK(run.errText.rfind("error: RenderConfig: ", 0) == 0);
+}
+
+TEST_CASE(cliSessionQuitAndEofStopPlaybackSilently) {
+    PlaybackDeviceFactory quitFactory;
+    const PlaybackRun quitRun =
+        runPlayback(makePlaybackProject(), "play\nquit\n", quitFactory.make());
+    CHECK(quitRun.exitCode == 0);
+    CHECK(quitRun.errText.empty());
+    CHECK(quitRun.outText == "playing: frames=14400 sampleRate=48000\n");
+    CHECK(quitFactory.stats.size() == 1U);
+    CHECK(quitFactory.stats[0].stopCalls == 1);
+
+    PlaybackDeviceFactory eofFactory;
+    const PlaybackRun eofRun = runPlayback(makePlaybackProject(), "play\n", eofFactory.make());
+    CHECK(eofRun.exitCode == 0);
+    CHECK(eofRun.errText.empty());
+    CHECK(eofRun.outText == "playing: frames=14400 sampleRate=48000\n");
+    CHECK(eofFactory.stats.size() == 1U);
+    CHECK(eofFactory.stats[0].stopCalls == 1);
+
+    PlaybackDeviceFactory exitFactory;
+    const PlaybackRun exitRun =
+        runPlayback(makePlaybackProject(), "play\nexit\nstatus\n", exitFactory.make());
+    CHECK(exitRun.exitCode == 0);
+    CHECK(exitRun.errText.empty());
+    CHECK(exitRun.outText == "playing: frames=14400 sampleRate=48000\n");
+    CHECK(exitFactory.stats.size() == 1U);
+    CHECK(exitFactory.stats[0].stopCalls == 1);
+}

@@ -121,7 +121,7 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 
 ## 版本
 
-- 语义化版本（`MAJOR.MINOR.PATCH`）。`v0.1.0` 已于 2026-12-21 发布，`v0.2.0` 已于 2026-12-24 发布，`v0.3.0` 已于 2026-12-25 发布；下一阶段为路线图阶段 2 实时播放。
+- 语义化版本（`MAJOR.MINOR.PATCH`）。`v0.1.0` 已于 2026-12-21 发布，`v0.2.0` 已于 2026-12-24 发布，`v0.3.0` 已于 2026-12-25 发布，`v0.4.0` 已于 2026-12-25 发布；下一阶段为路线图阶段 3 命令/查询入口完善。
 - 每次发布打 tag 并更新 `CHANGELOG.md`。
 
 ## 当前状态
@@ -147,7 +147,7 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 - 2026-12-25：v0.3.0 的 `io::WavWriter` 与 CLI `render`（#29）实现：`wav_writer.hpp/.cpp`（`WavFormat`、`serialize`/`save`、格式/溢出校验、16-bit PCM）、`cli` 的 `render <project.json> <out.wav>`（摘要行）；测试 250 个。
 - 2026-12-25：v0.3.0 的混音与 automation 渲染（#28）实现：`Renderer` 静态 `gain`/`pan`（balance law）、`audible` 归零、`gain`/`pan` automation 逐 sample 线性插值覆盖静态值（`AutomationCurve` 闭式求值、同 frame 去重、clamp、不限幅）；测试 261 个。
 - 2026-12-25：v0.3.0 的独立黑盒验收套件（#30）更新到 v0.3.0：`tests/acceptance/acceptance_test.cpp` 检查数 2288、0 失败，覆盖 `render` 示例、确定性、多段 tempo、v1 迁移、Clip 窗口、混音、automation、错误处理与性能（60 秒 8 轨 1000 音符实测约 1.0–1.2 s，< 5 s 预算）。
-- v0.2.0 全部 Issue（#9–#15）完成；v0.3.0 离线引擎 Issue（#26–#30）全部完成；尚未实现：实时播放、Android 后端、UI。
+- v0.2.0 全部 Issue（#9–#15）完成；v0.3.0 离线引擎 Issue（#26–#30）全部完成；v0.4.0 实时播放 Issue（#38–#43）全部完成；尚未实现：Android 后端、UI。
 - 2026-12-25：v0.4.0 实时播放设计文档冻结为已确认状态：`docs/requirements.md` v0.4.0 节、`docs/data-models.md` 第 10 节、`docs/decisions/0003-realtime-playback-decisions.md`、`docs/backlog.md` P-1..P-6；`platform` 模块、`PlaybackSession`/`ClickTrack` 与 `Renderer` 实时扩展为阶段 2（v0.4.0）范围。
 - 2026-12-25：v0.4.0 的 `platform` 模块与 `AudioDevice`（#39）实现：`daw_platform` 静态库、`audio_device.hpp`（`AudioDeviceInfo`、`AudioRenderCallback`、`AudioDevice`、`createDefaultAudioDevice`）、Windows WASAPI 共享模式事件驱动后端（`audio_device_wasapi.cpp`、`wasapi_format.hpp`）、非 Windows 抛错实现、`FakeDevice` 测试替身；测试 270 个。
 - 2026-12-25：v0.4.0 的 `Renderer` 实时扩展（#38）实现：`prepare` 保存 `TempoMap` 成员；`locate(frame)`、`frameForTick(tick)`、`positionFrames()` 与 `AutomationCurve` 游标复位；测试 283 个。

@@ -1,6 +1,6 @@
 # 数据模型说明
 
-- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 冻结）
+- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 草案）
 - 日期：2026-12-22（第 9 节 2026-12-24；第 10 节 2026-12-25；第 11 节 2026-12-26）
 - 说明：v0.2.0 的模型与 JSON 见第 8 节；v0.3.0 离线引擎的模型见第 9 节；v0.4.0 实时播放的模型见第 10 节；v0.5.0 命令/查询入口的请求/响应模型见第 11 节；第 2、3 节保留为 v0.1.0 的历史格式（`version 1`），并可由 8.5 节迁移。
 
@@ -1181,21 +1181,21 @@ click 波形：对 `i = 0 .. clickFrames − 1`，`sample(i) = kClickAmplitude �
 
 ---
 
-## 11. v0.5.0：命令/查询入口数据模型（2026-12-26 冻结）
+## 11. v0.5.0：命令/查询入口数据模型（2026-12-26 草案）
 
-本节描述 v0.5.0「命令/查询入口完善」新增的**请求/响应模型**：查询请求文件 `daw.query`、查询结果 JSON、`daw_cli session` 的行协议。第 8 节的 `Project` 与第 9、10 节的渲染/实时模型是输入，本节不修改它们；命令 JSON（`schema 1` + `baseVersion` + `commands`）保持 v0.2.0 的形状不变。Gateways（网关，把外部命令/查询接到 core 的边界层）本版本只在决策文档中定义边界，不建目录、不写代码。
+本节描述 v0.5.0「命令/查询入口完善」新增的**请求/响应模型**：查询请求文件 `daw.query`、查询结果 JSON、`daw_cli session` 的行协议。第 8 节的 `Project` 与第 9、10 节的渲染/实时模型是输入，本节不修改它们；命令 JSON（`schema 1` + `baseVersion` + `commands`，v0.2.0 FR-5）保持原形状不变。gateway（网关，把外部命令/查询接到 core 的边界层）本版本只在决策文档中定义边界，不建目录、不写代码。
 
 ### 11.1 查询请求文件 `daw.query`
 
-文件是一段 JSON 文本，顶层对象固定两个字段：
+文件是一段 JSON 文本，顶层对象有两个字段（其他顶层字段忽略，与命令 JSON 一致）：
 
 | 字段（英文） | 中文说明 | 类型 | 例子 |
 |---|---|---|---|
 | `schema` | 模式版本（固定整数 1） | 整数 | `1` |
 | `queries` | 查询数组（query，只读请求；数组可为空） | 数组 | `[{"op":"get_project_summary"}]` |
 
-- `schema` 必须是整数 `1`：浮点 `1.0`、字符串 `"1"`、其他整数都报错。
-- `queries` 的每一项是一个查询对象 `{ "op": "<操作名>", "args": { ... } }`：`op`（操作名）必填、必须是字符串；`args`（参数）可省略，省略与 `{}` 等价；每项对象内的未知字段忽略（方便以后扩展）。
+- `schema` 必须是整数 `1`：缺失报 `schema is required`；`1.0`、`"1"`、`null`、`true` 等非整数报 `schema must be the integer 1`；其他整数报 `unsupported schema N`（与 `io/src/command_json.cpp` 对命令文件的三分支一致）。
+- `queries` 的每一项是一个查询对象 `{ "op": "<操作名>", "args": { ... } }`：`op`（操作名）必填、必须是字符串；`args`（参数）可省略，省略与 `{}` 等价；`args` 存在但不是对象（数组、字符串、数字、`null`）报错；每项对象内的未知字段忽略（方便以后扩展）。
 - 结果：JSON 数组，长度与 `queries` 相同，顺序相同，每个元素是该查询的结果数据本身（不再包一层 `data`）。
 - 文本格式：单行紧凑 JSON（`nlohmann::ordered_json::dump()`），键序固定（见 11.2 表）。
 
@@ -1203,17 +1203,16 @@ click 波形：对 `i = 0 .. clickFrames − 1`，`sample(i) = kClickAmplitude �
 
 | `op` | `args` | 结果 JSON 形状 | 失败条件（`QueryJsonError`） |
 |---|---|---|---|
-| `get_project_summary` | 无 | `{"ppq":960,"tracks":N,"clips":N,"notes":N,"controlEvents":N}`（同 `core::summarizeProject`） | — |
-| `list_tracks` | 无 | Track 数组（每个元素同 11.3 的 Track 对象） | — |
-| `get_track` | `{trackId: string}` | Track 对象 | `trackId` 缺失/非字符串；trackId 不存在 |
-| `get_clip` | `{clipId: string}` | Clip 对象 | `clipId` 缺失/非字符串；clipId 不存在 |
-| `get_clip_notes` | `{clipId: string}` | Note 数组（规范顺序） | 同上 |
-| `get_clip_control_events` | `{clipId: string}` | ControlEvent 数组（规范顺序） | 同上 |
-| `get_track_automation` | `{trackId: string}` | AutomationLane 数组（按 `parameter` 升序） | `trackId` 缺失/非字符串；trackId 不存在 |
+| `get_project_summary` | 无 | `{"ppq":<ppq>,"tracks":N,"clips":N,"notes":N,"controlEvents":N}`（同 `core::summarizeProject`；`ppq` 取 `summary.ppq`，当前工程模型固定 960，即 `core::document.hpp` 的 `kProjectPpq`） | — |
+| `list_tracks` | 无 | Track 数组（每个元素同 11.2 的 Track 对象） | — |
+| `get_track` | `{trackId: string}` | Track 对象 | `trackId` 缺失/非字符串；`track '<id>' does not exist` |
+| `get_clip` | `{clipId: string}` | Clip 对象 | `clipId` 缺失/非字符串；`clip '<id>' does not exist` |
+| `get_clip_notes` | `{clipId: string}` | Note 数组（规范顺序） | 同上（`clip '<id>' does not exist`） |
+| `get_clip_control_events` | `{clipId: string}` | ControlEvent 数组（规范顺序） | 同上（`clip '<id>' does not exist`） |
+| `get_track_automation` | `{trackId: string}` | AutomationLane 数组（按 `parameter` 升序） | `trackId` 缺失/非字符串；`track '<id>' does not exist` |
 | `get_timeline` | 无 | `{"tempoMap":[...],"timeSignatures":[...],"keySignatures":[...]}`（同 `QueryJson::timeline`） | — |
 
 - 未知 `op`：报错，消息含 `unknown query op: <op>`。
-- `args` 不是对象（数组/字符串/数字/null）：报错。
 - 结果 JSON 中对象的字段名与键序与 `daw.project` v2（8.4 节）及现有 `QueryJson` 输出一致：
 
 | 对象 | 字段（按输出键序） |
@@ -1225,16 +1224,16 @@ click 波形：对 `i = 0 .. clickFrames − 1`，`sample(i) = kClickAmplitude �
 | AutomationLane | `id`, `parameter`, `points`（`{tick, value}` 数组） |
 | Timeline | `tempoMap`（`{tick, microsecondsPerQuarter}`）, `timeSignatures`（`{tick, numerator, denominator}`）, `keySignatures`（`{tick, sharpsFlats, minor}`） |
 
-### 11.3 `QueryJson::run` 接口与错误
+### 11.3 `QueryJson` 接口与错误
 
-- `io/include/daw/io/query_json.hpp`：
+- `io/include/daw/io/query_json.hpp`（改现有文件；`io/src/query_json.cpp` 实现）：
   - `class QueryJsonError : public std::runtime_error {};`（继承 `std::runtime_error` 的构造函数）。
   - `static std::string summary(const core::ProjectSummary&);`
   - `static std::string tracks(const std::vector<core::Track>&);`
   - `static std::string automation(const std::vector<core::AutomationLane>&);`
   - `static std::string run(const core::Project& project, std::string_view queryJson);`
   - 保留现有 `showLine`/`notes`/`controlEvents`/`track`/`clip`/`timeline` 不变。
-- `summary` 的键序固定为 `ppq`、`tracks`、`clips`、`notes`、`controlEvents`；`tracks`/`automation` 为空时输出 `[]`。
+- `summary` 的键序固定为 `ppq`、`tracks`、`clips`、`notes`、`controlEvents`（`ppq` 取 `summary.ppq`）；`tracks`/`automation` 为空时输出 `[]`。
 - `run` 的行为：解析 `queryJson` → 依次执行每个查询 → 返回结果数组 JSON 文本；任何一项失败都抛 `QueryJsonError`，不返回部分结果。
 - 错误消息前缀 `Query JSON: `（与 `CommandJsonError` 的 `Command JSON: ` 对应）。典型消息：
   - `Query JSON: invalid JSON: ...`
@@ -1245,59 +1244,139 @@ click 波形：对 `i = 0 .. clickFrames − 1`，`sample(i) = kClickAmplitude �
   - `Query JSON: queries[i].op is required` / `must be a string` / `unknown query op: <op>`
   - `Query JSON: queries[i].args must be an object`
   - `Query JSON: queries[i].args.trackId is required` / `must be a string`
+  - `Query JSON: queries[i].args.clipId is required` / `must be a string`
   - `Query JSON: clip '<id>' does not exist` / `track '<id>' does not exist`
 - 查询只读：不修改 `Project`，不受 `Editor::version()`/`baseVersion` 影响（与 v0.2.0 FR-4 一致）。
-- 错误检查顺序：先解析 JSON → 顶层与信封（`schema`、`queries`）→ 对每个查询先查 `op`（未知 op 先报，与命令 JSON 未知 op 先报一致）→ 再查 `args` 与字段。
+- 错误检查顺序：先解析 JSON → 顶层与信封（`schema`、`queries`）→ 对每个查询先查 `op`（未知 op 先报，与命令 JSON 未知 op 先报一致）→ 再查 `args` 与字段 → 最后查 ID 存在性。
 
 ### 11.4 CLI 命令与退出码（v0.5.0 新增）
 
-| 命令 | 参数个数 | 成功输出 | 失败 |
+| 命令 | `argv` 个数 | 成功输出 | 失败 |
 |---|---|---|---|
-| `query <project.json> <query.json>` | 4 | 结果数组 JSON 行（`
-` 结尾） | 文件/查询错误：stderr `error: <message>`、stdout 空、退出码 1；参数个数错：退出码 2 |
-| `automation <project.json> <trackId>` | 4 | lane 数组 JSON 行 | 未知 trackId：`error: track '<id>' does not exist`、退出码 1；参数个数错：退出码 2 |
-| `session <project.json>` | 3 | 见 11.5 行协议 | 加载工程失败：`error:`、退出码 1；参数个数错：退出码 2；会话内命令错误不退出（stderr `error:`） |
+| `query <project.json> <query.json>` | 4 | 结果数组 JSON 行（以换行符结尾） | 读文件失败（`cannot open file: <path>`）/查询文件错误：stderr `error: <message>`、stdout 空、退出码 1；`argv` 个数错：退出码 2、stderr usage |
+| `automation <project.json> <trackId>` | 4 | lane 数组 JSON 行（以换行符结尾） | 未知 trackId：`error: track '<id>' does not exist`、退出码 1；`argv` 个数错：退出码 2 |
+| `session <project.json>` | 3 | 见 11.5 行协议 | 加载工程失败：stderr `error:`、退出码 1；`argv` 个数错：退出码 2；会话内命令错误不退出（stderr `error:`） |
 
-- v1 工程输入时，三个命令都先输出 stderr 迁移提示（`note: migrated project from version 1 to version 2`），与既有命令一致。
+- v1 工程输入时，三个命令都先输出 stderr 迁移提示（`note: migrated project from version 1 to version 2`），与既有命令一致；`query` 读查询文件失败时迁移提示仍先输出（加载工程在读取查询文件之前）。
+- `query` 读查询文件失败的消息为 `error: cannot open file: <path>`（与现有 CLI 读文件失败的写法一致，`<path>` 为参数原文）。
 - 既有 CLI 命令（`midi2json`/`json2midi`/`edit`/`show`/`notes`/`controls`/`render`/`play`）的格式与退出码不变；`printUsage` 增加 `query`/`automation`/`session` 三行。
 
 ### 11.5 `daw_cli session` 行协议
 
-- 启动后从 stdin 逐行读命令到 EOF（或 `quit`/`exit`）；**不打印提示符**。每行：去掉首尾空白（空格、制表符、回车）；空行忽略；按第一个空白切成命令名 `name` 与参数部分 `argument`（`argument` 再去首尾空白）；若 `argument` 以成对的双引号 `"` 或单引号 `'` 包住，去掉最外层的两个引号（路径含空格时用引号）。其余情况（多个引号片段、未闭合引号）不去引号，按原文本处理。
-- 输出行均以 `
-` 结尾；错误一律写 stderr、格式 `error: <message>`，会话不中断；`quit`/`exit`/EOF 时先停止播放（若有），退出码 0。
+- 可测试入口（`cli/cli_app.hpp` 声明）：`using AudioDeviceFactory = std::function<std::unique_ptr<daw::platform::AudioDevice>()>;` 与 `int runSession(core::Editor& editor, std::istream& in, std::ostream& out, std::ostream& err, AudioDeviceFactory deviceFactory);`。`daw::cli::run` 的 `session` 分支：加载工程（v1 迁移提示）→ `Editor(project)` → `runSession(editor, std::cin, std::cout, std::cerr, &daw::platform::createDefaultAudioDevice)` → 返回其退出码（0）。测试用 `std::istringstream` + `std::ostringstream` ×2 + 返回 `FakeDevice` 的工厂。
+- 逐行读 `in` 到 EOF（或 `quit`/`exit`）；**不打印提示符**。行处理：
+  - 去掉行首尾的空白（空白指空格 `' '` 与制表符，行尾的 `\r` 也去掉）；空行忽略。
+  - 按第一个空白切成命令名 `name` 与参数部分 `argument`（`argument` 再去首尾空白）。
+  - 若 `argument` 长度 ≥ 2 且首尾是同种引号（`"` 或 `'`），去掉最外层两个引号；否则按原文本处理。
+  - 行内不解析转义、不支持引号内空格（多词路径只在整段被一对引号包住时可用）。
+- 输出行一律以换行符结尾；错误一律写 `err`、格式 `error: <message>`，会话不中断；`quit`/`exit`/EOF 时先停止播放（若有），退出码 0。
 
-| 命令 | 成功输出 | 失败/边界 |
+**版本与 `baseVersion`**：`Editor` 从 `version=0` 开始；每次成功的 `batch`、`undo`、`redo` 都使 `version` 加 1（`undo`/`redo` 不回退版本，`core/src/editor.cpp` 的语义）；`undoDepth` 为 undo 栈长度（上限 100），`redoDepth` 为 redo 栈长度；新的 `batch` 成功后 `redoDepth` 清零。`batch` 的命令文件顶层 `baseVersion` 必须等于执行前的 `version`，否则整批被拒，错误为 `CommandError` 原文（`baseVersion N does not match current version M`）。会话只经 `CommandJson::loadFile` + `Editor::executeBatch` 执行命令文件，不接受其他批处理 API。
+
+**命令表**（`<n>` 计数为执行后全工程计数，同 `summarizeProject`/`show`；`<ids>` 为 `createdIds` 逗号分隔，可为空；`<path>` 为去掉外层引号后的参数原文）：
+
+| 命令 | 成功后输出（每次一行，除非注明） | 失败/边界（写 `err`，除非注明） |
 |---|---|---|
-| `batch <commands.json>` | `applied: tracks=<n> notes=<n> controlEvents=<n> created=<ids>`（`<n>` 为执行后全工程计数，`<ids>` 为本次 `createdIds` 逗号分隔，可为空） | 读文件/解析/`baseVersion` 不匹配/执行失败：stderr `error: <message>`，状态不变；无参数：`error: batch requires a commands file` |
-| `undo` | `undo: ok` | 无可撤销：`undo: nothing to undo` |
-| `redo` | `redo: ok` | 无可重做：`redo: nothing to redo` |
-| `status` | 两行：`version=<v> undoDepth=<u> redoDepth=<r> tracks=<t> clips=<c> notes=<n> controlEvents=<e>`；`playback: inactive` 或 `playback: active position=<pos>/<total> frames[ finished]`，再接 ` loop=off` 或 ` loop=on <start>..<end>`，再接 ` metronome=on` 或 ` metronome=off` | — |
-| `show` | `ppq=960 tracks=<t> clips=<c> notes=<n> controlEvents=<e>`（同顶层 `show`） | — |
+| `batch <commands.json>` | `applied: tracks=<t> notes=<n> controlEvents=<e> created=<ids>`；若会话处于播放中且 `updateSnapshot` 成功，再额外输出一行 `snapshot: updated` | 读文件/解析/`baseVersion` 不匹配/执行失败：`error: <message>`（`CommandJsonError`/`CommandError` 原文），状态、版本不变；无参数：`error: batch requires a commands file` |
+| `undo` | `undo: ok`（`version` +1） | 无可撤销：`undo: nothing to undo`（输出到 out，不是 err） |
+| `redo` | `redo: ok`（`version` +1） | 无可重做：`redo: nothing to redo`（输出到 out） |
+| `status` | 两行：① `version=<v> undoDepth=<u> redoDepth=<r> tracks=<t> clips=<c> notes=<n> controlEvents=<e>`；② 见下方三种形式之一 | — |
+| `show` | `ppq=960 tracks=<t> clips=<c> notes=<n> controlEvents=<e>`（同顶层 `show` 的 `QueryJson::showLine`） | — |
 | `notes <clipId>` | Note 数组 JSON 行（同顶层 `notes`） | 未知 clipId：`error: clip '<id>' does not exist`；无参数：`error: notes requires a clip id` |
-| `controls <clipId>` | ControlEvent 数组 JSON 行（同顶层 `controls`） | 未知 clipId；无参数：`error: controls requires a clip id` |
-| `automation <trackId>` | lane 数组 JSON 行（同 `automation`） | 未知 trackId；无参数：`error: automation requires a track id` |
-| `save <project.json>` | `saved: <path>`（<path> 为去掉外层引号后的参数原文） | 写失败：`error: <message>`；无参数：`error: save requires a path` |
-| `play` | `playing: frames=<totalFrames> sampleRate=<n>` | 已在播放：`error: already playing`；设备不可用/格式不满足/快照失败：`error: <message>`（保持未播放状态） |
-| `stop` | `stopped` | 未播放：`not playing` |
-| `loop <startTick> <endTick>` | `loop: on <start>..<end>` | 解析失败/`start < 0`/`end <= start`/`end > 0x0FFFFFFF`/播放中 `setLoop` 返回 false：`error: invalid loop region`（原配置不变） |
+| `controls <clipId>` | ControlEvent 数组 JSON 行（同顶层 `controls`） | 未知 clipId：`error: clip '<id>' does not exist`；无参数：`error: controls requires a clip id` |
+| `automation <trackId>` | lane 数组 JSON 行（同顶层 `automation` 与 `QueryJson::automation` 输出） | 未知 trackId：`error: track '<id>' does not exist`；无参数：`error: automation requires a track id` |
+| `save <project.json>` | `saved: <path>` | 写失败：`error: <message>`；无参数：`error: save requires a path` |
+| `play` | `playing: frames=<totalFrames> sampleRate=<info.sampleRate>` | 已 active：`error: already playing`；设备工厂抛错/格式不满足/快照失败：`error: <message>`（保持 inactive） |
+| `stop` | `stopped` | 未 active：`not playing`（输出到 out） |
+| `loop <startTick> <endTick>` | `loop: on <start>..<end>` | 参数非法或播放中 `setLoop` 返回 false：`error: invalid loop region`（原配置不变） |
 | `loop off` | `loop: off` | — |
 | `loop` | `loop: on <start>..<end>` 或 `loop: off` | — |
 | `metronome on` / `metronome off` | `metronome: on` / `metronome: off` | 其他参数：`error: metronome requires on or off` |
 | `metronome` | `metronome: on` 或 `metronome: off` | — |
-| `help` | 多行 `commands:` 列表（内容固定，见需求 FR-4） | — |
-| `quit` / `exit` | 无输出，退出 | — |
+| `help` | 固定文本（见下） | — |
+| `quit` / `exit` | 无输出，退出码 0 | — |
 | 其他 | — | `error: unknown command: <name>` |
 
-- `session` 的播放状态与 v0.4 的 `PlaybackSession` 一致：`play` 后 `PlaybackSession` 运行、`device->start` 驱动；播放中 `position`/`total` 来自会话的 `positionFrames()`/`totalFrames()`。
-- 播放中 `batch`/`undo`/`redo` 成功后调用 `updateSnapshot(buildRenderSnapshot(editor.project()))` 并 `collectRetired()`，成功输出 `snapshot: updated`；失败 stderr `error: snapshot: <message>`，会话继续、旧快照继续。
-- `loop` 与 `metronome` 是会话层状态：`stop` 后保留，下次 `play` 重新应用（`setLoop`/`setMetronomeEnabled`）；不进入 `Project`、undo 与工程 JSON。
+**`status` 第二行的字面模板**（三种形式，均以 ` loop=<loop>` 与 ` metronome=<on|off>` 结尾，`<loop>` 为 `off` 或 `on <start>..<end>`）：
 
-### 11.6 已确认的设计点（2026-12-26 冻结）
+```text
+playback: inactive loop=off metronome=off
+playback: active position=0/14400 frames loop=off metronome=off
+playback: active position=14400/14400 frames finished loop=off metronome=off
+```
+
+- `inactive`：会话当前没有活动播放会话（从未 `play`、已 `stop`，或 `play` 失败）。
+- `active position=<pos>/<total> frames`：`pos`/`total` 取自活动 `PlaybackSession::positionFrames()`/`totalFrames()`；`finished()` 为 true 时在 `frames` 后追加 ` finished`（不改变 `active` 状态；需 `stop` 或再次 `play` 才会更换会话）。
+- `status` 的 `clips/notes/controlEvents` 计数同 `show`/`summarizeProject`（含窗口外隐藏内容）。
+
+**`help` 的固定文本**：
+
+```text
+commands:
+  batch <commands.json>   apply one transaction
+  undo | redo
+  status
+  notes <clipId>
+  controls <clipId>
+  automation <trackId>
+  show
+  play                    start realtime playback
+  stop                    stop realtime playback
+  loop <startTick> <endTick>   set loop region
+  loop off                clear loop region
+  loop                    print loop state
+  metronome on|off        enable/disable metronome
+  metronome               print metronome state
+  save <project.json>
+  help
+  quit
+```
+
+**脚本 → 期望输出对照**（示意工程：1 轨 1 clip 2 音符；`valid.json` 是 `schema 1`、`baseVersion: 0` 的单个 `set_track_name` 命令；`out.json` 为保存路径）：
+
+```text
+输入：
+  status
+  batch valid.json
+  status
+  undo
+  status
+  redo
+  save out.json
+  quit
+stdout（逐行）：
+  version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0
+  playback: inactive loop=off metronome=off
+  applied: tracks=1 notes=2 controlEvents=0 created=
+  version=1 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0
+  playback: inactive loop=off metronome=off
+  undo: ok
+  version=2 undoDepth=0 redoDepth=1 tracks=1 clips=1 notes=2 controlEvents=0
+  playback: inactive loop=off metronome=off
+  redo: ok
+  version=3 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0
+  playback: inactive loop=off metronome=off
+  saved: out.json
+```
+
+（`undo`/`redo` 后若接着出现 `status`，见 `undo: ok` 与 `redo: ok` 之后的两行；上面对照里 `undo`/`redo` 后没有单独 `status` 行，按输入逐条对应。）
+
+**播放命令语义**：
+
+- `active` 是会话层标记：会话持有非空 `PlaybackSession` 且 `device->start` 已被调用（**不**用 `PlaybackSession::playing()`，它要等下一次 `render` 才为 true）。
+- `play`：`active` 且未 `finished` → `error: already playing`；`active` 且 `finished` → 先 `device->stop()`、销毁旧会话与设备，再按下面流程重新开始（不报 `already playing`）；未 `active` → `device = deviceFactory()` → `info = device->info()` → `RenderConfig{info.sampleRate, info.bufferFrames}` → `PlaybackSession(buildRenderSnapshot(editor.project()), config)` → 应用会话 `loop`（若有，`setLoop`）与 `metronome` → `session.play()` → `device->start(&PlaybackSession::renderCallback, &session)` → 输出 `playing: frames=<total> sampleRate=<sr>`、置 `active`。任何一步抛错：若设备已创建先 `device->stop()` 再销毁，`active` 保持 false，`error: <message>`。
+- `stop`：`active` → `device->stop()`、销毁 `PlaybackSession` 与设备、`active = false`、输出 `stopped`；否则输出 `not playing`。
+- `loop <startTick> <endTick>`：`argument` 按空白切分必须恰好 2 段，每段是十进制整数（可带一个前导 `+`，不允许 `-`、十六进制、小数点、其他字符）；会话层校验 `start >= 0`、`end > start`、`end <= 0x0FFFFFFF`（`core::kMaxTick`；超上限直接拒绝，不依赖 `setLoop` 的夹取）；校验通过后保存为会话循环配置；`active` 时调用 `playback.setLoop(start, end)`，返回 false → `error: invalid loop region` 且保持原配置；成功输出 `loop: on <start>..<end>`。`loop off`：清除配置（`active` 时 `clearLoop()`）→ `loop: off`。`loop`：输出 `loop: on <start>..<end>` 或 `loop: off`。
+- `metronome on|off`：设置开关；`active` 时调用 `playback.setMetronomeEnabled`；输出 `metronome: on|off`。`metronome`：输出当前状态。
+- `loop`/`metronome` 是会话层状态：`stop` 后保留，下次 `play` 重新应用（`setLoop`/`setMetronomeEnabled`）；不进入 `Project`、undo 与工程 JSON。
+- 播放中（`active`）的 `batch`/`undo`/`redo` 成功后在本次命令输出之后执行 `updateSnapshot(buildRenderSnapshot(editor.project()))` 再 `collectRetired()`：成功额外输出一行 `snapshot: updated`；失败 `err` 输出 `error: snapshot: <message>`、旧快照继续。
+
+### 11.6 设计点（2026-12-26 草案，待冻结）
 
 1. 查询请求文件是独立格式 `daw.query`（`schema: 1` + `queries`），不并入命令文件；命令 JSON 保持 v0.2.0 的 `schema 1` 形状不变。
 2. 查询在请求层把未知 ID 当错误（与 CLI `notes`/`controls` 现有行为一致）；`core::query` 的 C++ 函数保持 `std::nullopt`/空序列语义不变。
 3. 8 个查询 op 覆盖现有 `core::query` 的全部函数族（概要、轨道列表/单轨、Clip、音符、控制事件、automation、时间线）；不新增 C++ 查询函数。
 4. `QueryJson` 补齐 `summary`/`tracks`/`automation`：键名与键序沿用 `daw.project` v2 与现有 `QueryJson` 输出，不再发明新形状；新增 `QueryJsonError` 与 `run`。
-5. `session` 不打印提示符（便于 stdin 脚本与测试）；行协议与输出行见 11.5；错误写 stderr 且不终止会话；EOF/`quit`/`exit` 先停播放再以 0 退出。
-6. Gateway 只在 ADR 0004 与路线图定义边界：后续模块，负责外部请求接入、权限/确认/审计；本版本不建 `gateway/` 目录、不写代码。
+5. `session` 不打印提示符（便于 stdin 脚本与测试）；行协议、三种 `status` 第二行字面模板、`help` 固定文本与 `batch` 的 `baseVersion`/`version` 语义见 11.5；错误写 stderr 且不终止会话；EOF/`quit`/`exit` 先停播放再以 0 退出。
+6. `session` 拆出可测试入口 `runSession(Editor&, istream&, ostream&, ostream&, AudioDeviceFactory)`；`active` 用会话层标记（持有 `PlaybackSession` 且设备已 `start`），不用 `PlaybackSession::playing()`；`loop` 的 tick 上限在会话层校验（不依赖 `setLoop` 的夹取）。
+7. gateway（网关）只在 ADR 0004 与路线图定义边界：后续模块，负责外部请求接入、权限/确认/审计；本版本不建 `gateway/` 目录、不写代码。

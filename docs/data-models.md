@@ -1129,7 +1129,7 @@ click 波形：对 `i = 0 .. clickFrames − 1`，`sample(i) = kClickAmplitude �
 
 - `beatTicks = max(1, kProjectPpq × 4 / denominator)`（一拍多少个 tick；`kProjectPpq = 960`，与 `Renderer` 内部 `TempoMap` 使用的 PPQ 一致；整数除法向下取整，`denominator > 3840` 时 `kProjectPpq × 4 / denominator` 为 0，取 1 作为退化值）；`barTicks = numerator × beatTicks`（一小节多少个 tick）。`numerator`（分子）与 `denominator`（分母）来自 `snapshot.timeSignatures`。
 - 每个拍号段的右边界是下一个 `TimeSignatureEvent` 的 tick（最后一段到 `snapshot.endTick`）；每个拍号段从段起点重新起拍：段起点以及距段起点为 `barTicks` 整倍数的拍点是强拍，其余拍点是弱拍。
-- 拍点 tick 从 0 开始，`tick < snapshot.endTick` 为止（`endTick` 是进入 `events` 的事件最大绝对 tick，释放尾巴期间不生成 click；`endTick == 0` 时没有拍点）；每个拍点用 `renderer.frameForTick(tick)` 换成绝对采样位置。拍点总数上限 `kMaxClicks = 1'000'000`：估算拍点数为各拍号段拍点数之和（段内 `floor((段长 − 1) / beatTicks) + 1`；`段长` 为该拍号段右边界减左边界），超过 `kMaxClicks` 时 `prepare` 抛 `std::invalid_argument`（防止极小 `beatTicks` 与大 `endTick` 组合造成巨量分配）。
+- 拍点 tick 从 0 开始，`tick < snapshot.endTick` 为止（`endTick` 是进入 `events` 的事件最大绝对 tick，释放尾巴期间不生成 click；`endTick == 0` 时没有拍点）；每个拍点用 `renderer.frameForTick(tick)` 换成绝对采样位置。拍点总数上限 `kMaxClicks = 1'000'000`：估算拍点数为各拍号段拍点数之和（段内 `floor((段长 − 1) / beatTicks) + 1`；`段长` 为该拍号段右边界减左边界；`段长 <= 0` 的拍号段跳过），超过 `kMaxClicks` 时 `prepare` 抛 `std::invalid_argument`（防止极小 `beatTicks` 与大 `endTick` 组合造成巨量分配）。
 
 方法：
 

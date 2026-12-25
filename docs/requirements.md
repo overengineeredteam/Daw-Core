@@ -521,7 +521,7 @@
 验收：
 - `platform` 在 Windows 与 Linux 都能编译；Linux 上 `createDefaultAudioDevice()` 抛 `std::runtime_error`。
 - 测试用 `FakeDevice`（继承 `AudioDevice`，按 `bufferFrames` 手动泵回调）驱动 `PlaybackSession`，不打开真实设备。
-- 验收：`start` 失败的设备（混音格式不满足/设备不可用）抛 `std::runtime_error`、`running()` 为 false。
+- `start` 失败的设备（混音格式不满足/设备不可用）抛 `std::runtime_error`、`running()` 为 false。
 - WASAPI 由 `daw_cli play` 手工听音验证（开发机）。
 
 ### FR-2 `Renderer` 实时扩展
@@ -557,7 +557,7 @@
 ### FR-4 定位
 
 - `locateFrame(frame)` 只存原样帧号（不截断；`frame == kNoLocate`（`std::numeric_limits<std::uint64_t>::max()`）时存为 `kNoLocate − 1`，该值是保留哨兵；`locateRequest_.store(frame, release)`），音频线程在下一个 `render` 块边界截到 `totalFrames` 并执行；不追音；多次调用后者覆盖前者；块边界处理途中到达的请求由下一次 `render` 取走。
-- 块边界定位后：`positionFrames = 截断后帧`，节拍器 `reset(帧)`；`帧 >= totalFrames` 时按 FR-5 的循环换算判定循环——循环有效则 `locate(startFrame)`、`positionFrames = startFrame`、节拍器 `reset(startFrame)`、`finished = false`（`playing` 不变），循环无效才 `finished = true`、`playing = false`；`帧 < totalFrames` 时 `finished = false`（若在循环区间外，按 FR-5 在块边界跳到 `startFrame`）。
+- 块边界定位后：`positionFrames = 截断后帧`，节拍器 `reset(帧)`；`帧 >= totalFrames` 时按 FR-5 的循环换算判定循环（循环有效时先定位 `frame`/`reset(frame)`，再按循环换算定位 `startFrame`/`reset(startFrame)`）——循环有效则 `positionFrames = startFrame`、`finished = false`（`playing` 不变），循环无效才 `finished = true`、`playing = false`；`帧 < totalFrames` 时 `finished = false`（若在循环区间外，按 FR-5 在块边界跳到 `startFrame`）。
 
 验收：
 - 播放中途 `locateFrame(24000)`：下一次 `render` 起从 24000 渲染，前后不混入旧 voice。
@@ -582,7 +582,7 @@
 
 ### FR-6 节拍器 `ClickTrack`
 
-- 拍点：`beatTicks = max(1, 960 × 4 / denominator)`（`kProjectPpq`，整数除法，分母大于 3840 时退化为 1 tick）、`barTicks = numerator × beatTicks`；估算拍点数为各拍号段拍点数之和（段内 `floor((段长 − 1) / beatTicks) + 1`），超过 `kMaxClicks = 1'000'000` 时 `prepare` 抛 `std::invalid_argument`；每个拍号段右边界为下一个 `TimeSignatureEvent` 的 tick（最后一段到 `snapshot.endTick`），从段起点重新起拍；段起点与距段起点 `barTicks` 整倍数的拍点为强拍，其余弱拍；拍点 tick 从 0 到 `< snapshot.endTick`（`endTick == 0` 时没有拍点）；click 帧 = `renderer.frameForTick(tick)`。
+- 拍点：`beatTicks = max(1, 960 × 4 / denominator)`（`kProjectPpq`，整数除法，分母大于 3840 时退化为 1 tick）、`barTicks = numerator × beatTicks`；估算拍点数为各拍号段拍点数之和（段内 `floor((段长 − 1) / beatTicks) + 1`，`段长 <= 0` 的拍号段跳过），超过 `kMaxClicks = 1'000'000` 时 `prepare` 抛 `std::invalid_argument`；每个拍号段右边界为下一个 `TimeSignatureEvent` 的 tick（最后一段到 `snapshot.endTick`），从段起点重新起拍；段起点与距段起点 `barTicks` 整倍数的拍点为强拍，其余弱拍；拍点 tick 从 0 到 `< snapshot.endTick`（`endTick == 0` 时没有拍点）；click 帧 = `renderer.frameForTick(tick)`。
 - 波形：`kClickAmplitude × sin(2π f i / sampleRate) × (1 − i / clickFrames)`，强拍 1500 Hz、弱拍 1000 Hz，`kClickAmplitude = 0.25`，`clickFrames = llround(0.02 × sampleRate)`；同时响上限 `kMaxActiveClicks = 8`（满时丢弃新 click）。
 - `mix(interleaved, frames, startFrame)`：按绝对帧 `a` 求 `i = a − clickFrame` 取波形（跨段继续）；`reset(frame)` 清空全部正在响的 click，`nextClick` 指向第一个 `clickFrame >= frame` 的拍点（`frame` 及之后的拍点重新触发，`frame` 之前开始的丢弃）。
 - `setMetronomeEnabled(bool)` 默认 false；开启/停止/定位/回绕/重新开始/切换时对齐游标；关闭后不再混音；不改变 voice、`totalFrames`、音乐事件，不进离线输出；click 叠加直接相加、不做限幅。

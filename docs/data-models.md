@@ -981,14 +981,14 @@ Project（第 8 节）
 RenderSnapshot（9.2 节，只读）
   │ PlaybackSession 构造 / updateSnapshot()       控制线程，prepare 新 RenderProgram 与其 ClickTrack
   ▼
-RenderProgram { RenderSnapshot + ClickTrack + 已 prepare 的 Renderer }
+RenderProgram（渲染程序：快照 + 节拍器 + 已 prepare 的渲染器）
   │ PlaybackSession::render(interleaved, frames)  音频线程，无分配/无锁/无 IO/无异常
   │   ├─ 块边界：取走 pending 新程序、应用 locate / play / stop 请求
   │   ├─ 流式调用 Renderer::renderBlock、循环区间回绕
   │   └─ 混入 active 程序的 ClickTrack（节拍器开启时）
   ▼
 float 立体声 PCM 块（frames × 2 个 float；PCM 的含义见 9.4 节）
-  │ AudioDevice（Windows WASAPI 共享模式）的音频线程回调
+  │ AudioDevice（音频设备抽象；Windows 后端用 WASAPI 共享模式）的音频线程回调
   ▼
 扬声器
 ```
@@ -1013,16 +1013,18 @@ float 立体声 PCM 块（frames × 2 个 float；PCM 的含义见 9.4 节）
 |---|---|---|
 | `AudioDeviceInfo info() const noexcept` | 设备信息：`sampleRate`（来自设备混音格式）与 `channels` 在 `start` 前可用；`bufferFrames` 在 `start` 前是请求值（Windows 后端取 `llround(0.02 × sampleRate)`），`start` 成功后更新为设备实际缓冲帧数（`GetBufferSize()`，见下） | 任意 |
 | `bool running() const noexcept` | 音频线程是否仍在运行：`start` 成功后为 true；`stop` 后或设备线程因错误退出后为 false；`start` 之前为 false | 任意 |
-| `void start(AudioRenderCallback callback, void* context)` | 启动设备并开始按 `bufferFrames` 周期调用回调；失败抛 `std::runtime_error`；每个设备实例只能 `start` 一次，`stop` 后再 `start` 抛 `std::runtime_error` | 控制线程 |
+| `void start(AudioRenderCallback callback, void* context)` | 启动设备并按当前可用帧数调用回调（每次最多 `bufferFrames` 帧）；失败抛 `std::runtime_error`；每个设备实例只能 `start` 一次，`stop` 后再 `start` 抛 `std::runtime_error` | 控制线程 |
 | `void stop() noexcept` | 停止设备并等待音频线程结束（join，等待线程退出）；幂等；析构时若仍在运行则自动调用 `stop()` | 控制线程 |
 
 设备契约：`start` 成功后 `info().bufferFrames` 更新为设备实际缓冲帧数（Windows 后端取 `GetBufferSize()`，此后不变）；音频线程每次回调传入的 `frames` 是当前可用帧数，满足 `1 <= frames <= info().bufferFrames`（不保证每次等于 `bufferFrames`；`PlaybackSession::render` 接受任意 `frames`）；`stop` 返回后不再调用回调；`start` 失败后 `running()` 为 false、资源已释放、析构安全。
+
+`~PlaybackSession()`（控制线程，在设备 `stop()` 之后）释放 `active_`、`pending_` 与整条 `retiredHead_` 链上的所有 `RenderProgram`（调用方不需要先 `collectRetired()`；若已调用则链为空）。
 
 工厂函数 `std::unique_ptr<AudioDevice> createDefaultAudioDevice()`：Windows 返回默认输出设备的 WASAPI 后端（只打开并读取设备信息，不开始推流）；其他平台抛 `std::runtime_error`（v0.4.0 没有其他平台后端，Android 后端属阶段 8「Android 音频后端」）。
 
 Windows 后端（`platform/src/audio_device_wasapi.cpp`，只在 Windows 编译；平台无关部分放在 `platform/src/audio_device.cpp`）：
 
-- WASAPI（Windows Audio Session API）**共享模式**（shared mode，不独占设备、不需要管理员权限）、**事件驱动**（event-driven，等待设备事件后填充缓冲）。`start` 的顺序：`Initialize`（20 毫秒缓冲时长）→ `GetBufferSize()` 作为实际 `bufferFrames` 更新 `info()` → `SetEventHandle`（先注册事件，再预填）→ 调用一次回调按 `bufferFrames` 预填首个缓冲并 `ReleaseBuffer` → `Start` 推流 → 启动设备线程。设备线程循环：先检查停止标志（为 true 则退出），再 `WaitForSingleObject(hEvent, 100 毫秒)`（有限超时，超时后回到循环开头重查停止标志）→ `GetCurrentPadding` 算可用帧数 `available = bufferFrames − padding`；`available > 0` 时 `GetBuffer(available)`、调用回调（`frames = available`）、`ReleaseBuffer(available)`。
+- WASAPI（Windows Audio Session API）**共享模式**（shared mode，不独占设备、不需要管理员权限）、**事件驱动**（event-driven，等待设备事件后填充缓冲）。`start` 的顺序：`Initialize`（20 毫秒缓冲时长）→ `GetBufferSize()` 作为实际 `bufferFrames` 更新 `info()` → `SetEventHandle`（先注册事件，再预填）→ 调用一次回调按 `bufferFrames` 预填首个缓冲并 `ReleaseBuffer` → `Start` 推流 → 启动设备线程。设备线程循环：先检查停止标志（为 true 则退出），再 `WaitForSingleObject(hEvent, 100 毫秒)`（有限超时，超时后回到循环开头重查停止标志）；事件返回后、取缓冲前**再检查一次停止标志**（为 true 则退出）→ `GetCurrentPadding` 算可用帧数 `available = bufferFrames − padding`；`available > 0` 时 `GetBuffer(available)`、调用回调（`frames = available`）、`ReleaseBuffer(available)`。
 - 混音格式（mix format）必须是 float32（32 位浮点数）、双声道、交错：`wFormatTag` 为 `WAVE_FORMAT_IEEE_FLOAT`，或 `WAVE_FORMAT_EXTENSIBLE` 且子格式为 `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT`；`nChannels == 2`；`wBitsPerSample == 32`。不满足时 `start` 抛 `std::runtime_error`，不做格式转换。采样率取混音格式的 `nSamplesPerSec`（不做采样率转换）。
 - 设备线程申请 Windows「Pro Audio」线程优先级（`AvSetMmThreadCharacteristics`），失败不影响功能。
 - `stop` 置停止标志、调用 `SetEvent(hEvent)` 唤醒等待中的设备线程、join 设备线程（等待线程结束）、释放音频客户端对象；因为设备线程在等待前与等待超时后都检查停止标志，join 不会挂起，`stop` 返回后不再调用回调。
@@ -1045,7 +1047,7 @@ Windows 后端（`platform/src/audio_device_wasapi.cpp`，只在 Windows 编译�
 
 头文件位置：`engine/include/daw/engine/playback.hpp`（v0.4.0 新建）。
 
-内部类型 `RenderProgram`（渲染程序）：成员按以下顺序声明——`RenderSnapshot snapshot;`、`ClickTrack click;`、`Renderer renderer;`、`RenderProgram* retireNext = nullptr;`。`renderer` 持有对 `snapshot` 的引用，因此 `snapshot` 必须先于 `renderer` 声明（析构顺序相反：`renderer` 先析构）；`click` 由控制线程在 `prepare` 新程序时用新快照与新 `renderer` 调 `ClickTrack::prepare` 生成（可分配、可抛异常），之后音频线程只调用 `active->click.reset/mix`。`retireNext` 只在音频线程把程序压入退休栈时写一次，之后只读；程序在堆上由控制线程 `new` 创建、由控制线程 `delete`，音频线程从不创建/销毁 `RenderProgram`（只调用其 `Renderer::locate`/`renderBlock` 与 `ClickTrack::reset`/`mix`，并做原子指针交换与入栈）。
+内部类型 `RenderProgram`（渲染程序，不可拷贝、不可移动）：成员按以下顺序声明——`RenderSnapshot snapshot;`、`ClickTrack click;`、`Renderer renderer;`、`RenderProgram* retireNext = nullptr;`。`renderer` 持有对 `snapshot` 的引用，因此 `snapshot` 必须先于 `renderer` 声明（析构顺序相反：`renderer` 先析构）；`click` 由控制线程在 `prepare` 新程序时用新快照与新 `renderer` 调 `ClickTrack::prepare` 生成（可分配、可抛异常），之后音频线程只调用 `active->click.reset/mix`。`retireNext` 只在音频线程把程序压入退休栈时写一次，之后只读；程序在堆上由控制线程 `new` 创建、由控制线程 `delete`，音频线程从不创建/销毁 `RenderProgram`（只调用其 `Renderer::locate`/`renderBlock` 与 `ClickTrack::reset`/`mix`，并做原子指针交换与入栈）。
 
 构造函数：`PlaybackSession(RenderSnapshot snapshot, const RenderConfig& config)`，控制线程调用；用 `snapshot` 与 `config` 创建首个 `RenderProgram`（`Renderer::prepare(config)` 与 `ClickTrack::prepare(...)` 可分配、可抛异常；非法 `RenderConfig` 或非法快照抛 `std::invalid_argument`，分配失败抛 `std::bad_alloc`）；保存 `config` 供 `updateSnapshot` 复用。会话本身不创建、不打开设备；调用方负责保证 `config.sampleRate` 与设备 `info().sampleRate` 一致（会话不校验）。
 
@@ -1077,7 +1079,7 @@ Windows 后端（`platform/src/audio_device_wasapi.cpp`，只在 Windows 编译�
 | `void play() noexcept` | 置 `playRequested_ = true`、`stopRequested_ = false`；不改 `finished_`/`playing_`。开始/继续/重新开始全部由音频线程在下一个块边界按当时的 `finished_` 决定（见 `render` 第 4 步） |
 | `void stop() noexcept` | 置 `stopRequested_ = true`、`playRequested_ = false`；请求在块边界重置节拍器游标；位置与 voice 保留 |
 | `void locateFrame(std::uint64_t frame) noexcept` | 把请求帧号（原样，不截断；`frame == kNoLocate` 时改存 `kNoLocate − 1`，保证不会被当成“无请求”）用 `locateRequest_.store(frame, std::memory_order_release)` 存入；多次调用后者覆盖前者；真正的截断与生效在下一个块边界执行（见 `render` 第 2 步）；若请求在音频线程块边界处理途中到达，则由下一次 `render` 的 `exchange` 取走 |
-| `bool setLoop(core::Tick startTick, core::Tick endTick) noexcept` | 设置循环区间 `[startTick, endTick)`（半开）；`startTick < 0` 或 `endTick <= startTick` 返回 false 且不改变原循环；不校验 `kMaxTick`；成功返回 true；下一个块边界生效 |
+| `bool setLoop(core::Tick startTick, core::Tick endTick) noexcept` | 设置循环区间 `[startTick, endTick)`（半开）；`startTick < 0` 或 `endTick <= startTick` 返回 false 且不改变原循环；`endTick` 夹到 `kMaxTick`（`0x0FFFFFFF`，避免 `frameForTick` 溢出）；成功返回 true；下一个块边界生效 |
 | `void clearLoop() noexcept` | 关闭循环区间并把起止 tick 清零 |
 | `bool loopEnabled() const noexcept` | 读 `loopEnabled_` |
 | `core::Tick loopStartTick() const noexcept` / `core::Tick loopEndTick() const noexcept` | 读循环区间起止 tick（未开启时为 0） |
@@ -1097,7 +1099,7 @@ Windows 后端（`platform/src/audio_device_wasapi.cpp`，只在 Windows 编译�
    - `next->renderer.locate(positionFrames_)`（`positionFrames_` 不截断，保持原值；超过新 `totalFrames` 时 `locate` 截到新 `totalFrames`，`positionFrames_` 原值保留）；
    - 把旧 `active_` 压入 `retiredHead_` 无锁栈（`node->retireNext = retiredHead_.load(std::memory_order_relaxed)`，再 `compare_exchange_weak` 循环，成功用 `acq_rel`、失败用 `relaxed`；旧程序只入栈一次、不复用，因此不需要标签指针防 ABA）；
    - `active_ = next`；`totalFrames_.store(next->renderer.totalFrames())`；`active_->click.reset(positionFrames_)`；
-   - 若 `positionFrames_ >= totalFrames_`：`finished_.store(true)`、`playing_.store(false)`。
+   - 若 `positionFrames_ >= totalFrames_`：按第 7 步同一公式用新程序判定循环（`loopEnabled_` 为 true 时算 `startFrame`/`endFrame`）；循环有效则 `active_->renderer.locate(startFrame)`、`positionFrames_ = startFrame`、`active_->click.reset(startFrame)`、`finished_ = false`（`playing_` 不变）；循环无效才 `finished_.store(true)`、`playing_.store(false)`。
 2. **定位请求**：`std::uint64_t frame = locateRequest_.exchange(kNoLocate, std::memory_order_acq_rel)`；若 `frame != kNoLocate`：截到 `totalFrames_`（`frame = min(frame, totalFrames_)`），`active_->renderer.locate(frame)`，`positionFrames_ = frame`，`active_->click.reset(frame)`；`frame >= totalFrames_` 时 `finished_ = true`、`playing_ = false`，否则 `finished_ = false`。
 3. **停止请求**：若 `stopRequested_.exchange(false, std::memory_order_acq_rel)` 为 true：`playing_ = false`；`active_->click.reset(positionFrames_)`（清正在响的 click）；不改变 `positionFrames_` 与 voice 池。
 4. **播放请求**：若 `playRequested_.exchange(false, std::memory_order_acq_rel)` 为 true：
@@ -1119,13 +1121,13 @@ Windows 后端（`platform/src/audio_device_wasapi.cpp`，只在 Windows 编译�
 
 头文件位置：`engine/include/daw/engine/click_track.hpp`（v0.4.0 新建）。
 
-常量：`kClickSeconds = 0.02`（click 时长 20 毫秒）、`kClickAmplitude = 0.25`、强拍频率 `1500 Hz`、弱拍频率 `1000 Hz`、`kMaxActiveClicks = 8`（同时正在响的 click 上限）。
+内部游标 `nextClick` 指向下一个尚未处理的拍点（下标）；常量：`kClickSeconds = 0.02`（click 时长 20 毫秒）、`kClickAmplitude = 0.25`、强拍频率 `1500 Hz`、弱拍频率 `1000 Hz`、`kMaxActiveClicks = 8`（同时正在响的 click 上限）。
 
 click 波形：对 `i = 0 .. clickFrames − 1`，`sample(i) = kClickAmplitude × sin(2π × f × i / sampleRate) × (1 − i / clickFrames)`，其中 `clickFrames = llround(kClickSeconds × sampleRate)`，强拍 `f = 1500`、弱拍 `f = 1000`；左右声道叠加同一个值。
 
 拍点（click 在哪个采样点开始）生成规则（`prepare` 时一次算好）：
 
-- `beatTicks = kProjectPpq × 4 / denominator`（一拍多少个 tick；`kProjectPpq = 960`，与 `Renderer` 内部 `TempoMap` 使用的 PPQ 一致）；`barTicks = numerator × beatTicks`（一小节多少个 tick）。`numerator`（分子）与 `denominator`（分母）来自 `snapshot.timeSignatures`。
+- `beatTicks = max(1, kProjectPpq × 4 / denominator)`（一拍多少个 tick；`kProjectPpq = 960`，与 `Renderer` 内部 `TempoMap` 使用的 PPQ 一致；整数除法向下取整，`denominator > 3840` 时 `kProjectPpq × 4 / denominator` 为 0，取 1 作为退化值）；`barTicks = numerator × beatTicks`（一小节多少个 tick）。`numerator`（分子）与 `denominator`（分母）来自 `snapshot.timeSignatures`。
 - 每个拍号段的右边界是下一个 `TimeSignatureEvent` 的 tick（最后一段到 `snapshot.endTick`）；每个拍号段从段起点重新起拍：段起点以及距段起点为 `barTicks` 整倍数的拍点是强拍，其余拍点是弱拍。
 - 拍点 tick 从 0 开始，`tick < snapshot.endTick` 为止（`endTick` 是进入 `events` 的事件最大绝对 tick，释放尾巴期间不生成 click；`endTick == 0` 时没有拍点）；每个拍点用 `renderer.frameForTick(tick)` 换成绝对采样位置。
 
@@ -1137,18 +1139,18 @@ click 波形：对 `i = 0 .. clickFrames − 1`，`sample(i) = kClickAmplitude �
 | `void reset(std::uint64_t frame) noexcept` | `nextClick` 指向第一个拍点帧 `>= frame` 的拍点；清空全部正在响的 click（`frame` 之前开始的 click 被丢弃；`frame` 及之后的拍点会在后续 `mix` 中重新触发） | 音频线程 |
 | `void mix(float* interleaved, std::size_t frames, std::uint64_t startFrame) noexcept` | 把帧区间 `[startFrame, startFrame + frames)` 内开始以及正在响的 click 叠加到交错缓冲 | 音频线程 |
 
-`mix` 的细节：按 `nextClick` 顺序处理 `clickFrame ∈ [startFrame, startFrame + frames)` 的拍点——若正在响的 click 数已达 `kMaxActiveClicks`，丢弃该新 click；否则登记一个正在响的 click（记录拍点帧 `clickFrame` 与强/弱波形），并推进 `nextClick`。对每个正在响的 click，在区间内的每个绝对帧 `a` 取 `i = a − clickFrame`（这是相对 click 起点的偏移，不是段内偏移）；`0 <= i < clickFrames` 时把 `sample(i)` 加到该帧左右声道；`i` 达到 `clickFrames` 后该 click 结束（移除）。一个 click 可以跨多个 `mix` 段继续（由 `i = a − clickFrame` 自然保证）。
+`mix` 的细节：先跳过 `nextClick` 指针处所有 `clickFrame < startFrame` 的拍点（推进 `nextClick`）；然后按 `nextClick` 顺序处理 `clickFrame ∈ [startFrame, startFrame + frames)` 的拍点——若正在响的 click 数已达 `kMaxActiveClicks`，丢弃该新 click，**同样推进 `nextClick`**（避免阻塞后续拍点）；否则登记一个正在响的 click（记录拍点帧 `clickFrame` 与强/弱波形），并推进 `nextClick`。对每个正在响的 click，在区间内的每个绝对帧 `a` 取 `i = a − clickFrame`（这是相对 click 起点的偏移，不是段内偏移）；`0 <= i < clickFrames` 时把 `sample(i)` 加到该帧左右声道；`i` 达到 `clickFrames` 后该 click 结束（移除）。一个 click 可以跨多个 `mix` 段继续（由 `i = a − clickFrame` 自然保证）。
 
 `PlaybackSession` 对节拍器的接线：`ClickTrack` 是 `RenderProgram` 的成员，由控制线程在构造/`updateSnapshot` 时 `prepare`，音频线程只调用 `active_->click.reset/mix`；`setMetronomeEnabled(true)`、`stop()`、定位生效、循环回绕、播放重新开始、快照切换都会把节拍器 `reset` 到当前播放位置；关闭节拍器后不再调用 `mix`（正在响的 click 立即静音；下次启用时 `reset` 清空）；节拍器不改变 voice、`totalFrames` 与音乐事件，不进入离线 `renderOffline` 与 WAV 输出。
 
 ### 10.6 走带规则
 
 - **位置单位**：`positionFrames_` 与 `locateFrame(frame)` 用绝对采样位置（从工程开头第 0 个采样点算起）；循环区间用 tick（音乐时间），由当前程序 `Renderer::frameForTick` 换算。
-- **play / stop**：`play()` 只置请求，音频线程在块边界按当时的 `finished_` 处理：为 true 时重新开始（有效循环回到循环起点，否则定位到 0），否则从当前位置继续（保留 voice）。`stop()` 只停止推进、保留位置与 voice（不调用 `locate`）；再次 `play()` 从停止位置继续（voice 保留的是 `stop` 时的状态；在无前序尾音时与离线结果对应切片一致）。
+- **play / stop**：`play()` 只置请求（调用方在 `start` 后需调用 `play()` 才会开始播放），音频线程在块边界按当时的 `finished_` 处理：为 true 时重新开始（有效循环回到循环起点，否则定位到 0），否则从当前位置继续（保留 voice）。`stop()` 只停止推进、保留位置与 voice（不调用 `locate`）；再次 `play()` 从停止位置继续（voice 保留的是 `stop` 时的状态；在无前序尾音时与离线结果对应切片一致）。
 - **locate**：`locateFrame(frame)` 只存原样帧号；块边界截到 `totalFrames_` 后执行，立即截断（不做淡出）；不追音；voice 池、滤波器、automation 游标、节拍器游标全部复位。
 - **finished**：只由音频线程写：在到达 `totalFrames_` 无法继续时置 true 并停 `playing_`；之后 `render` 输出静音，直到 `play()` 触发的下一次块边界重新开始。空工程（`totalFrames == 0`）：`play()` 后下一次 `render` 的块边界（第 4 步）立即置 `finished_ = true`、`playing_ = false` 并输出静音。
-- **循环**：区间 `[startFrame, endFrame)`，`endFrame = min(frameForTick(endTick), totalFrames_)`；循环有效指 `startFrame < endFrame`。循环有效时：位置在区间外则块边界跳到 `startFrame`；到达 `endFrame` 回绕到 `startFrame`（`locate` + 节拍器 `reset`）；循环有效时 `finished_` 保持 false、`playing_` 保持 true；`clearLoop()` 后恢复正常结束语义；`setLoop` 不校验 `kMaxTick`，超出工程末尾的 `endTick` 由 `endFrame` 截到 `totalFrames_`。
-- **快照切换**：`updateSnapshot` 在控制线程准备新程序；块边界切换；保持 `positionFrames_`（不截断）；新程序 `locate` 到该位置；不追音、不做交叉淡化；准备失败保留旧程序与原 `pending_`；多次更新合并为最后一个 pending；旧程序由 `collectRetired()` 释放。
+- **循环**：区间 `[startFrame, endFrame)`，`endFrame = min(frameForTick(endTick), totalFrames_)`（`endTick` 在 `setLoop` 时夹到 `kMaxTick`）；循环有效指 `startFrame < endFrame`。循环有效时：位置在区间外则块边界跳到 `startFrame`；到达 `endFrame` 回绕到 `startFrame`（`locate` + 节拍器 `reset`）；循环有效时 `finished_` 保持 false、`playing_` 保持 true；`clearLoop()` 后恢复正常结束语义；超出工程末尾的 `endTick` 由 `endFrame` 截到 `totalFrames_`。
+- **快照切换**：`updateSnapshot` 在控制线程准备新程序；块边界切换；保持 `positionFrames_`（不截断）；新程序 `locate` 到该位置；不追音、不做交叉淡化；切换后若 `positionFrames_ >= 新 totalFrames_`：新快照下循环有效时按第 7 步跳到 `startFrame`（`locate(startFrame)`、`positionFrames_ = startFrame`、`click.reset(startFrame)`、`finished_ = false`、`playing_` 不变），循环无效时才置 `finished_ = true`、`playing_ = false`；准备失败保留旧程序与原 `pending_`；多次更新合并为最后一个 pending；旧程序由 `collectRetired()` 释放。
 - **走带状态**：`playing_`、`positionFrames_`、循环、节拍器开关不属于 `Document`，不进入 undo/redo，不写入工程 JSON。
 - **线程边界**：控制线程只调用控制方法；音频线程只调用 `render`；`active_` 程序的内部状态由音频线程独占；`playing()` 等查询是原子读；调用方必须先 `device.stop()`（join 音频线程）再销毁 `PlaybackSession` 与设备对象（设备的回调 `context` 指向会话）；`PlaybackSession` 析构不调用设备 `stop`。
 - **对象回收**：`RenderProgram` 只在控制线程 `new`/`delete`：`updateSnapshot` 释放被 `pending_.exchange` 返回的旧 pending，`collectRetired()` 释放 `retiredHead_.exchange(nullptr)` 取走的链；音频线程从不 `delete`。

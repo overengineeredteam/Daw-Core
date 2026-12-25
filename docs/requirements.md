@@ -515,7 +515,7 @@
 ### FR-1 `AudioDevice` 抽象与 WASAPI 后端
 
 - `platform` 模块（只依赖标准库与 OS API，不依赖 core/engine/io）：`AudioDeviceInfo { sampleRate, channels=2, bufferFrames }`、`AudioRenderCallback`、`AudioDevice`（纯虚 `info`/`running`/`start`/`stop`、虚析构、不可拷贝/移动）、`createDefaultAudioDevice()`。
-- Windows：WASAPI 共享模式、事件驱动、float32 双声道交错；`start` 用 20 毫秒缓冲时长 `Initialize` 并以 `GetBufferSize()` 更新 `info().bufferFrames`；启动时按 `bufferFrames` 先填一个缓冲再 `Start`；混音格式非 float32／非双声道／非 32 位时 `start` 抛 `std::runtime_error`；每次回调的 `frames` 等于 `start` 后的 `info().bufferFrames`；`stop` 置停止标志、发事件、join 音频线程（返回后不再回调）；`stop` 幂等；析构时仍在运行则自动 `stop`；`stop` 后再 `start` 抛 `std::runtime_error`。
+- Windows：WASAPI 共享模式、事件驱动、float32 双声道交错；`start` 用 20 毫秒缓冲时长 `Initialize` 并以 `GetBufferSize()` 更新 `info().bufferFrames`；启动时按 `bufferFrames` 先填一个缓冲再 `Start`；混音格式非 float32／非双声道／非 32 位时 `start` 抛 `std::runtime_error`；每次回调的 `frames` 满足 `1 <= frames <= start` 后的 `info().bufferFrames`（不保证相等，按当前可用帧数调用）；`stop` 置停止标志、发事件、join 音频线程（返回后不再回调）；`stop` 幂等；析构时仍在运行则自动 `stop`；`stop` 后再 `start` 抛 `std::runtime_error`。
 - 非 Windows：`platform` 的 Windows 源文件不编译，`createDefaultAudioDevice()` 抛 `std::runtime_error`（Linux CI 可编译、可链接、可用假设备测会话）。
 
 验收：
@@ -567,14 +567,14 @@
 
 ### FR-5 循环区间
 
-- `setLoop(startTick, endTick)` / `clearLoop()` / `loopEnabled()` / `loopStartTick()` / `loopEndTick()`；区间 `[start, end)`，`start < 0` 或 `end <= start` 返回 false 且不改原循环；不校验 `kMaxTick`；下一个块边界生效。`clearLoop()` 把 `enabled` 置 false 且起止 tick 清零。
+- `setLoop(startTick, endTick)` / `clearLoop()` / `loopEnabled()` / `loopStartTick()` / `loopEndTick()`；区间 `[start, end)`，`start < 0` 或 `end <= start` 返回 false 且不改原循环；`endTick` 夹到 `kMaxTick`（`0x0FFFFFFF`）；下一个块边界生效。`clearLoop()` 把 `enabled` 置 false 且起止 tick 清零。
 - 循环帧由当前程序 `frameForTick` 换算，`endFrame` 截到 `totalFrames`；循环有效指 `startFrame < endFrame`。
 - 循环有效时：位置在 `[startFrame, endFrame)` 外则在块边界跳到 `startFrame`；到达 `endFrame` 回绕：`locate(startFrame)` + 节拍器 `reset(startFrame)`；一个 `render` 内可多次回绕；循环有效时 `finished` 保持 false、`playing` 保持 true；循环无效时按正常结束处理。
 - 回绕优先于结束：先判断循环有效且到达 `endFrame` → 回绕；否则 `totalFrames` 到达 → 结束。
 
 验收：
 - 循环 `[0, 1920)`：播放到 48000 回绕到 0，回绕后样本等于从 0 重新开始的流式输出（voice 已清空）。
-- 循环区间比一次回调短（例如 `setLoop(0, 40)`：1000 帧 < `bufferFrames = 1056`）：一次 `render` 内多次回绕且不无限循环。
+- 循环区间比一次回调短（例如 `setLoop(0, 10)`：250 帧 < `bufferFrames = 1056`）：一次 `render` 内多次回绕且不无限循环；`setLoop(0, 40)`（1000 帧 < 1056）回绕一次。
 - 位置在循环区间外时（如 `locateFrame(60000)` 后循环 `[0, 1920)`）：块边界跳到循环起点。
 - `clearLoop()` 后正常结束；`loopStartTick()`/`loopEndTick()` 返回 0。
 - 快照切换后循环按新 tempo 换算。
@@ -582,7 +582,7 @@
 
 ### FR-6 节拍器 `ClickTrack`
 
-- 拍点：`beatTicks = 960 × 4 / denominator`（`kProjectPpq`）、`barTicks = numerator × beatTicks`；每个拍号段右边界为下一个 `TimeSignatureEvent` 的 tick（最后一段到 `snapshot.endTick`），从段起点重新起拍；段起点与距段起点 `barTicks` 整倍数的拍点为强拍，其余弱拍；拍点 tick 从 0 到 `< snapshot.endTick`（`endTick == 0` 时没有拍点）；click 帧 = `renderer.frameForTick(tick)`。
+- 拍点：`beatTicks = max(1, 960 × 4 / denominator)`（`kProjectPpq`，整数除法，分母大于 3840 时退化为 1 tick）、`barTicks = numerator × beatTicks`；每个拍号段右边界为下一个 `TimeSignatureEvent` 的 tick（最后一段到 `snapshot.endTick`），从段起点重新起拍；段起点与距段起点 `barTicks` 整倍数的拍点为强拍，其余弱拍；拍点 tick 从 0 到 `< snapshot.endTick`（`endTick == 0` 时没有拍点）；click 帧 = `renderer.frameForTick(tick)`。
 - 波形：`kClickAmplitude × sin(2π f i / sampleRate) × (1 − i / clickFrames)`，强拍 1500 Hz、弱拍 1000 Hz，`kClickAmplitude = 0.25`，`clickFrames = llround(0.02 × sampleRate)`；同时响上限 `kMaxActiveClicks = 8`（满时丢弃新 click）。
 - `mix(interleaved, frames, startFrame)`：按绝对帧 `a` 求 `i = a − clickFrame` 取波形（跨段继续）；`reset(frame)` 清空全部正在响的 click，`nextClick` 指向第一个 `clickFrame >= frame` 的拍点（`frame` 及之后的拍点重新触发，`frame` 之前开始的丢弃）。
 - `setMetronomeEnabled(bool)` 默认 false；开启/停止/定位/回绕/重新开始/切换时对齐游标；关闭后不再混音；不改变 voice、`totalFrames`、音乐事件，不进离线输出；click 叠加直接相加、不做限幅。
@@ -613,7 +613,7 @@
 
 ### FR-8 CLI `play`
 
-- `daw_cli play <project.json> [--seconds N]`：加载工程（含 v1 迁移提示）→ 快照 → `createDefaultAudioDevice` → 读 `info()` → 构造 `RenderConfig{sampleRate, bufferFrames}` 与 `PlaybackSession`（调用方保证 `sampleRate` 始终取设备值）→ `device.start(&PlaybackSession::renderCallback, &session)`；stdout 固定输出两行：`device: sampleRate=<n> channels=2 bufferFrames=<n>` 与 `playback: frames=<n> duration=<seconds>s`（`duration = frames / sampleRate`，`std::fixed` + `std::setprecision(3)`）；`--seconds N`（非负浮点数，秒；`N <= 0` 视为参数错误退出码 2）到时停止；缺省播到结束；用户按 Ctrl+C 退出（退出前 `device.stop()`，退出码 0）。
+- `daw_cli play <project.json> [--seconds N]`：加载工程（含 v1 迁移提示）→ 快照 → `createDefaultAudioDevice` → 读 `info()` → 构造 `RenderConfig{sampleRate, bufferFrames}` 与 `PlaybackSession`（`sampleRate` 取设备值；`blockSize` 用启动前的请求值，仅影响分段、不影响结果）→ `device.start(&PlaybackSession::renderCallback, &session)` → `session.play()`（开始播放的请求在下一次块边界被消费）→ `start` 成功后读更新后的 `info()`，stdout 固定输出两行：`device: sampleRate=<n> channels=2 bufferFrames=<n>` 与 `playback: frames=<n> duration=<seconds>s`（`duration = totalFrames / sampleRate`，`std::fixed` + `std::setprecision(3)`）；`--seconds N`（正浮点数，秒；`N <= 0` 或非数字视为参数错误退出码 2）到时停止，若在此之前播完则按播完结束；用户按 Ctrl+C 退出（退出前 `device.stop()`，退出码 0）；`--seconds` 到时或播完后的退出码为 0。
 - 失败（非法工程、未知 instrument、无设备/设备格式不满足、`start` 失败）→ stderr `error: <message>`、退出码 1；参数个数错误/未知命令/`--seconds` 值非法 → 退出码 2。
 
 验收：

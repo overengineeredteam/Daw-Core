@@ -47,7 +47,7 @@
 
 ## 决策 5：线程边界与无锁退役
 
-- 控制线程：构造会话、`play`/`stop`/`locateFrame`/`setLoop`/`clearLoop`/`setMetronomeEnabled`/`updateSnapshot`/`collectRetired`、状态查询；`RenderProgram` 只在控制线程 `new`/`delete`。
+- 控制线程：构造/析构会话（析构释放 `active_`、`pending_` 与退休链）、`play`/`stop`/`locateFrame`/`setLoop`/`clearLoop`/`setMetronomeEnabled`/`updateSnapshot`/`collectRetired`、状态查询；`RenderProgram` 只在控制线程 `new`/`delete`。
 - 音频线程：`PlaybackSession::render`（设备回调调用）；独占 `active_` 程序与 `ClickTrack` 内部状态；只调用 `Renderer::locate`/`renderBlock`、`ClickTrack::reset`/`mix`、原子交换与退休栈入栈，不分配、不加锁、不 I/O、不抛异常、不 delete。
 - 原子协议：所有会话原子量均为 `is_always_lock_free` 的基本类型（`bool`、`int`、`std::uint64_t`、`core::Tick`、指针；`static_assert` 固定），不使用 `std::atomic<大结构体>`。
 - `pending_`：控制线程 `exchange(newProgram, acq_rel)` 发布并释放返回的旧指针（非空时）；音频线程 `exchange(nullptr, acq_rel)` 取走。`retiredHead_`：音频线程 CAS 循环入栈（成功 `acq_rel`、失败 `relaxed`；节点只入栈一次、不复用，因此无需标签指针防 ABA）；控制线程 `exchange(nullptr, acq_rel)` 一次取走整条链释放。`locateRequest_`/`metronomeResetRequest_`/`playRequested_`/`stopRequested_` 由控制线程 `store(true)`/`store(帧号)`，音频线程 `exchange` 取走。
@@ -59,7 +59,7 @@
 
 ## 决策 6：CLI 只加最小 `play`；`session` 交互式命令留到阶段 3
 
-- `daw_cli play <project.json> [--seconds N]`：加载工程 → 快照 → `createDefaultAudioDevice` → 读 `info()` → 构造 `RenderConfig{sampleRate, bufferFrames}` 与 `PlaybackSession` → `device.start(&PlaybackSession::renderCallback, &session)`；stdout 固定两行摘要（`device: ...`、`playback: ...`）；`--seconds N`（非负浮点数，`N <= 0` 归参数错误）到时停止；Ctrl+C 退出（退出前 `device.stop()`）。
+- `daw_cli play <project.json> [--seconds N]`：加载工程 → 快照 → `createDefaultAudioDevice` → 读 `info()` → 构造 `RenderConfig{sampleRate, bufferFrames}` 与 `PlaybackSession` → `device.start(&PlaybackSession::renderCallback, &session)` → `session.play()`（`start` 成功后读更新后的 `info()`）；stdout 固定两行摘要（`device: ...`、`playback: ...`）；`--seconds N`（正浮点数，`N <= 0` 或非数字归参数错误）到时停止；Ctrl+C 退出（退出前 `device.stop()`）。
 - 不做 `daw_cli session` 的 `play`/`stop`/`loop`/`metronome` 交互命令（阶段 3「命令/查询入口完善」与 CLI 完善一起做）。
 
 理由：`play` 足够手工验证 WASAPI 与实时会话；交互式命令要等命令/查询入口统一设计。

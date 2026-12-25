@@ -5,6 +5,7 @@
 ### Added
 
 - `io`：`QueryJson` 补齐与查询请求文件 `daw.query`（`query_json.hpp`/`query_json.cpp`）：`QueryJsonError`、`summary`/`tracks`/`automation`、`run(project, queryJson)`（schema 1 + queries 的 8 个查询 op：`get_project_summary`/`list_tracks`/`get_track`/`get_clip`/`get_clip_notes`/`get_clip_control_events`/`get_track_automation`/`get_timeline`，错误前缀 `Query JSON: `，未知 ID 按 op 归属为 `clip '<id>' does not exist`/`track '<id>' does not exist`）；既有 `showLine`/`notes`/`controlEvents`/`track`/`clip`/`timeline` 输出不变。
+- `cli`：新增 `query <project.json> <query.json>`（`QueryJson::run` 执行 `daw.query` 文件并输出结果数组；读文件失败 `error: cannot open file: <path>`）与 `automation <project.json> <trackId>`（输出该轨道 lane 数组；未知 trackId `error: track '<id>' does not exist`）；`printUsage` 增加两行。
 
 ## v0.4.0 - 2026-12-25
 

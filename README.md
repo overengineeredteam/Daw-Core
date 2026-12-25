@@ -6,7 +6,7 @@
 
 **v0.1.0：MIDI ↔ JSON 双向转换**（已发布）
 
-**v0.4.0：实时播放**（进行中：`platform` `AudioDevice` 与 WASAPI 后端、`Renderer` 实时扩展、`ClickTrack` 节拍器已实现；`PlaybackSession`、CLI `play` 待实现）
+**v0.4.0：实时播放**（进行中：`platform` `AudioDevice` 与 WASAPI 后端、`Renderer` 实时扩展、`ClickTrack` 节拍器、`PlaybackSession` 走带与流式渲染已实现；循环/快照切换、CLI `play` 待实现）
 
 **v0.3.0：离线引擎**（已发布，2026-12-25：`engine` 渲染快照、`Renderer` 调度/合成/混音/automation、`io` `WavWriter`、CLI `render`、验收套件更新）
 

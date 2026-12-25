@@ -16,7 +16,7 @@
 ## 决策 2：`AudioDevice` 抽象放 `platform`，Windows 用 WASAPI 共享模式，其他平台抛错
 
 - `platform/include/daw/platform/audio_device.hpp`：`AudioDeviceInfo`、`AudioRenderCallback`、`AudioDevice`（纯虚方法 + 虚析构）、`createDefaultAudioDevice()`；只依赖标准库与 OS API。
-- Windows 后端（只在 Windows 编译）：WASAPI 共享模式、事件驱动、float32 双声道交错；`start` 顺序 `Initialize`（20 ms）→ `GetBufferSize()` 更新 `info().bufferFrames` → `SetEventHandle` → 按 `bufferFrames` 预填首个缓冲 → `Start` → 启动设备线程（线程循环先查停止标志，再 `WaitForSingleObject(hEvent, 100 ms)` 超时，按 `GetCurrentPadding` 可用帧数回调，`frames` 可为 1..`bufferFrames`）；Pro Audio 线程优先级（失败可忽略）；混音格式非 float32/双声道/32 位时 `start` 抛 `std::runtime_error`；`stop` 置停止标志、`SetEvent` 唤醒、join 线程后不再回调；`stop` 后再 `start` 抛错；析构自动 `stop`。
+- Windows 后端（只在 Windows 编译）：WASAPI 共享模式、事件驱动、float32 双声道交错；`start` 顺序 `Initialize`（20 ms）→ `GetBufferSize()` 更新 `info().bufferFrames` → `SetEventHandle` → 按 `bufferFrames` 预填首个缓冲 → `Start` → 启动设备线程（线程循环先查停止标志，再 `WaitForSingleObject(hEvent, 100 ms)`（有限超时；超时后回到循环顶重查停止标志），事件返回后再查一次停止标志，然后按 `GetCurrentPadding` 可用帧数回调，`frames` 可为 1..`bufferFrames`）；Pro Audio 线程优先级（失败可忽略）；混音格式非 float32/双声道/32 位时 `start` 抛 `std::runtime_error`；`stop` 置停止标志、`SetEvent` 唤醒、join 线程后不再回调；`stop` 后再 `start` 抛错；析构自动 `stop`。
 - 非 Windows：`createDefaultAudioDevice()` 抛 `std::runtime_error`；Linux CI 可编译（Windows 源文件不参与编译），测试用假设备（`FakeDevice`）驱动 `PlaybackSession::render`。
 - **Android 后端与 NDK 交叉编译挪到阶段 8（Android 音频后端）**；CI 保持 `ubuntu-latest`，不加 Windows job（Windows 后端由开发机 `cmake --build --preset dev` 编译 + `daw_cli play` 手工听音验证）。
 
@@ -59,7 +59,7 @@
 
 ## 决策 6：CLI 只加最小 `play`；`session` 交互式命令留到阶段 3
 
-- `daw_cli play <project.json> [--seconds N]`：加载工程 → 快照 → `createDefaultAudioDevice` → 读 `info()` → 构造 `RenderConfig{sampleRate, bufferFrames}` 与 `PlaybackSession` → `device.start(&PlaybackSession::renderCallback, &session)` → `session.play()`（`start` 成功后读更新后的 `info()`）；stdout 固定两行摘要（`device: ...`、`playback: ...`）；`--seconds N`（正浮点数，`N <= 0` 或非数字归参数错误）到时停止；Ctrl+C 退出（退出前 `device.stop()`）。
+- `daw_cli play <project.json> [--seconds N]`：加载工程 → 快照 → `createDefaultAudioDevice` → 读 `info()` → 构造 `RenderConfig{sampleRate, bufferFrames}` 与 `PlaybackSession` → `device.start(&PlaybackSession::renderCallback, &session)` → `session.play()`（`start` 成功后读更新后的 `info()`）；stdout 固定两行摘要（`device: ...`、`playback: ...`）；`--seconds N`（正浮点数，`N <= 0` 或非数字归参数错误）到时停止；未提供 `--seconds` 时等待播完或 Ctrl+C；三条结束路径都先 `device.stop()` 再销毁会话与设备。
 - 不做 `daw_cli session` 的 `play`/`stop`/`loop`/`metronome` 交互命令（阶段 3「命令/查询入口完善」与 CLI 完善一起做）。
 
 理由：`play` 足够手工验证 WASAPI 与实时会话；交互式命令要等命令/查询入口统一设计。

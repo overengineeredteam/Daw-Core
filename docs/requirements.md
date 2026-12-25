@@ -754,7 +754,7 @@
 - 编辑只改内存中的 `Editor`，不自动写盘；undo/redo 不自动写盘；`save` 显式写盘。测试断言见 `docs/data-models.md` 11.5 的“脚本 → 期望输出”对照。
 
 验收（`runSession` + `std::istringstream` 脚本驱动，不打开真实设备）：
-- 脚本 `status` → `batch valid.json`（`baseVersion: 0`）→ `status` → `undo` → `status` → `redo` → `status` → `save out.json` → `quit`：按 `docs/data-models.md` 11.5 的“脚本 → 期望输出对照”逐行断言（四次 `status` 的 `version` 依次 0、1、2、3；`undoDepth`/`redoDepth` 依次 0/0、1/0、0/1、1/0）；`out.json` 内容与 `edit` 等价、退出码 0。
+- 脚本 `status` → `batch valid.json`（`baseVersion: 0`）→ `status` → `undo` → `status` → `redo` → `status` → `save out.json` → `quit`：按 `docs/data-models.md` 11.5 的“脚本 → 期望输出对照”（9 条命令、13 行 stdout）逐行断言（四次 `status` 的 `version` 依次 0、1、2、3；`undoDepth`/`redoDepth` 依次 0/0、1/0、0/1、1/0）；`out.json` 内容与 `edit` 等价、退出码 0。
 - `baseVersion` 不匹配的 `batch` 被拒（stderr `error:` 含 `does not match current version`），状态与版本不变。
 - 未知命令/缺参数/非法命令文件：stderr `error:`、会话继续、后续命令仍执行、退出码 0。
 - `notes`/`controls`/`automation`/`show` 与顶层命令输出一致；未知 ID 报错。

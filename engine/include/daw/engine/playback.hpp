@@ -39,10 +39,28 @@ public:
     // Posts a raw locate request (applied, clamped to totalFrames, at the next boundary).
     void locateFrame(std::uint64_t frame) noexcept;
 
+    // Loop region [startTick, endTick), applied at the next block boundary. endTick is
+    // clamped to core::kMaxTick first; returns false and leaves the loop unchanged when
+    // startTick < 0, startTick > kMaxTick or the clamped endTick <= startTick.
+    bool setLoop(core::Tick startTick, core::Tick endTick) noexcept;
+    // Turns the loop off and zeroes both ticks.
+    void clearLoop() noexcept;
+    bool loopEnabled() const noexcept;
+    core::Tick loopStartTick() const noexcept;
+    core::Tick loopEndTick() const noexcept;
+
     // Turning the metronome on realigns its cursor to the current position at the next
     // block boundary; turning it off stops mixing immediately.
     void setMetronomeEnabled(bool enabled) noexcept;
     bool metronomeEnabled() const noexcept;
+
+    // Control thread. Prepares a new program from snapshot and publishes it as the pending
+    // switch applied at the next render() block boundary, keeping the position. May allocate
+    // or throw; on failure pending_ and the active program are unchanged. Replaced pending
+    // programs are freed before returning.
+    void updateSnapshot(RenderSnapshot snapshot);
+    // Control thread. Frees every program retired by block-boundary switches.
+    void collectRetired() noexcept;
 
     bool playing() const noexcept;
     bool finished() const noexcept;
@@ -69,11 +87,11 @@ private:
     std::atomic<std::uint64_t> positionFrames_{0};
     std::atomic<std::uint64_t> totalFrames_{0};
     std::atomic<int> sampleRate_{0};
-    // Loop state is declared now so the atomic layout stays fixed; P-5 wires setLoop and
-    // the wrap branches to it.
-    [[maybe_unused]] std::atomic<bool> loopEnabled_{false};
-    [[maybe_unused]] std::atomic<core::Tick> loopStartTick_{0};
-    [[maybe_unused]] std::atomic<core::Tick> loopEndTick_{0};
+    // Loop state is three independent atomics (10.4): setLoop writes the ticks before the
+    // enable flag so a boundary that sees loopEnabled_ == true also sees a full range.
+    std::atomic<bool> loopEnabled_{false};
+    std::atomic<core::Tick> loopStartTick_{0};
+    std::atomic<core::Tick> loopEndTick_{0};
     std::atomic<bool> metronomeEnabled_{false};
     std::atomic<bool> metronomeResetRequest_{false};
     RenderProgram* active_ = nullptr;
@@ -88,5 +106,12 @@ private:
     static_assert(std::atomic<core::Tick>::is_always_lock_free);
     static_assert(std::atomic<RenderProgram*>::is_always_lock_free);
 };
+
+namespace detail {
+
+// Test-only hook: number of live RenderProgram objects. Not part of the public contract.
+int liveRenderProgramCount();
+
+}  // namespace detail
 
 }  // namespace daw::engine

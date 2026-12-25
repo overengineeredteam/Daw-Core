@@ -40,6 +40,17 @@
 | E-4 | `io::WavWriter` 与 CLI `render <project.json> <out.wav>` | v0.3.0 FR-5, FR-6, NFR-6 | E-2 | 完成 |
 | E-5 | v0.3.0 验收测试：确定性、block size 无关、事件时序、混音、automation、Clip 窗口、空工程、WAV 头；错误处理与性能（NFR-5/NFR-6 由跨任务实现满足、E-5 验收）；跨平台与依赖由 Linux CI、开发机验证与构建检查覆盖（NFR-2/NFR-4） | v0.3.0 NFR-1, NFR-3, NFR-5 | E-2, E-3, E-4 | 完成 |
 
+## v0.4.0：实时播放（草案，待冻结）
+
+| 编号 | 任务 | 需求 | 依赖 | 状态 |
+|---|---|---|---|---|
+| P-1 | `Renderer` 实时扩展：`locate(frame)`、`frameForTick(tick)`、`positionFrames()`（清 voice/滤波/automation 游标、事件游标、`currentSample`，不追音） | v0.4.0 FR-2 | — | 待开始 |
+| P-2 | `platform` 模块与 `AudioDevice` 抽象 + Windows WASAPI 共享模式事件驱动后端 + 非 Windows 抛错实现 | v0.4.0 FR-1, NFR-4 | — | 待开始 |
+| P-3 | `ClickTrack`：拍点生成（拍号、强拍/弱拍、`endTick` 截断）、波形、`reset`/`mix` | v0.4.0 FR-6 | P-1 | 待开始 |
+| P-4 | `PlaybackSession`：`play`/`stop`/`locateFrame`、流式 `render`（任意 `frames`）、`finished` 语义 | v0.4.0 FR-3, FR-4 | P-1, P-3 | 待开始 |
+| P-5 | 循环区间与播放中快照切换：`setLoop`/`clearLoop`、回绕、`updateSnapshot`、`pending`/`retiredHead` 原子切换、`collectRetired` | v0.4.0 FR-5, FR-7 | P-4 | 待开始 |
+| P-6 | CLI `play <project.json> [--seconds N]` 与测试（假设备、流式与离线逐样本一致等） | v0.4.0 FR-8, NFR-1, NFR-3 | P-2, P-5 | 待开始 |
+
 ## 后续版本
 
-见 `docs/roadmap.md` 第 4 节阶段 1–8（1 离线引擎、2 实时播放、3 命令/查询入口完善、4 MIDI 语义补全、5 编辑增强、6 音频能力、7 效果与插件、8 Android 音频后端）。
+见 `docs/roadmap.md` 第 4 节阶段 1–8（1 离线引擎、2 实时播放、3 命令/查询入口完善、4 MIDI 语义补全、5 编辑增强、6 音频能力、7 效果与插件、8 Android 音频后端）；NDK 交叉编译与 Android 后端在阶段 8 一起做。

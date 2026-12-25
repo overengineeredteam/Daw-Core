@@ -1,6 +1,6 @@
 # 需求文档
 
-本文档按版本分节：v0.1.0（已发布）；v0.2.0（模型地基，已实现，2026-12-24 发布）；v0.3.0（离线引擎，已实现，2026-12-25 发布）。
+本文档按版本分节：v0.1.0（已发布）；v0.2.0（模型地基，已实现，2026-12-24 发布）；v0.3.0（离线引擎，已实现，2026-12-25 发布）；v0.4.0（实时播放，设计已冻结，2026-12-25）。
 
 # v0.1.0：MIDI ↔ JSON 双向转换
 
@@ -477,3 +477,164 @@
 - 控制事件在 v0.3.0 被忽略（不进入事件流）；`RenderEventKind` 与 `controller`/`value` 预留。
 - 只做 `builtin.synth`/`default` 一个预设；其他 preset 名在快照构建时报错。
 - 只输出立体声、16-bit PCM；不做软削波/限幅器。
+
+---
+
+# 需求文档：实时播放（v0.4.0）
+
+- 状态：已确认（2026-12-25 冻结；实现以此为准，变更需先改文档并说明原因）
+- 日期：2026-12-25
+- 设计依据：`docs/decisions/0003-realtime-playback-decisions.md`、`docs/data-models.md` 第 10 节。
+
+本节术语：WASAPI（Windows Audio Session API，Windows 音频会话接口）、共享模式（shared mode，不独占音频设备）、事件驱动（event-driven，等待设备事件再填充缓冲）、float32（32 位浮点数采样）、callback（回调，设备线程调用渲染函数）、click（节拍器提示音）、fade（淡入淡出）、note chase（定位后补触发正在进行的音符）、NDK（Android Native Development Kit，Android 原生开发工具包）、Oboe（Android 低延迟音频库）、AAudio（Android 原生音频 C API）、CI（持续集成，本项目在 `ubuntu-latest` 上运行）、CAS（compare-and-swap，比较并交换）、join（等待线程退出）。
+
+## 目标
+
+把 v0.3.0 的离线渲染路径变成可实时驱动、可定位、可循环、可换快照的播放会话，并在 Windows 上通过 WASAPI 把音频送到默认输出设备。不涉及 Android 后端、CC 语义消费、录音、音频 clip、UI。
+
+## 范围
+
+### 做（v0.4.0）
+
+- 新建 `platform/` 模块：`AudioDevice` 抽象接口（`AudioDeviceInfo`、`AudioRenderCallback`、`AudioDevice`、`createDefaultAudioDevice()`）+ Windows WASAPI 共享模式事件驱动后端（仅 Windows 编译）+ 其他平台抛错实现。
+- `engine`：`Renderer` 新增 `locate(frame)`、`frameForTick(tick)`、`positionFrames()`；`prepare` 额外保存 `TempoMap` 成员。
+- `engine`：`PlaybackSession`（`play`/`stop`/`locateFrame`/`setLoop`/`clearLoop`/`setMetronomeEnabled`/`updateSnapshot`/`collectRetired`/`render`/查询状态）与 `ClickTrack`（拍点生成、`reset`、`mix`）；`RenderProgram` 内含 `RenderSnapshot`、`ClickTrack`、`Renderer`。
+- `cli`：`play <project.json> [--seconds N]`：加载工程 → 快照 → `createDefaultAudioDevice` → 读 `info()` → 会话 → `start`；`--seconds` 到时停止；设备不可用时 `error: ...` 非 0。
+- 测试：流式与离线逐样本一致、块边界/任意块大小、停止/继续/定位、循环回绕、节拍器、播放中快照切换与退休回收、空工程；不依赖真实音频设备（用假设备/直接调用 `render`）。
+
+### 不做（v0.4.0 非目标）
+
+- Android/Oboe/AAudio 后端与 NDK 交叉编译（挪到阶段 8「Android 音频后端」）；CI 保持 `ubuntu-latest`。
+- 快照切换与定位的交叉淡化/淡入淡出、note chase（补触发正在响的音符）。
+- 控制事件消费（CC64、Pitch Bend、CC7/CC11）、Program Change/Pressure 消费（阶段 4「MIDI 语义补全」）。
+- count-in（预备拍）、设备选择、多声道、采样率转换、录音、音频 clip、效果/插件、UI。
+- 修改 `core` 模型或 `Project` 字段；`daw_cli session` 交互式命令（阶段 3「命令/查询入口完善」）。
+
+## 功能需求
+
+### FR-1 `AudioDevice` 抽象与 WASAPI 后端
+
+- `platform` 模块（只依赖标准库与 OS API，不依赖 core/engine/io）：`AudioDeviceInfo { sampleRate, channels=2, bufferFrames }`、`AudioRenderCallback`、`AudioDevice`（纯虚 `info`/`running`/`start`/`stop`、虚析构、不可拷贝/移动）、`createDefaultAudioDevice()`。
+- Windows：WASAPI 共享模式、事件驱动、float32 双声道交错；`start` 用 20 毫秒缓冲时长 `Initialize` 并以 `GetBufferSize()` 更新 `info().bufferFrames`；启动时按 `bufferFrames` 先填一个缓冲再 `Start`；混音格式非 float32／非双声道／非 32 位时 `start` 抛 `std::runtime_error`；每次回调的 `frames` 满足 `1 <= frames <= start` 后的 `info().bufferFrames`（不保证相等，按当前可用帧数调用）；`stop` 置停止标志、发事件、join 音频线程（返回后不再回调）；`stop` 幂等；析构时仍在运行则自动 `stop`；`stop` 后再 `start` 抛 `std::runtime_error`。
+- 非 Windows：`platform` 的 Windows 源文件不编译，`createDefaultAudioDevice()` 抛 `std::runtime_error`（Linux CI 可编译、可链接、可用假设备测会话）。
+
+验收：
+- `platform` 在 Windows 与 Linux 都能编译；Linux 上 `createDefaultAudioDevice()` 抛 `std::runtime_error`。
+- 测试用 `FakeDevice`（继承 `AudioDevice`，按 `bufferFrames` 手动泵回调）驱动 `PlaybackSession`，不打开真实设备。
+- `start` 失败的设备（混音格式不满足/设备不可用）抛 `std::runtime_error`、`running()` 为 false。
+- WASAPI 由 `daw_cli play` 手工听音验证（开发机）。
+
+### FR-2 `Renderer` 实时扩展
+
+- `prepare(config)` 保存构造出的 `core::TempoMap` 为 `Impl` 成员（供 `frameForTick` 只读，渲染路径不构造）。
+- `void locate(std::uint64_t frame)`：位置 `f = min(frame, totalFrames)`；清空 voice 池（含 `filterState`）；事件游标移到第一个 `sample >= f`；`currentSample = f`；每条轨道 `gain`/`pan` `AutomationCurve` 游标复位（`nextIndex` = 第一个 `frame > f` 的点，`previousFrame`/`previousValue` = 最后一个 `frame <= f` 的点，无则 `0`/首点值），下一次求值等于 9.3 节闭式规则在 `f` 处的值；不追音；不分配、不抛异常。
+- `std::uint64_t frameForTick(core::Tick tick) const`：用 `prepare` 保存的 `TempoMap::framesForTick`；`prepare` 前调用抛 `std::logic_error`。
+- `std::uint64_t positionFrames() const`：下一次 `renderBlock` 的起始帧；`prepare` 前为 0。
+- 其余行为（`renderBlock` 返回值、`totalFrames`、`ignoredNoteOns`、确定性、block size 无关）不变；`locate` 后 `renderBlock`（无前序尾音时）与从该点离线渲染逐样本一致。
+
+验收：
+- `locate(0)` 后重新渲染与从头播放逐样本一致。
+- `locate(24000)` 后渲染的样本等于离线结果从第 24000 帧起的切片（无前序尾音时；有前序尾音时 voice 已清空，按“不追音”语义）。
+- `locate(totalFrames)` 或更大的帧后 `renderBlock` 返回 0；`positionFrames()` 返回 `totalFrames`（截断后）。
+- `frameForTick` 与 `TempoMap::framesForTick` 一致（含多段 tempo）；`prepare` 前调用 `frameForTick` 抛 `std::logic_error`。
+- 定位后的 automation 求值等于 9.3 节闭式规则在定位位置的值（含 `f` 在首点前、两点之间、控制点、末点后）。
+
+### FR-3 `PlaybackSession` 走带与流式渲染
+
+- `PlaybackSession(RenderSnapshot, const RenderConfig&)`；`play`/`stop`/`locateFrame`/`render`/`playing`/`finished`/`positionFrames`/`totalFrames`/`sampleRate`。构造失败抛 `std::invalid_argument`（非法 `RenderConfig`/非法快照）或 `std::bad_alloc`。
+- `render(float* interleaved, std::size_t frames)` 写满 `frames × 2` 个 float；停止/结束/无数据时补零；每段长度 `min(剩余帧, config.blockSize, endFrame − 当前位置, totalFrames − 当前位置)`（循环无效时忽略 `endFrame` 项）；内部可多次调用 `renderBlock` 填满任意 `frames`。
+- `play()`/`stop()`/`locateFrame()` 只写原子请求，效果在下一次 `render` 块边界生效；`stop()` 不调用 `locate`，保留位置与 voice；`playing_`/`finished_` 只由音频线程写，`play()` 不改 `finished_`；音频线程在块边界按当时的 `finished_` 决定：为 true 时重新开始（有效循环回循环起点，否则定位 0），否则从当前位置继续。
+- 到达 `totalFrames` 后 `finished() == true`、`playing() == false`，后续 `render` 输出静音；`play()` 后的下一次 `render` 重新开始。
+- 走带状态不进 `Document`、undo、工程 JSON。
+
+验收：
+- 无循环/无节拍器/无定位：流式输出前 `totalFrames` 帧与 `renderOffline` 逐样本一致；之后补零。
+- 回调块大小 64/256/1056 与 `RenderConfig.blockSize` 512 组合，流式输出逐样本一致。
+- `stop` 后 `render` 全零且位置不前进；再 `play` 从停止位置继续（voice 保留停止时的状态；无前序尾音时与离线结果对应切片一致）。
+- 空工程：`play()` 后下一次 `render` 的块边界立即 `finished()` 为 true、`playing()` 为 false，输出静音。
+- 播完后重复 `render` 仍静音。
+
+### FR-4 定位
+
+- `locateFrame(frame)` 只存原样帧号（不截断；`frame == kNoLocate`（`std::numeric_limits<std::uint64_t>::max()`）时存为 `kNoLocate − 1`，该值是保留哨兵；`locateRequest_.store(frame, release)`），音频线程在下一个 `render` 块边界截到 `totalFrames` 并执行；不追音；多次调用后者覆盖前者；块边界处理途中到达的请求由下一次 `render` 取走。
+- 块边界定位后：`positionFrames = 截断后帧`，节拍器 `reset(帧)`；`帧 >= totalFrames` 时按 FR-5 的循环换算判定循环（循环有效时先定位 `frame`/`reset(frame)`，再按循环换算定位 `startFrame`/`reset(startFrame)`）——循环有效则 `positionFrames = startFrame`、`finished = false`（`playing` 不变），循环无效才 `finished = true`、`playing = false`；`帧 < totalFrames` 时 `finished = false`（若在循环区间外，按 FR-5 在块边界跳到 `startFrame`）。
+
+验收：
+- 播放中途 `locateFrame(24000)`：下一次 `render` 起从 24000 渲染，前后不混入旧 voice。
+- 无有效循环时，`locateFrame(totalFrames)` 后下一次 `render` 后 `finished() == true`；再 `locateFrame(0)` 后下一次 `render` 后 `finished() == false`，`play()` 可重新播放。
+- 连续两次 `locateFrame(1000)`、`locateFrame(2000)`：只生效 2000。
+- `locateFrame(帧号)` 大于当前 `totalFrames`：下一次 `render` 后 `finished()` 为 true（若循环有效则跳到循环起点、`finished()` 为 false，与快照切换规则一致）。
+
+### FR-5 循环区间
+
+- `setLoop(startTick, endTick)` / `clearLoop()` / `loopEnabled()` / `loopStartTick()` / `loopEndTick()`；区间 `[start, end)`，先把 `endTick` 夹到 `kMaxTick`（`0x0FFFFFFF`），再校验 `start < 0` 或 `start > kMaxTick` 或夹取后 `end <= start`，不满足则返回 false 且不改原循环；下一个块边界生效。`clearLoop()` 把 `enabled` 置 false 且起止 tick 清零。
+- 循环帧由当前程序 `frameForTick` 换算，`endFrame` 截到 `totalFrames`；循环有效指 `startFrame < endFrame`。
+- 循环有效且播放中时：位置在 `[startFrame, endFrame)` 外则在块边界跳到 `startFrame`；到达 `endFrame` 回绕：`locate(startFrame)` + 节拍器 `reset(startFrame)`；一个 `render` 内可多次回绕；`finished` 保持 false、`playing` 保持 true；循环无效时按正常结束处理；停止态下切循环不改 `playing`。
+- 回绕优先于结束：先判断循环有效且到达 `endFrame` → 回绕；否则 `totalFrames` 到达 → 结束。
+
+验收：
+- 循环 `[0, 1920)`：播放到 48000 回绕到 0，回绕后样本等于从 0 重新开始的流式输出（voice 已清空）。
+- 循环区间比一次回调短（例如 `setLoop(0, 10)`：250 帧 < `bufferFrames = 1056`）：一次 `render` 内多次回绕且不无限循环；`setLoop(0, 40)`（1000 帧 < 1056）回绕一次。
+- 位置在循环区间外时（如播放中 `locateFrame(50000)` 后循环 `[0, 1920)`，50000 < `totalFrames = 50400`）：块边界跳到循环起点。
+- `clearLoop()` 后正常结束；`loopStartTick()`/`loopEndTick()` 返回 0。
+- 快照切换后循环按新 tempo 换算。
+- 循环点 tick 换算与 `Renderer::frameForTick` 一致。
+
+### FR-6 节拍器 `ClickTrack`
+
+- 拍点：`beatTicks = max(1, 960 × 4 / denominator)`（`kProjectPpq`，整数除法，分母大于 3840 时退化为 1 tick）、`barTicks = numerator × beatTicks`；估算拍点数为各拍号段拍点数之和（段内 `floor((段长 − 1) / beatTicks) + 1`，`段长 <= 0` 的拍号段跳过），超过 `kMaxClicks = 1'000'000` 时 `prepare` 抛 `std::invalid_argument`；每个拍号段右边界为下一个 `TimeSignatureEvent` 的 tick（最后一段到 `snapshot.endTick`），从段起点重新起拍；段起点与距段起点 `barTicks` 整倍数的拍点为强拍，其余弱拍；拍点 tick 从 0 到 `< snapshot.endTick`（`endTick == 0` 时没有拍点）；click 帧 = `renderer.frameForTick(tick)`。
+- 波形：`kClickAmplitude × sin(2π f i / sampleRate) × (1 − i / clickFrames)`，强拍 1500 Hz、弱拍 1000 Hz，`kClickAmplitude = 0.25`，`clickFrames = llround(0.02 × sampleRate)`；同时响上限 `kMaxActiveClicks = 8`（满时丢弃新 click）。
+- `mix(interleaved, frames, startFrame)`：按绝对帧 `a` 求 `i = a − clickFrame` 取波形（跨段继续）；`reset(frame)` 清空全部正在响的 click，`nextClick` 指向第一个 `clickFrame >= frame` 的拍点（`frame` 及之后的拍点重新触发，`frame` 之前开始的丢弃）。
+- `setMetronomeEnabled(bool)` 默认 false；开启/停止/定位/回绕/重新开始/切换时对齐游标；关闭后不再混音；不改变 voice、`totalFrames`、音乐事件，不进离线输出；click 叠加直接相加、不做限幅。
+
+验收：
+- 默认关闭时流式输出与离线一致（无 click）。
+- 开启后在第 0 帧（强拍）与第 24000 帧（弱拍，4/4 拍号）出现 click，频率与包络符合公式；`clickFrames == 960`。
+- 6/8 拍号（`beatTicks = 480`、`barTicks = 2880`）拍点间隔正确，小节起点强拍。
+- 多段拍号：第二段从段起点重新起拍；`endTick == 0` 时没有 click。
+- 循环回绕后从循环起点重新对齐；播放中开关正确；关闭后正在响的 click 停止。
+- 节拍器不影响 `totalFrames` 与离线输出。
+- `reset(frame)` 后 `frame` 之前开始的 click 被丢弃，`frame` 处及之后的拍点会触发；跨 `mix` 段的 click 波形连续。
+
+### FR-7 播放中快照切换
+
+- `updateSnapshot(RenderSnapshot)`：控制线程创建新 `RenderProgram`（`Renderer::prepare` + `ClickTrack::prepare`，可分配、可抛异常；失败抛错且 `pending` 与旧程序不变）；发布到 `pending`（`exchange` 返回的旧 pending 由控制线程释放）；多次更新合并为最后一个 pending。
+- 音频线程在下一个 `render` 块边界取走 `pending`（`exchange(nullptr)`）：新程序 `locate(positionFrames)`（`positionFrames` 不截断）；旧程序入无锁退休栈（CAS）；`totalFrames` 更新；`active->click.reset(positionFrames)`（节拍器随 `RenderProgram` 预准备，音频线程不调用 `prepare`）；位置保留。
+- `collectRetired()` 由控制线程调用、`exchange(nullptr)` 取走退休栈全部程序并释放；音频线程从不 delete；`RenderProgram` 只在控制线程 new/delete。
+- `RenderProgram` 成员顺序：`snapshot` → `click` → `renderer`（`renderer` 持有 `snapshot` 引用，必须先声明 `snapshot`）。
+
+验收：
+- 切换后新快照生效（新音符/新 tempo/新总帧数），位置保留。
+- 切换为更短快照且当前位置已超其 `totalFrames`：无有效循环时 → `finished`，`positionFrames()` 保留原值（不截断）；新快照下循环有效时 → 跳到循环起点（`positionFrames()` 变为 `startFrame`，`finished` 为 false）。
+- 连续两次 `updateSnapshot` 在音频线程取走前合并（只有最后一个生效；被替换的 pending 释放——测试用析构计数/测试钩子断言）。
+- 准备失败（如非法快照）抛错，旧快照继续播放、原 pending 保留。
+- 切换后 `collectRetired()` 调用后旧程序析构（测试用析构计数/测试钩子断言），音频线程无 delete。
+- 切换后流式输出与在新快照上从当前位置离线渲染一致（无前序尾音时）。
+
+### FR-8 CLI `play`
+
+- `daw_cli play <project.json> [--seconds N]`：加载工程（含 v1 迁移提示）→ 快照 → `createDefaultAudioDevice` → 读 `info()` → 构造 `RenderConfig{sampleRate, bufferFrames}` 与 `PlaybackSession`（`sampleRate` 取设备值；`blockSize` 用启动前的请求值 `info().bufferFrames`，仅影响分段、不影响结果）→ `device.start(&PlaybackSession::renderCallback, &session)` → `session.play()`（开始播放的请求在下一次块边界被消费）→ `start` 成功后读更新后的 `info()`，stdout 固定输出两行：`device: sampleRate=<n> channels=2 bufferFrames=<n>` 与 `playback: frames=<n> duration=<seconds>s`（`duration = totalFrames / sampleRate`，`std::fixed` + `std::setprecision(3)`）；`--seconds N`（正浮点数，秒；`N <= 0` 或非数字视为参数错误退出码 2）到时停止，若在此之前播完则按播完结束；未提供 `--seconds` 时等待播完或 Ctrl+C；三条结束路径（`--seconds` 到时、播完、Ctrl+C）都先 `device.stop()` 再销毁会话与设备，退出码 0。
+- 失败（非法工程、未知 instrument、无设备/设备格式不满足、`start` 失败）→ stderr `error: <message>`、退出码 1；参数个数错误/未知命令/`--seconds` 值非法 → 退出码 2。
+
+验收：
+- Linux CI 上运行 `play <project.json>`：`createDefaultAudioDevice` 抛错 → 退出码 1、stderr `error:`。
+- 参数错误（缺参数、多余参数、未知命令、`--seconds abc`、`--seconds -1`）→ 退出码 2。
+- Windows 开发机手工运行 `play` 可听到声音（不在自动化测试中验证）。
+
+## 非功能需求
+
+- NFR-1 实时线程纪律：`PlaybackSession::render`、`Renderer::renderBlock`/`locate`、`ClickTrack::mix`/`reset`、`AudioDevice` 回调路径不分配、不加锁、不做 I/O、不抛异常、不阻塞；会话原子量均为 `is_always_lock_free` 的基本类型（`static_assert` 固定），不得用大结构体原子；`playing_`/`finished_`/`positionFrames_`/`totalFrames_` 只由音频线程写（单写者），控制线程只读；对象回收只在控制线程（`collectRetired`、被替换的 `pending`、`~PlaybackSession()` 释放 `active_`/`pending_`/退休链）。
+- NFR-2 跨平台：Linux CI（`ubuntu-latest`）构建、测试全过；`platform` 的 Windows 后端在开发机 `cmake --build --preset dev` 编译验证；Windows 未进 CI。
+- NFR-3 测试：每条 FR 的验收有自动化测试；不打开真实音频设备的测试使用假设备或直接调用 `PlaybackSession::render`；独立黑盒验收套件不更新（阶段 2 不扩展验收套件）。
+- NFR-4 依赖：不新增第三方依赖；`platform` 的 Windows 后端只用 Windows SDK（`Audioclient.h`、`Mmdeviceapi.h`、`Avrt.h` 等，Windows 系统自带）。
+- NFR-5 性能：`render(frames)` 在 48000 采样率、8 轨、1000 音符的工程上，`bufferFrames = 1056` 的单次回调耗时应明显小于 22 毫秒（实时预算）；测试打印典型耗时，不做失败断言。
+- NFR-6 错误处理：设备不可用、格式不满足、快照准备失败、非法参数明确报错；`start` 失败后资源释放干净；`stop` 幂等；`stop` 后再 `start` 抛错；析构时仍在运行则自动 `stop`。
+
+## 约束与假设
+
+- 采样率与缓冲帧数由设备决定；调用方（CLI）用设备 `info()` 构造 `RenderConfig`（`sampleRate` 取设备值，`blockSize` 取启动前 `info().bufferFrames` 请求值）；`PlaybackSession` 不校验采样率（不知道设备）。
+- 只输出立体声、float32 交错；不做采样率转换、多声道。
+- `AudioDevice` 每次回调的 `frames` 为当前可用帧数，满足 `1 <= frames <= info().bufferFrames`，不保证等于 `bufferFrames`；`PlaybackSession::render` 接受任意 `frames`。
+- 定位与快照切换不追音、不淡入淡出；定位立即截断；`stop` 只停推进、保留 voice（保留的是停止时的 voice 状态）。
+- 循环与节拍器是会话状态，不写入 `Project`/JSON。
+- `platform/` 目录已在 `docs/roadmap.md` 范围中预留（v0.4.0 创建；同时更新 `CLAUDE.md` 目录约定）。

@@ -87,6 +87,7 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 ## 目录约定
 
 - 公开头文件放在 `<module>/include/daw/<module>/`；实现放在 `<module>/src/`。
+- 模块目录：`core/`（文档模型、编辑命令、查询、时间换算）、`engine/`（快照、渲染、播放会话）、`io/`（SMF、JSON、WAV）、`platform/`（音频设备抽象与平台后端；v0.4.0 起有代码）、`cli/`（命令行）、`tests/`、`testdata/`、`third_party/`、`docs/`。
 - 新增模块目录前必须先更新本文件与 `docs/roadmap.md`（范围与路线）；`ui/`、`gateway/` 等未来模块暂不创建。
 - `.gitkeep` 只用于保留空目录；目录出现真实文件后删除对应 `.gitkeep`。
 - 测试文件按被测模块镜像放置，例如 `tests/core/document_test.cpp`。
@@ -147,3 +148,4 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 - 2026-12-25：v0.3.0 的混音与 automation 渲染（#28）实现：`Renderer` 静态 `gain`/`pan`（balance law）、`audible` 归零、`gain`/`pan` automation 逐 sample 线性插值覆盖静态值（`AutomationCurve` 闭式求值、同 frame 去重、clamp、不限幅）；测试 261 个。
 - 2026-12-25：v0.3.0 的独立黑盒验收套件（#30）更新到 v0.3.0：`tests/acceptance/acceptance_test.cpp` 检查数 2288、0 失败，覆盖 `render` 示例、确定性、多段 tempo、v1 迁移、Clip 窗口、混音、automation、错误处理与性能（60 秒 8 轨 1000 音符实测约 1.0–1.2 s，< 5 s 预算）。
 - v0.2.0 全部 Issue（#9–#15）完成；v0.3.0 离线引擎 Issue（#26–#30）全部完成；尚未实现：实时播放、Android 后端、UI。
+- 2026-12-25：v0.4.0 实时播放设计文档冻结为已确认状态：`docs/requirements.md` v0.4.0 节、`docs/data-models.md` 第 10 节、`docs/decisions/0003-realtime-playback-decisions.md`、`docs/backlog.md` P-1..P-6；`platform` 模块、`PlaybackSession`/`ClickTrack` 与 `Renderer` 实时扩展为阶段 2（v0.4.0）范围。

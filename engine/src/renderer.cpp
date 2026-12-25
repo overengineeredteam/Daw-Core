@@ -78,6 +78,29 @@ struct AutomationCurve {
             static_cast<double>(next.frame - previousFrame);
         return previousValue + (next.value - previousValue) * position;
     }
+
+    // Resets the cursor so the next evaluate() at or after f matches the closed-form rule
+    // in docs/data-models.md 9.3 (invariant in 10.3). upper_bound on the frame keeps the
+    // bracket exact for every sample >= f, including an exact control point.
+    void reset(std::uint64_t f) noexcept {
+        if (points.empty()) return;
+        const auto next = std::upper_bound(
+            points.begin(), points.end(), f,
+            [](std::uint64_t frame, const AutomationPointFrame& point) {
+                return frame < point.frame;
+            });
+        nextIndex = static_cast<std::size_t>(next - points.begin());
+        if (nextIndex == 0) {
+            // Before the first point (f < points[0].frame): the same state evaluate() holds
+            // on the from-start path before the first point is consumed.
+            previousFrame = 0;
+            previousValue = points.front().value;
+        } else {
+            const AutomationPointFrame& previous = points[nextIndex - 1];
+            previousFrame = previous.frame;
+            previousValue = previous.value;
+        }
+    }
 };
 
 struct TrackMix {
@@ -225,6 +248,10 @@ struct Renderer::Impl {
     const RenderSnapshot& snapshot_;
     int sampleRate_ = 48000;
     int blockSize_ = 512;
+    // Built in prepare() from the snapshot tempoMap and read by frameForTick; the render
+    // path never constructs a TempoMap.
+    core::TempoMap tempoMap_;
+    bool prepared_ = false;
     std::vector<ScheduledEvent> scheduled_;
     std::vector<TrackVoiceParams> trackParams_;
     std::vector<TrackMix> trackMix_;
@@ -457,6 +484,10 @@ void Renderer::prepare(const RenderConfig& config) {
     impl.eventCursor_ = 0;
     impl.currentSample_ = 0;
     impl.ignoredNoteOns_ = 0;
+    // Saved last so a failing prepare() above leaves the previous tempo map and prepared
+    // state untouched; frameForTick reads this instead of rebuilding a TempoMap.
+    impl.tempoMap_ = tempoMap;
+    impl.prepared_ = true;
 }
 
 std::size_t Renderer::renderBlock(std::span<float> interleaved, std::size_t frames) {
@@ -480,6 +511,42 @@ std::size_t Renderer::totalFrames() const {
 
 std::size_t Renderer::ignoredNoteOns() const {
     return impl_->ignoredNoteOns_;
+}
+
+void Renderer::locate(std::uint64_t frame) {
+    Impl& impl = *impl_;
+    // Defensive only: PlaybackSession never calls locate() on an unprepared renderer.
+    if (!impl.prepared_) return;
+
+    const std::size_t position =
+        frame < static_cast<std::uint64_t>(impl.totalFrames_) ? static_cast<std::size_t>(frame)
+                                                              : impl.totalFrames_;
+    for (Voice& voice : impl.voices_) {
+        voice = Voice{};
+    }
+    impl.eventCursor_ = static_cast<std::size_t>(
+        std::lower_bound(impl.scheduled_.begin(), impl.scheduled_.end(), position,
+                         [](const ScheduledEvent& event, std::size_t sample) {
+                             return event.sample < sample;
+                         }) -
+        impl.scheduled_.begin());
+    impl.currentSample_ = position;
+    for (TrackMix& mix : impl.trackMix_) {
+        mix.gainCurve.reset(position);
+        mix.panCurve.reset(position);
+    }
+}
+
+std::uint64_t Renderer::frameForTick(core::Tick tick) const {
+    const Impl& impl = *impl_;
+    if (!impl.prepared_) {
+        throw std::logic_error("Renderer::frameForTick called before prepare");
+    }
+    return impl.tempoMap_.framesForTick(tick, impl.sampleRate_);
+}
+
+std::uint64_t Renderer::positionFrames() const {
+    return impl_->currentSample_;
 }
 
 OfflineRenderResult renderOffline(const RenderSnapshot& snapshot, RenderConfig config) {

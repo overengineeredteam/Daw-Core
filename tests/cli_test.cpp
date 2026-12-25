@@ -852,3 +852,285 @@ TEST_CASE(cliPlayReportsUnavailableAudioDevice) {
     CHECK(run.stderrText.find("no audio backend") != std::string::npos);
 }
 #endif
+
+namespace {
+
+// Valid v2 project with two tracks for query/automation CLI tests:
+//   t1 "Piano" (channel 0): clip c2 (start 0, length 480) with notes n3, n4 and events
+//       e5, e6; automation a7 "gain" (points 0 and 240), a8 "pan" (point 0).
+//   t9 "Bass" (channel 2, gain 0.8, pan -0.25, preset bass): clip c10 (start 960,
+//       length 240) with note n11; no control events, no automation.
+// nextId is 12.
+daw::core::Project makeQueryProject() {
+    daw::core::Project project = makeProject();
+    project.tracks[0].automation = {
+        daw::core::AutomationLane{"a7", "gain", {{0, 1.0}, {240, 0.5}}},
+        daw::core::AutomationLane{"a8", "pan", {{0, -0.5}}},
+    };
+    daw::core::Track bass;
+    bass.id = "t9";
+    bass.name = "Bass";
+    bass.channel = 2;
+    bass.gain = 0.8;
+    bass.pan = -0.25;
+    bass.instrument = daw::core::Instrument{"builtin.synth", "bass"};
+    daw::core::Clip clip;
+    clip.id = "c10";
+    clip.startTick = 960;
+    clip.lengthTicks = 240;
+    clip.notes = {daw::core::Note{"n11", 48, 100, 2, 0, 120}};
+    bass.clips = {clip};
+    project.tracks.push_back(bass);
+    project.nextId = 12;
+    return project;
+}
+
+const std::string kQueryTimelineJson =
+    R"({"tempoMap":[{"tick":0,"microsecondsPerQuarter":500000}],)"
+    R"("timeSignatures":[{"tick":0,"numerator":4,"denominator":4}],"keySignatures":[]})";
+
+const std::string kQueryAutomationJson =
+    R"([{"id":"a7","parameter":"gain","points":[{"tick":0,"value":1.0},{"tick":240,"value":0.5}]},)"
+    R"({"id":"a8","parameter":"pan","points":[{"tick":0,"value":-0.5}]}])";
+
+const std::string kQueryClipC2Json =
+    R"({"id":"c2","startTick":0,"lengthTicks":480,"notes":[)"
+    R"({"id":"n3","pitch":60,"velocity":100,"channel":0,"startTick":0,"durationTicks":240},)"
+    R"({"id":"n4","pitch":64,"velocity":90,"channel":0,"startTick":240,"durationTicks":120}],)"
+    R"("controlEvents":[)"
+    R"({"id":"e5","tick":0,"type":"control_change","channel":0,"number":7,"value":100},)"
+    R"({"id":"e6","tick":10,"type":"program_change","channel":0,"program":3}]})";
+
+const std::string kQueryTrackT1Json =
+    R"({"id":"t1","name":"Piano","channel":0,"gain":1.0,"pan":0.0,"mute":false,"solo":false,)"
+    R"("route":"master","instrument":{"id":"builtin.synth","preset":"default"},"clips":[)" +
+    kQueryClipC2Json + R"(],"automation":)" + kQueryAutomationJson + "}";
+
+const std::string kQueryClipC10Json =
+    R"({"id":"c10","startTick":960,"lengthTicks":240,"notes":[)"
+    R"({"id":"n11","pitch":48,"velocity":100,"channel":2,"startTick":0,"durationTicks":120}],)"
+    R"("controlEvents":[]})";
+
+const std::string kQueryTrackT9Json =
+    R"({"id":"t9","name":"Bass","channel":2,"gain":0.8,"pan":-0.25,"mute":false,"solo":false,)"
+    R"("route":"master","instrument":{"id":"builtin.synth","preset":"bass"},"clips":[)" +
+    kQueryClipC10Json + R"(],"automation":[]})";
+
+std::string allEightQueryText() {
+    return R"({"schema":1,"queries":[)"
+           R"({"op":"get_project_summary"},)"
+           R"({"op":"list_tracks"},)"
+           R"({"op":"get_track","args":{"trackId":"t1"}},)"
+           R"({"op":"get_clip","args":{"clipId":"c2"}},)"
+           R"({"op":"get_clip_notes","args":{"clipId":"c2"}},)"
+           R"({"op":"get_clip_control_events","args":{"clipId":"c2"}},)"
+           R"({"op":"get_track_automation","args":{"trackId":"t1"}},)"
+           R"({"op":"get_timeline"}]})";
+}
+
+// Expected stdout of allEightQueryText() against makeQueryProject(), one JSON line.
+const std::string kAllEightQueryOutput =
+    R"([{"ppq":960,"tracks":2,"clips":2,"notes":3,"controlEvents":2},[)" +
+    kQueryTrackT1Json + "," + kQueryTrackT9Json + "]," + kQueryTrackT1Json + "," +
+    kQueryClipC2Json + "," +
+    R"([{"id":"n3","pitch":60,"velocity":100,"channel":0,"startTick":0,"durationTicks":240},)"
+    R"({"id":"n4","pitch":64,"velocity":90,"channel":0,"startTick":240,"durationTicks":120}],)" +
+    R"([{"id":"e5","tick":0,"type":"control_change","channel":0,"number":7,"value":100},)"
+    R"({"id":"e6","tick":10,"type":"program_change","channel":0,"program":3}],)" +
+    kQueryAutomationJson + "," + kQueryTimelineJson + "]\n";
+
+}  // namespace
+
+TEST_CASE(cliQueryRunsAllEightOpsAndPrintsExactResultArray) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "query_project.json";
+    const auto queryPath = dir / "query_all_eight.json";
+    daw::io::ProjectJson::save(makeQueryProject(), projectPath);
+    const std::string projectBefore = readText(projectPath);
+    writeText(queryPath, allEightQueryText());
+
+    const CapturedOutput run =
+        runCliCapturingBoth({"daw_cli", "query", projectPath.string(), queryPath.string()});
+    CHECK(run.exitCode == 0);
+    CHECK(run.stderrText.empty());
+    CHECK(run.stdoutText == kAllEightQueryOutput);
+    CHECK(readText(projectPath) == projectBefore);
+
+    // Empty queries -> [] on one line. Omitting args is equivalent to {}.
+    writeText(queryPath, R"({"schema":1,"queries":[]})");
+    const CapturedOutput empty =
+        runCliCapturingBoth({"daw_cli", "query", projectPath.string(), queryPath.string()});
+    CHECK(empty.exitCode == 0);
+    CHECK(empty.stderrText.empty());
+    CHECK(empty.stdoutText == "[]\n");
+}
+
+TEST_CASE(cliQueryRejectsInvalidQueryFilesAndMissingFile) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "query_bad_project.json";
+    const auto queryPath = dir / "query_bad.json";
+    daw::io::ProjectJson::save(makeQueryProject(), projectPath);
+
+    struct Case {
+        const char* label;
+        const char* text;
+        const char* expectedStderr;
+        const char* stderrPrefix;
+    };
+    const Case cases[] = {
+        {"unknown op", R"({"schema":1,"queries":[{"op":"bogus"}]})", nullptr,
+         "error: Query JSON: "},
+        {"unknown op message", R"({"schema":1,"queries":[{"op":"bogus"}]})",
+         "error: Query JSON: queries[0].op is an unknown query op: bogus\n", nullptr},
+        {"unknown clipId", R"({"schema":1,"queries":[{"op":"get_clip_notes","args":{"clipId":"c999"}}]})",
+         "error: Query JSON: clip 'c999' does not exist\n", nullptr},
+        // A valid query before the failing one must not produce partial stdout.
+        {"unknown clipId after valid query",
+         R"({"schema":1,"queries":[{"op":"get_project_summary"},{"op":"get_clip","args":{"clipId":"c999"}}]})",
+         "error: Query JSON: clip 'c999' does not exist\n", nullptr},
+        {"unknown trackId", R"({"schema":1,"queries":[{"op":"get_track_automation","args":{"trackId":"t999"}}]})",
+         "error: Query JSON: track 't999' does not exist\n", nullptr},
+        {"schema unsupported", R"({"schema":2,"queries":[]})",
+         "error: Query JSON: unsupported schema 2\n", nullptr},
+        {"schema non-integer", R"({"schema":1.0,"queries":[]})",
+         "error: Query JSON: schema must be the integer 1\n", nullptr},
+        {"schema missing", R"({"queries":[]})",
+         "error: Query JSON: schema is required\n", nullptr},
+        {"invalid json", R"({ not valid json)", nullptr,
+         "error: Query JSON: invalid JSON: "},
+    };
+    for (const Case& testCase : cases) {
+        writeText(queryPath, testCase.text);
+        const CapturedOutput run =
+            runCliCapturingBoth({"daw_cli", "query", projectPath.string(), queryPath.string()});
+        if (run.exitCode != 1) {
+            throw Failure(std::string("expected exit code 1 for: ") + testCase.label);
+        }
+        CHECK(run.stdoutText.empty());
+        CHECK(run.stderrText.rfind("error: ", 0) == 0);
+        if (testCase.expectedStderr != nullptr) {
+            CHECK(run.stderrText == testCase.expectedStderr);
+        }
+        if (testCase.stderrPrefix != nullptr) {
+            CHECK(run.stderrText.rfind(testCase.stderrPrefix, 0) == 0);
+        }
+    }
+
+    // A missing query file reports the CLI-owned path message without a JSON prefix.
+    const auto missingPath = (dir / "query_missing.json").string();
+    std::filesystem::remove(missingPath);
+    const CapturedOutput missing =
+        runCliCapturingBoth({"daw_cli", "query", projectPath.string(), missingPath});
+    CHECK(missing.exitCode == 1);
+    CHECK(missing.stdoutText.empty());
+    CHECK(missing.stderrText == "error: cannot open file: " + missingPath + "\n");
+}
+
+TEST_CASE(cliQueryUsageErrorsExitWithCodeTwo) {
+    const std::vector<std::vector<std::string>> badArgs = {
+        {"daw_cli", "query"},
+        {"daw_cli", "query", "only_project.json"},
+        {"daw_cli", "query", "project.json", "query.json", "extra"},
+    };
+    for (const auto& args : badArgs) {
+        const CapturedOutput run = runCliCapturingBoth(args);
+        CHECK(run.exitCode == 2);
+        CHECK(run.stdoutText.empty());
+        CHECK(run.stderrText.find("  daw_cli query <project.json> <query.json>\n") !=
+              std::string::npos);
+    }
+}
+
+TEST_CASE(cliAutomationPrintsLaneArrayForTrack) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "automation_project.json";
+    daw::io::ProjectJson::save(makeQueryProject(), projectPath);
+    const std::string projectBefore = readText(projectPath);
+
+    const CapturedOutput lanes =
+        runCliCapturingBoth({"daw_cli", "automation", projectPath.string(), "t1"});
+    CHECK(lanes.exitCode == 0);
+    CHECK(lanes.stderrText.empty());
+    CHECK(lanes.stdoutText == kQueryAutomationJson + "\n");
+
+    // Track without automation lanes is an empty array, not an error.
+    const CapturedOutput none =
+        runCliCapturingBoth({"daw_cli", "automation", projectPath.string(), "t9"});
+    CHECK(none.exitCode == 0);
+    CHECK(none.stderrText.empty());
+    CHECK(none.stdoutText == "[]\n");
+    CHECK(readText(projectPath) == projectBefore);
+}
+
+TEST_CASE(cliAutomationRejectsUnknownTrackId) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "automation_unknown_project.json";
+    daw::io::ProjectJson::save(makeQueryProject(), projectPath);
+
+    const CapturedOutput run =
+        runCliCapturingBoth({"daw_cli", "automation", projectPath.string(), "t999"});
+    CHECK(run.exitCode == 1);
+    CHECK(run.stdoutText.empty());
+    CHECK(run.stderrText == "error: track 't999' does not exist\n");
+}
+
+TEST_CASE(cliAutomationUsageErrorsExitWithCodeTwo) {
+    const std::vector<std::vector<std::string>> badArgs = {
+        {"daw_cli", "automation"},
+        {"daw_cli", "automation", "only_project.json"},
+        {"daw_cli", "automation", "project.json", "t1", "extra"},
+    };
+    for (const auto& args : badArgs) {
+        const CapturedOutput run = runCliCapturingBoth(args);
+        CHECK(run.exitCode == 2);
+        CHECK(run.stdoutText.empty());
+        CHECK(run.stderrText.find("  daw_cli automation <project.json> <trackId>\n") !=
+              std::string::npos);
+    }
+}
+
+TEST_CASE(cliUsageListsQueryAndAutomationLines) {
+    const CapturedRun run = runCliCapturingStderr({"daw_cli"});
+    CHECK(run.exitCode == 2);
+    const std::size_t playPos = run.stderrText.find("  daw_cli play <project.json> [--seconds N]\n");
+    const std::size_t queryPos = run.stderrText.find("  daw_cli query <project.json> <query.json>\n");
+    const std::size_t automationPos =
+        run.stderrText.find("  daw_cli automation <project.json> <trackId>\n");
+    CHECK(playPos != std::string::npos);
+    CHECK(queryPos != std::string::npos);
+    CHECK(automationPos != std::string::npos);
+    CHECK(playPos < queryPos);
+    CHECK(queryPos < automationPos);
+}
+
+TEST_CASE(cliQueryAndAutomationMigrateV1Input) {
+    const auto dir = tempDir();
+    const auto v1Path = dir / "v1_for_query_command.json";
+    const auto queryPath = dir / "v1_query_file.json";
+    const auto missingQueryPath = (dir / "v1_missing_query_file.json").string();
+    writeText(v1Path, v1ProjectText());
+    writeText(queryPath, R"({"schema":1,"queries":[{"op":"get_project_summary"}]})");
+    std::filesystem::remove(missingQueryPath);
+
+    const CapturedOutput query =
+        runCliCapturingBoth({"daw_cli", "query", v1Path.string(), queryPath.string()});
+    CHECK(query.exitCode == 0);
+    CHECK(query.stderrText == kMigrationNotice);
+    CHECK(query.stdoutText ==
+          "[{\"ppq\":960,\"tracks\":1,\"clips\":1,\"notes\":1,\"controlEvents\":0}]\n");
+
+    const CapturedOutput automation =
+        runCliCapturingBoth({"daw_cli", "automation", v1Path.string(), "t1"});
+    CHECK(automation.exitCode == 0);
+    CHECK(automation.stderrText == kMigrationNotice);
+    CHECK(automation.stdoutText == "[]\n");
+
+    // The project load (and its notice) happens before the query file is opened.
+    const CapturedOutput missing =
+        runCliCapturingBoth({"daw_cli", "query", v1Path.string(), missingQueryPath});
+    CHECK(missing.exitCode == 1);
+    CHECK(missing.stdoutText.empty());
+    CHECK(missing.stderrText ==
+          std::string(kMigrationNotice) +
+              "error: cannot open file: " + missingQueryPath + "\n");
+}

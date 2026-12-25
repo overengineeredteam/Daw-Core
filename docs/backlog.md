@@ -44,7 +44,7 @@
 
 | 编号 | 任务 | 需求 | 依赖 | 状态 |
 |---|---|---|---|---|
-| P-1 | `Renderer` 实时扩展：`prepare` 保存 `TempoMap` 成员；`locate(frame)`（截到 `totalFrames`；清 voice 池含 `filterState`、事件游标、`currentSample`、automation 游标复位）、`frameForTick(tick)`、`positionFrames()` | v0.4.0 FR-2 | — | 待开始 |
+| P-1 | `Renderer` 实时扩展：`prepare` 保存 `TempoMap` 成员；`locate(frame)`（截到 `totalFrames`；清 voice 池含 `filterState`、事件游标、`currentSample`、automation 游标复位）、`frameForTick(tick)`、`positionFrames()` | v0.4.0 FR-2 | — | 完成 |
 | P-2 | `platform` 模块与 `AudioDevice` 抽象 + Windows WASAPI 共享模式事件驱动后端 + 非 Windows 抛错实现 | v0.4.0 FR-1, NFR-4 | — | 完成 |
 | P-3 | `ClickTrack`：拍点生成（`kProjectPpq`、拍号段、强拍/弱拍、`endTick` 截断）、波形、`reset`/`mix`（绝对帧偏移、上限 8） | v0.4.0 FR-6 | P-1 | 待开始 |
 | P-4 | `PlaybackSession`：请求标志（`playRequested`/`stopRequested`/`locateRequest`）与块边界处理、`RenderProgram`（`snapshot`→`click`→`renderer`）、流式 `render`（段长 `min(剩余, blockSize, endFrame, totalFrames)`）、`finished` 语义 | v0.4.0 FR-3, FR-4 | P-1, P-3 | 待开始 |

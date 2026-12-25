@@ -3,6 +3,7 @@
 #include "daw/engine/render_snapshot.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <vector>
@@ -49,6 +50,19 @@ public:
 
     // NoteOn events dropped because all 64 voices were busy; cleared by prepare().
     std::size_t ignoredNoteOns() const;
+
+    // Jumps the render position to min(frame, totalFrames): clears the voice pool (including
+    // filter state), moves the event cursor to the first event at or after the new position
+    // and resets the automation cursors. No note chase, no fade. Requires prepare(); before
+    // prepare() it is a defensive no-op. Audio thread: no allocation, no throw.
+    void locate(std::uint64_t frame);
+
+    // Converts a tick to an absolute frame with the TempoMap saved by prepare().
+    // Throws std::logic_error before prepare().
+    std::uint64_t frameForTick(core::Tick tick) const;
+
+    // Absolute frame the next renderBlock() starts at; 0 before prepare().
+    std::uint64_t positionFrames() const;
 
 private:
     struct Impl;

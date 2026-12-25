@@ -5,6 +5,7 @@
 ### Added
 
 - `platform`：新建 `daw_platform` 模块与 `AudioDevice` 抽象（`audio_device.hpp`：`AudioDeviceInfo`、`AudioRenderCallback`、`AudioDevice`、`createDefaultAudioDevice`）；Windows WASAPI 共享模式事件驱动后端（`audio_device_wasapi.cpp`、`wasapi_format.hpp` 混音格式校验）；非 Windows 的 `createDefaultAudioDevice` 抛 `std::runtime_error`。
+- `engine`：`Renderer` 实时扩展（`renderer.hpp`/`renderer.cpp`）：`prepare` 保存 `TempoMap` 成员；`locate(frame)`（截到 `totalFrames`、清 voice 池含 `filterState`、事件游标 `lower_bound`、automation 游标复位）、`frameForTick(tick)`（`prepare` 前抛 `std::logic_error`）、`positionFrames()`。
 
 ## v0.3.0 - 2026-12-25
 

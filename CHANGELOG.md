@@ -11,6 +11,7 @@
 - `cli`：新增 `render <project.json> <out.wav>`：`buildRenderSnapshot` → `renderOffline` → `WavWriter::save`，stdout 输出 `rendered: sampleRate=... channels=... frames=... duration=...s` 摘要行。
 - `engine`：`Renderer` 混音与 automation（`renderer.cpp`）：静态 `gain`/`pan`（balance law）与 `audible` 归零，`gain`/`pan` automation 按 sample 线性插值覆盖静态值（首点前/末点后保持、同 frame 保留最后一条、`gain` clamp ≥0 无上限、`pan` clamp [-1,1]），混音结果不限幅。
 - 独立黑盒验收套件 `tests/acceptance/acceptance_test.cpp` 更新到 v0.3.0（CLI `render` 与 WAV：示例工程、确定性、多段 tempo、v1 迁移、Clip 窗口、混音、automation、错误处理、60 秒 8 轨 1000 音符性能），检查数 2288、0 失败；编译命令带 `-static`。
+- `engine`：`Renderer` 实时扩展（`renderer.hpp`/`renderer.cpp`）：`prepare` 保存 `TempoMap` 成员；`locate(frame)`（截到 `totalFrames`、清 voice 池含 `filterState`、事件游标 `lower_bound`、automation 游标复位）、`frameForTick(tick)`（`prepare` 前抛 `std::logic_error`）、`positionFrames()`。
 
 ## v0.2.0 - 2026-12-24
 

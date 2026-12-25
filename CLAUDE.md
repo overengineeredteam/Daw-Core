@@ -123,7 +123,12 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 
 - 语义化版本（`MAJOR.MINOR.PATCH`）。`v0.1.0` 已于 2026-12-21 发布，`v0.2.0` 已于 2026-12-24 发布，`v0.3.0` 已于 2026-12-25 发布，`v0.4.0` 已于 2026-12-25 发布；下一阶段为路线图阶段 3 命令/查询入口完善。
 - 每次发布打 tag 并更新 `CHANGELOG.md`。
-- 发布 PR 前做一次全仓库一致性扫描（纯文档检查，写进发布 PR 的验证）：`grep -rnE "待实现|进行中" README.md CLAUDE.md docs/backlog.md docs/roadmap.md docs/requirements.md` 除本条自身外应无命中；README「当前版本」按版本倒序（vX.Y.0 → … → v0.1.0）且每条写明「已发布」与日期；`CHANGELOG.md` 顶部只保留一个最新版本标题，条目里不引用内部 backlog 编号（如 P-5）；`docs/roadmap.md` 顶部状态行的更新说明与第 6 节当前状态一致。
+- 发布 PR 前做一次全仓库一致性扫描（纯文档检查，写进发布 PR 的验证）：
+  - `grep -rnE "待实现|进行中" README.md CLAUDE.md docs/` 除本条自身外应无命中；
+  - README「当前版本」按 semver 倒序且每条写明「已发布」与日期，日期与 `CHANGELOG.md` 标题及同名 git tag 日期一致；
+  - `CHANGELOG.md` 顶部只保留一个最新版本标题（无 `Unreleased`），条目里不引用内部 backlog 编号（如 P-5）；
+  - `docs/roadmap.md` 顶部状态行的更新说明与第 6 节当前状态一致；
+  - 每个已发布版本存在同名 git tag（本地与远端）。
 
 ## 当前状态
 

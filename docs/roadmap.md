@@ -83,7 +83,7 @@
 
 ## 6. 当前状态
 
-- v0.1.0 已完成：MIDI ↔ JSON 双向转换（仅 I/O 基础层）。
+- v0.1.0 已完成（2026-12-21）：MIDI ↔ JSON 双向转换（仅 I/O 基础层）。
 - v0.2.0 已完成（2026-12-24）：阶段 0 模型地基（Project v2、稳定 ID、JSON v2 与迁移、TempoMap、Editor、命令集 A/B、查询接口、命令 JSON、CLI、验收套件）。
 - v0.3.0 已完成（2026-12-25）：阶段 1 离线引擎（`engine` 渲染快照、`Renderer` 调度/合成/混音/automation、`io::WavWriter`、CLI `render`、验收套件 2288 检查 0 失败）。
 - v0.4.0 已完成（2026-12-25）：阶段 2 实时播放（`platform` `AudioDevice` 与 Windows WASAPI 共享模式后端、`Renderer` 实时扩展、`ClickTrack` 节拍器、`PlaybackSession` 走带/流式渲染/循环与快照切换、CLI `play`、330 个测试）。

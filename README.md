@@ -4,13 +4,13 @@
 
 ## 当前版本
 
-**v0.1.0：MIDI ↔ JSON 双向转换**（已发布）
-
 **v0.4.0：实时播放**（已发布，2026-12-25：`platform` `AudioDevice` 与 WASAPI 后端、`Renderer` 实时扩展、`ClickTrack` 节拍器、`PlaybackSession` 走带/流式渲染/循环与快照切换、CLI `play`）
 
 **v0.3.0：离线引擎**（已发布，2026-12-25：`engine` 渲染快照、`Renderer` 调度/合成/混音/automation、`io` `WavWriter`、CLI `render`、验收套件更新）
 
-**v0.2.0：模型地基**（已完成：Project v2 模型、稳定 ID、JSON v2 与 v1 迁移、TempoMap 换算、Editor 事务与 undo/redo、命令集 A/B（全部 31 个编辑命令）、查询接口与命令 JSON、CLI `edit`/`show`/`notes`/`controls`、验收套件更新到 v2）
+**v0.2.0：模型地基**（已发布，2026-12-24：Project v2 模型、稳定 ID、JSON v2 与 v1 迁移、TempoMap 换算、Editor 事务与 undo/redo、命令集 A/B（全部 31 个编辑命令）、查询接口与命令 JSON、CLI `edit`/`show`/`notes`/`controls`、验收套件更新到 v2）
+
+**v0.1.0：MIDI ↔ JSON 双向转换**（已发布，2026-12-21）
 
 - SMF（`.mid`，format 0/1）解析为 SMF 原始模型
 - MIDI → `Project`（`ImportReport` 记录转换结果与告警）

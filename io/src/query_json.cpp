@@ -2,14 +2,21 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstdint>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace daw::io {
 namespace {
 
 using nlohmann::ordered_json;
+
+[[noreturn]] void fail(const std::string& message) {
+    throw QueryJsonError("Query JSON: " + message);
+}
 
 // nlohmann emits doubles in shortest round-trip form, so values survive a re-parse.
 ordered_json noteJson(const core::Note& note) {
@@ -77,31 +84,7 @@ ordered_json clipJson(const core::Clip& clip) {
     return json;
 }
 
-}  // namespace
-
-std::string QueryJson::showLine(const core::ProjectSummary& summary) {
-    std::ostringstream out;
-    out << "ppq=" << summary.ppq
-        << " tracks=" << summary.tracks
-        << " clips=" << summary.clips
-        << " notes=" << summary.notes
-        << " controlEvents=" << summary.controlEvents;
-    return out.str();
-}
-
-std::string QueryJson::notes(const std::vector<core::Note>& notes) {
-    ordered_json json = ordered_json::array();
-    for (const core::Note& note : notes) json.push_back(noteJson(note));
-    return json.dump();
-}
-
-std::string QueryJson::controlEvents(const std::vector<core::ControlEvent>& events) {
-    ordered_json json = ordered_json::array();
-    for (const core::ControlEvent& event : events) json.push_back(controlEventJson(event));
-    return json.dump();
-}
-
-std::string QueryJson::track(const core::Track& track) {
+ordered_json trackJson(const core::Track& track) {
     ordered_json json = ordered_json::object();
     json["id"] = track.id;
     json["name"] = track.name;
@@ -121,14 +104,44 @@ std::string QueryJson::track(const core::Track& track) {
     ordered_json automation = ordered_json::array();
     for (const core::AutomationLane& lane : track.automation) automation.push_back(automationLaneJson(lane));
     json["automation"] = std::move(automation);
-    return json.dump();
+    return json;
 }
 
-std::string QueryJson::clip(const core::Clip& clip) {
-    return clipJson(clip).dump();
+ordered_json summaryJson(const core::ProjectSummary& summary) {
+    ordered_json json = ordered_json::object();
+    json["ppq"] = summary.ppq;
+    json["tracks"] = summary.tracks;
+    json["clips"] = summary.clips;
+    json["notes"] = summary.notes;
+    json["controlEvents"] = summary.controlEvents;
+    return json;
 }
 
-std::string QueryJson::timeline(const core::TimelineView& timeline) {
+ordered_json notesJson(const std::vector<core::Note>& notes) {
+    ordered_json json = ordered_json::array();
+    for (const core::Note& note : notes) json.push_back(noteJson(note));
+    return json;
+}
+
+ordered_json controlEventsJson(const std::vector<core::ControlEvent>& events) {
+    ordered_json json = ordered_json::array();
+    for (const core::ControlEvent& event : events) json.push_back(controlEventJson(event));
+    return json;
+}
+
+ordered_json automationJson(const std::vector<core::AutomationLane>& lanes) {
+    ordered_json json = ordered_json::array();
+    for (const core::AutomationLane& lane : lanes) json.push_back(automationLaneJson(lane));
+    return json;
+}
+
+ordered_json tracksJson(const std::vector<core::Track>& tracks) {
+    ordered_json json = ordered_json::array();
+    for (const core::Track& track : tracks) json.push_back(trackJson(track));
+    return json;
+}
+
+ordered_json timelineJson(const core::TimelineView& timeline) {
     ordered_json json = ordered_json::object();
     ordered_json tempoMap = ordered_json::array();
     for (const core::TempoEvent& tempo : timeline.tempoMap) {
@@ -156,7 +169,169 @@ std::string QueryJson::timeline(const core::TimelineView& timeline) {
         keySignatures.push_back(std::move(item));
     }
     json["keySignatures"] = std::move(keySignatures);
-    return json.dump();
+    return json;
+}
+
+// ---- daw.query parsing helpers (docs/data-models.md 11.1-11.3) ----
+
+bool isKnownQueryOp(std::string_view op) {
+    static constexpr std::string_view kOps[] = {
+        "get_project_summary", "list_tracks", "get_track",
+        "get_clip", "get_clip_notes", "get_clip_control_events",
+        "get_track_automation", "get_timeline",
+    };
+    for (const std::string_view known : kOps) {
+        if (known == op) return true;
+    }
+    return false;
+}
+
+std::string requireString(const ordered_json& parent, const char* key,
+                          const std::string& context) {
+    if (!parent.contains(key)) fail(context + "." + key + " is required");
+    const auto& value = parent.at(key);
+    if (!value.is_string()) fail(context + "." + key + " must be a string");
+    return value.get<std::string>();
+}
+
+std::string_view requireStringView(const ordered_json& parent, const char* key,
+                                   const std::string& context) {
+    if (!parent.contains(key)) fail(context + "." + key + " is required");
+    const auto& value = parent.at(key);
+    if (!value.is_string()) fail(context + "." + key + " must be a string");
+    return value.get_ref<const std::string&>();
+}
+
+ordered_json runQuery(const core::Project& project, const ordered_json& query,
+                      const std::string& context) {
+    if (!query.is_object()) fail(context + " must be an object");
+    const std::string op(requireStringView(query, "op", context));
+    // Unknown op is reported before args are inspected, so a misspelled query is
+    // diagnosed as such even when its args are also invalid.
+    if (!isKnownQueryOp(op)) fail(context + ".op is an unknown query op: " + op);
+
+    // Omitted args and {} are equivalent; present non-object args (including null) fail.
+    ordered_json emptyArgs = ordered_json::object();
+    if (query.contains("args") && !query.at("args").is_object()) {
+        fail(context + ".args must be an object");
+    }
+    const ordered_json& args = query.contains("args") ? query.at("args") : emptyArgs;
+    const std::string argContext = context + ".args";
+
+    if (op == "get_project_summary") {
+        return summaryJson(core::summarizeProject(project));
+    }
+    if (op == "list_tracks") {
+        return tracksJson(core::listTracks(project));
+    }
+    if (op == "get_track") {
+        const std::string trackId = requireString(args, "trackId", argContext);
+        const auto track = core::findTrack(project, trackId);
+        if (!track) fail("track '" + trackId + "' does not exist");
+        return trackJson(*track);
+    }
+    if (op == "get_clip") {
+        const std::string clipId = requireString(args, "clipId", argContext);
+        const auto clip = core::findClip(project, clipId);
+        if (!clip) fail("clip '" + clipId + "' does not exist");
+        return clipJson(*clip);
+    }
+    if (op == "get_clip_notes") {
+        const std::string clipId = requireString(args, "clipId", argContext);
+        const auto notes = core::notesOfClip(project, clipId);
+        if (!notes) fail("clip '" + clipId + "' does not exist");
+        return notesJson(*notes);
+    }
+    if (op == "get_clip_control_events") {
+        const std::string clipId = requireString(args, "clipId", argContext);
+        const auto events = core::controlEventsOfClip(project, clipId);
+        if (!events) fail("clip '" + clipId + "' does not exist");
+        return controlEventsJson(*events);
+    }
+    if (op == "get_track_automation") {
+        const std::string trackId = requireString(args, "trackId", argContext);
+        const auto lanes = core::automationOfTrack(project, trackId);
+        if (!lanes) fail("track '" + trackId + "' does not exist");
+        return automationJson(*lanes);
+    }
+    // get_timeline
+    return timelineJson(core::timelineOf(project));
+}
+
+}  // namespace
+
+std::string QueryJson::showLine(const core::ProjectSummary& summary) {
+    std::ostringstream out;
+    out << "ppq=" << summary.ppq
+        << " tracks=" << summary.tracks
+        << " clips=" << summary.clips
+        << " notes=" << summary.notes
+        << " controlEvents=" << summary.controlEvents;
+    return out.str();
+}
+
+std::string QueryJson::summary(const core::ProjectSummary& summary) {
+    return summaryJson(summary).dump();
+}
+
+std::string QueryJson::notes(const std::vector<core::Note>& notes) {
+    return notesJson(notes).dump();
+}
+
+std::string QueryJson::controlEvents(const std::vector<core::ControlEvent>& events) {
+    return controlEventsJson(events).dump();
+}
+
+std::string QueryJson::track(const core::Track& track) {
+    return trackJson(track).dump();
+}
+
+std::string QueryJson::tracks(const std::vector<core::Track>& tracks) {
+    return tracksJson(tracks).dump();
+}
+
+std::string QueryJson::automation(const std::vector<core::AutomationLane>& lanes) {
+    return automationJson(lanes).dump();
+}
+
+std::string QueryJson::clip(const core::Clip& clip) {
+    return clipJson(clip).dump();
+}
+
+std::string QueryJson::timeline(const core::TimelineView& timeline) {
+    return timelineJson(timeline).dump();
+}
+
+std::string QueryJson::run(const core::Project& project, std::string_view queryJson) {
+    ordered_json root;
+    try {
+        root = ordered_json::parse(queryJson.begin(), queryJson.end());
+    } catch (const nlohmann::json::exception& error) {
+        fail(std::string("invalid JSON: ") + error.what());
+    }
+    if (!root.is_object()) fail("root must be an object");
+
+    // schema must be exactly the integer 1; a float such as 1.0 is not accepted.
+    if (!root.contains("schema")) fail("schema is required");
+    const auto& schema = root.at("schema");
+    if (!schema.is_number_integer()) fail("schema must be the integer 1");
+    if (schema.is_number_unsigned()) {
+        const auto raw = schema.get<std::uint64_t>();
+        if (raw != 1U) fail("unsupported schema " + std::to_string(raw));
+    } else {
+        const auto raw = schema.get<std::int64_t>();
+        if (raw != 1) fail("unsupported schema " + std::to_string(raw));
+    }
+
+    if (!root.contains("queries")) fail("queries is required");
+    const auto& queries = root.at("queries");
+    if (!queries.is_array()) fail("queries must be an array");
+
+    ordered_json results = ordered_json::array();
+    for (std::size_t i = 0; i < queries.size(); ++i) {
+        results.push_back(runQuery(project, queries[i], "queries[" + std::to_string(i) + "]"));
+    }
+    return results.dump();
 }
 
 }  // namespace daw::io

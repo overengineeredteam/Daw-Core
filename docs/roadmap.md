@@ -86,4 +86,5 @@
 - v0.1.0 已完成：MIDI ↔ JSON 双向转换（仅 I/O 基础层）。
 - v0.2.0 已完成（2026-12-24）：阶段 0 模型地基（Project v2、稳定 ID、JSON v2 与迁移、TempoMap、Editor、命令集 A/B、查询接口、命令 JSON、CLI、验收套件）。
 - v0.3.0 已完成（2026-12-25）：阶段 1 离线引擎（`engine` 渲染快照、`Renderer` 调度/合成/混音/automation、`io::WavWriter`、CLI `render`、验收套件 2288 检查 0 失败）。
-- 下一阶段：阶段 2 实时播放（v0.4.0，设计文档见 `docs/requirements.md` v0.4.0 节、`docs/data-models.md` 第 10 节、`docs/decisions/0003-realtime-playback-decisions.md`；需求、数据模型与决策均已冻结；Android NDK 交叉编译挪到阶段 8）。
+- v0.4.0 已完成（2026-12-25）：阶段 2 实时播放（`platform` `AudioDevice` 与 Windows WASAPI 共享模式后端、`Renderer` 实时扩展、`ClickTrack` 节拍器、`PlaybackSession` 走带/流式渲染/循环与快照切换、CLI `play`、330 个测试）。
+- 下一阶段：阶段 3 命令/查询入口完善（命令 JSON 与查询 JSON 全覆盖；CLI 覆盖编辑/查询/渲染/播放；Gateway 预留）。

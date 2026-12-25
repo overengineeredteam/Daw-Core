@@ -19,6 +19,7 @@ add_executable(daw_tests
     io/roundtrip_migration_test.cpp
     io/wav_writer_test.cpp
     cli_test.cpp
+    platform/audio_device_test.cpp
 )
 
 target_include_directories(daw_tests PRIVATE
@@ -26,7 +27,14 @@ target_include_directories(daw_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../cli
 )
 
-target_link_libraries(daw_tests PRIVATE daw_engine daw_io daw_core daw_cli_lib)
+if(WIN32)
+    # Tests include the internal wasapi_format.hpp header directly.
+    target_include_directories(daw_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../platform/src
+    )
+endif()
+
+target_link_libraries(daw_tests PRIVATE daw_engine daw_io daw_core daw_cli_lib daw_platform)
 target_compile_definitions(daw_tests PRIVATE DAW_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_features(daw_tests PRIVATE cxx_std_20)
 daw_set_warnings(daw_tests)

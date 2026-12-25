@@ -1568,7 +1568,7 @@ private:
 // beyond the list default to "device".
 struct PlaybackDeviceFactory {
     std::vector<daw::test::FakeDevice*> devices;  // valid while the owning device is alive
-    std::vector<DeviceStats> stats;               // one per created device, outlives it               // one per created device, outlives it
+    std::vector<DeviceStats> stats;               // one per created device, outlives it
     std::vector<std::string> results;
     std::string throwMessage = "no audio backend";
     int calls = 0;
@@ -1857,7 +1857,7 @@ TEST_CASE(cliSessionLoopAndMetronomeSurviveStopAndReapplyOnPlay) {
     PlaybackDeviceFactory factory;
     // 0 play, 1 loop 0 1920, 2 metronome on, 3 status, 4 status (pump 30x here, past
     // totalFrames: the loop wraps, so finished stays false), 5 stop, 6 status, 7 play,
-    // 8 status, 9 status (12x pump here: the loop's endFrame == totalFrames wraps).
+    // 8 status, 9 status (12x pump here: 12672 frames, before endFrame).
     const PlaybackRun run = runPlayback(
         makePlaybackProject(),
         "play\n"
@@ -1902,7 +1902,7 @@ TEST_CASE(cliSessionLoopAndMetronomeSurviveStopAndReapplyOnPlay) {
           "playback: active position=0/14400 frames loop=on 0..1920 metronome=on\n"
           "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n"
           "playback: active position=12672/14400 frames loop=on 0..1920 metronome=on\n");
-    // 30 pumps past totalFrames kept looping; 12 more pumps wrap back to the loop start.
+    // 30 pumps past totalFrames kept looping; 12 more pumps reach 12672 frames (no wrap yet).
     CHECK(pumpedAtLastStatus == 12U);
 }
 

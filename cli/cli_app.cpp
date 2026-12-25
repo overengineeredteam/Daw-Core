@@ -24,7 +24,9 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <sstream>
+#include <string_view>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -412,8 +414,8 @@ std::string_view trimSpaceTab(std::string_view text) {
     return text;
 }
 
-// Loop ticks are decimal integers with an optional single leading '+': no sign, no
-// hex, no decimal point, no other characters (docs/data-models.md 11.5).
+// Loop ticks are decimal integers with an optional single leading '+': no '-' sign,
+// no hex, no decimal point, no other characters (docs/data-models.md 11.5).
 bool parseNonNegativeTick(std::string_view token, std::uint64_t& value) {
     if (!token.empty() && token.front() == '+') token.remove_prefix(1);
     if (token.empty()) return false;

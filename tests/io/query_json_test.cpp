@@ -57,7 +57,8 @@ Project makeProject() {
 }
 
 // Second track with IDs that sort before the first track's IDs and content stored out of
-// canonical order, so list_tracks output shows the canonical sorting done by core::query.
+// canonical order, so list_tracks output shows the canonical sorting done by core::query
+// (notes/controlEvents/automation; clip order stays the stored order).
 Project makeMultiProject() {
     Project project = makeProject();
 
@@ -94,9 +95,8 @@ Project makeMultiProject() {
     return project;
 }
 
-std::string wrapQueries(std::string_view queries, std::string_view extraTopLevel = "") {
-    return "{\"schema\":1" + std::string(extraTopLevel) + ",\"queries\":[" +
-           std::string(queries) + "]}";
+std::string wrapQueries(std::string_view queries) {
+    return "{\"schema\":1,\"queries\":[" + std::string(queries) + "]}";
 }
 
 std::string queryError(std::string_view json, const Project& project = makeProject()) {

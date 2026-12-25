@@ -49,7 +49,7 @@
 | P-3 | `ClickTrack`：拍点生成（`kProjectPpq`、拍号段、强拍/弱拍、`endTick` 截断）、波形、`reset`/`mix`（绝对帧偏移、上限 8） | v0.4.0 FR-6 | P-1 | 完成 |
 | P-4 | `PlaybackSession`：请求标志（`playRequested`/`stopRequested`/`locateRequest`/`metronomeResetRequest`）与块边界处理、`RenderProgram`（`snapshot`→`click`→`renderer`）、流式 `render`（段长 `min(剩余, blockSize, totalFrames)`）、`finished` 语义、节拍器开关与 `click.reset`/`mix` 接线 | v0.4.0 FR-3, FR-4, FR-6（会话接线） | P-1, P-3 | 完成 |
 | P-5 | 循环区间与播放中快照切换：`setLoop`/`clearLoop`、区间外起播与回绕（段长 `endFrame` 项、回绕优先于结束）、`updateSnapshot`（`pending` exchange 所有权）、块边界切换（第 1 步）、退休栈 CAS 入栈、`collectRetired` | v0.4.0 FR-5, FR-7 | P-4 | 待开始 |
-| P-6 | CLI `play <project.json> [--seconds N]` 与测试（假设备、流式与离线逐样本一致等） | v0.4.0 FR-8, NFR-1, NFR-3 | P-2, P-5 | 待开始 |
+| P-6 | CLI `play <project.json> [--seconds N]` 与测试（假设备、流式与离线逐样本一致等） | v0.4.0 FR-8, NFR-1, NFR-3 | P-2, P-5 | 完成 |
 
 ## 后续版本
 

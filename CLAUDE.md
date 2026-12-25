@@ -153,3 +153,4 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 - 2026-12-25：v0.4.0 的 `Renderer` 实时扩展（#38）实现：`prepare` 保存 `TempoMap` 成员；`locate(frame)`、`frameForTick(tick)`、`positionFrames()` 与 `AutomationCurve` 游标复位；测试 283 个。
 - 2026-12-25：v0.4.0 的 `ClickTrack` 节拍器（#40）实现：`click_track.hpp/.cpp` 的拍点生成（`kProjectPpq`、拍号段、强/弱拍、`endTick` 截断）、强/弱 click 波形、`reset`/`mix`（绝对帧偏移、跨段、上限 8）；测试 296 个。
 - 2026-12-25：v0.4.0 的 `PlaybackSession` 走带与流式渲染（#41）实现：`playback.hpp/.cpp` 的请求标志与块边界处理、`RenderProgram`（`snapshot`→`click`→`renderer`）、流式 `render`、`finished` 语义、节拍器接线；测试 310 个。
+- 2026-12-25：v0.4.0 的 CLI `play`（#43）实现：`cli` 的 `play <project.json> [--seconds N]`（默认音频设备实时播放、`device:`/`playback:` 两行摘要、`--seconds` 限时、Ctrl+C 停止、`session.stop()` → `device->stop()` → 销毁的固定退出顺序）、`daw_cli_lib` 链接 `daw_platform`；测试 312 个。

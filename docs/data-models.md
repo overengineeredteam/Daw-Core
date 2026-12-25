@@ -1011,21 +1011,21 @@ float 立体声 PCM 块（frames × 2 个 float；PCM 的含义见 9.4 节）
 
 | 方法（英文） | 中文说明 | 调用线程 |
 |---|---|---|
-| `AudioDeviceInfo info() const noexcept` | 设备信息：`sampleRate`（来自设备混音格式）与 `channels` 在 `start` 前可用；`bufferFrames` 是启动时请求的缓冲帧数（Windows 后端取 `llround(0.02 × sampleRate)`，以 `Initialize` 实际返回为准，见下） | 任意 |
+| `AudioDeviceInfo info() const noexcept` | 设备信息：`sampleRate`（来自设备混音格式）与 `channels` 在 `start` 前可用；`bufferFrames` 在 `start` 前是请求值（Windows 后端取 `llround(0.02 × sampleRate)`），`start` 成功后更新为设备实际缓冲帧数（`GetBufferSize()`，见下） | 任意 |
 | `bool running() const noexcept` | 音频线程是否仍在运行：`start` 成功后为 true；`stop` 后或设备线程因错误退出后为 false；`start` 之前为 false | 任意 |
 | `void start(AudioRenderCallback callback, void* context)` | 启动设备并开始按 `bufferFrames` 周期调用回调；失败抛 `std::runtime_error`；每个设备实例只能 `start` 一次，`stop` 后再 `start` 抛 `std::runtime_error` | 控制线程 |
 | `void stop() noexcept` | 停止设备并等待音频线程结束（join，等待线程退出）；幂等；析构时若仍在运行则自动调用 `stop()` | 控制线程 |
 
-设备契约：`start` 成功后，每次回调传入的 `frames` 等于 `info().bufferFrames` 在 `start` 后更新为实际值后的数值（即启动完成后 `info().bufferFrames` 等于回调的 `frames`，此后不变）；`stop` 返回后不再调用回调（设备线程在调用回调之前检查停止标志）；`start` 失败后 `running()` 为 false、资源已释放、析构安全。
+设备契约：`start` 成功后 `info().bufferFrames` 更新为设备实际缓冲帧数（Windows 后端取 `GetBufferSize()`，此后不变）；音频线程每次回调传入的 `frames` 是当前可用帧数，满足 `1 <= frames <= info().bufferFrames`（不保证每次等于 `bufferFrames`；`PlaybackSession::render` 接受任意 `frames`）；`stop` 返回后不再调用回调；`start` 失败后 `running()` 为 false、资源已释放、析构安全。
 
 工厂函数 `std::unique_ptr<AudioDevice> createDefaultAudioDevice()`：Windows 返回默认输出设备的 WASAPI 后端（只打开并读取设备信息，不开始推流）；其他平台抛 `std::runtime_error`（v0.4.0 没有其他平台后端，Android 后端属阶段 8「Android 音频后端」）。
 
 Windows 后端（`platform/src/audio_device_wasapi.cpp`，只在 Windows 编译；平台无关部分放在 `platform/src/audio_device.cpp`）：
 
-- WASAPI（Windows Audio Session API）**共享模式**（shared mode，不独占设备、不需要管理员权限）、**事件驱动**（event-driven，等待设备事件后填充缓冲）；`start` 中用 20 毫秒缓冲时长调用 `Initialize`，之后以 `GetBufferSize()` 作为实际 `bufferFrames` 更新 `info()`；`start` 先按 `bufferFrames` 调用一次回调填充首个缓冲并 `ReleaseBuffer`，再 `Start` 推流。
+- WASAPI（Windows Audio Session API）**共享模式**（shared mode，不独占设备、不需要管理员权限）、**事件驱动**（event-driven，等待设备事件后填充缓冲）。`start` 的顺序：`Initialize`（20 毫秒缓冲时长）→ `GetBufferSize()` 作为实际 `bufferFrames` 更新 `info()` → `SetEventHandle`（先注册事件，再预填）→ 调用一次回调按 `bufferFrames` 预填首个缓冲并 `ReleaseBuffer` → `Start` 推流 → 启动设备线程。设备线程循环：先检查停止标志（为 true 则退出），再 `WaitForSingleObject(hEvent, 100 毫秒)`（有限超时，超时后回到循环开头重查停止标志）→ `GetCurrentPadding` 算可用帧数 `available = bufferFrames − padding`；`available > 0` 时 `GetBuffer(available)`、调用回调（`frames = available`）、`ReleaseBuffer(available)`。
 - 混音格式（mix format）必须是 float32（32 位浮点数）、双声道、交错：`wFormatTag` 为 `WAVE_FORMAT_IEEE_FLOAT`，或 `WAVE_FORMAT_EXTENSIBLE` 且子格式为 `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT`；`nChannels == 2`；`wBitsPerSample == 32`。不满足时 `start` 抛 `std::runtime_error`，不做格式转换。采样率取混音格式的 `nSamplesPerSec`（不做采样率转换）。
 - 设备线程申请 Windows「Pro Audio」线程优先级（`AvSetMmThreadCharacteristics`），失败不影响功能。
-- `stop` 置停止标志、发设备事件、join 设备线程并释放音频客户端对象；设备线程在每次调用回调前检查停止标志。
+- `stop` 置停止标志、调用 `SetEvent(hEvent)` 唤醒等待中的设备线程、join 设备线程（等待线程结束）、释放音频客户端对象；因为设备线程在等待前与等待超时后都检查停止标志，join 不会挂起，`stop` 返回后不再调用回调。
 
 ### 10.3 `Renderer` 的实时扩展（v0.4.0 新增方法）
 
@@ -1053,10 +1053,10 @@ Windows 后端（`platform/src/audio_device_wasapi.cpp`，只在 Windows 编译�
 
 | 字段 | 中文说明 | 类型 | 初值 |
 |---|---|---|---|
-| `playing_` | 音频线程的播放中标志（块级；音频线程独占写，控制线程可读） | `std::atomic<bool>` | `false` |
-| `playRequested_` | 控制线程的播放请求（`play()` 置 true、`stop()` 置 false；音频线程块边界取走） | `std::atomic<bool>` | `false` |
-| `stopRequested_` | 控制线程的停止请求（`stop()` 置 true、`play()` 置 false；音频线程块边界取走） | `std::atomic<bool>` | `false` |
-| `finished_` | 是否播到结尾（音频线程块边界写；`play()` 置 false） | `std::atomic<bool>` | `false` |
+| `playing_` | 音频线程的播放中标志（块级；只由音频线程在块边界写，控制线程只读） | `std::atomic<bool>` | `false` |
+| `playRequested_` | 控制线程的播放请求（`play()` 置 true、`stop()` 置 false，控制线程 `store(true)`；音频线程块边界 `exchange(false)` 取走） | `std::atomic<bool>` | `false` |
+| `stopRequested_` | 控制线程的停止请求（`stop()` 置 true、`play()` 置 false，控制线程 `store(true)`；音频线程块边界 `exchange(false)` 取走） | `std::atomic<bool>` | `false` |
+| `finished_` | 是否播到结尾（只由音频线程在块边界写；控制线程只读，`play()` 不改它，是否重新开始由音频线程按块边界时的值判断） | `std::atomic<bool>` | `false` |
 | `positionFrames_` | 块级播放位置：最近一次 `render` 结束时停止的绝对采样位置 | `std::atomic<std::uint64_t>` | `0` |
 | `totalFrames_` | 当前 `active` 程序的总帧数 | `std::atomic<std::uint64_t>` | 首个程序的 `totalFrames` |
 | `sampleRate_` | 会话采样率（= `config.sampleRate`） | `std::atomic<int>` | `48000` |
@@ -1066,7 +1066,7 @@ Windows 后端（`platform/src/audio_device_wasapi.cpp`，只在 Windows 编译�
 | `active_` | 当前程序指针（音频线程独占读写） | `RenderProgram*` | 首个程序 |
 | `pending_` | 待切换程序（原子指针，控制线程发布） | `std::atomic<RenderProgram*>` | `nullptr` |
 | `retiredHead_` | 退休栈栈头（原子指针） | `std::atomic<RenderProgram*>` | `nullptr` |
-| `locateRequest_` | 待生效定位请求的帧号（`kNoLocate = std::numeric_limits<std::uint64_t>::max()` 表示无请求） | `std::atomic<std::uint64_t>` | `kNoLocate` |
+| `locateRequest_` | 待生效定位请求的帧号（`kNoLocate = std::numeric_limits<std::uint64_t>::max()` 是保留哨兵，表示无请求；`locateFrame` 不会写入该值） | `std::atomic<std::uint64_t>` | `kNoLocate` |
 
 所有用于音频线程的原子量类型都必须 `is_always_lock_free`（`bool`、`int`、`std::uint64_t`、`core::Tick`、指针），不得用 `std::atomic<大结构体>`（会退化为内部锁）；代码中用 `static_assert` 固定。`setLoop` 的写入顺序：先写 `loopStartTick_`、`loopEndTick_`，再写 `loopEnabled_ = true`；`clearLoop` 先写 `loopEnabled_ = false`，再把两个 tick 清零；`loopStartTick()`/`loopEndTick()` 返回当前原子值（`clearLoop` 后为 0）。
 
@@ -1074,9 +1074,9 @@ Windows 后端（`platform/src/audio_device_wasapi.cpp`，只在 Windows 编译�
 
 | 方法（英文） | 中文说明 |
 |---|---|
-| `void play() noexcept` | 置 `playRequested_ = true`、`stopRequested_ = false`；若 `finished_` 为 true 则同时把 `finished_` 置 false。真正的开始/重新开始由音频线程在下一个块边界执行（见 `render` 第 4 步） |
+| `void play() noexcept` | 置 `playRequested_ = true`、`stopRequested_ = false`；不改 `finished_`/`playing_`。开始/继续/重新开始全部由音频线程在下一个块边界按当时的 `finished_` 决定（见 `render` 第 4 步） |
 | `void stop() noexcept` | 置 `stopRequested_ = true`、`playRequested_ = false`；请求在块边界重置节拍器游标；位置与 voice 保留 |
-| `void locateFrame(std::uint64_t frame) noexcept` | 把请求帧号（原样，不截断）存入 `locateRequest_`；多次调用后者覆盖前者；真正的截断与生效在下一个块边界执行（见 `render` 第 2 步） |
+| `void locateFrame(std::uint64_t frame) noexcept` | 把请求帧号（原样，不截断；`frame == kNoLocate` 时改存 `kNoLocate − 1`，保证不会被当成“无请求”）用 `locateRequest_.store(frame, std::memory_order_release)` 存入；多次调用后者覆盖前者；真正的截断与生效在下一个块边界执行（见 `render` 第 2 步）；若请求在音频线程块边界处理途中到达，则由下一次 `render` 的 `exchange` 取走 |
 | `bool setLoop(core::Tick startTick, core::Tick endTick) noexcept` | 设置循环区间 `[startTick, endTick)`（半开）；`startTick < 0` 或 `endTick <= startTick` 返回 false 且不改变原循环；不校验 `kMaxTick`；成功返回 true；下一个块边界生效 |
 | `void clearLoop() noexcept` | 关闭循环区间并把起止 tick 清零 |
 | `bool loopEnabled() const noexcept` | 读 `loopEnabled_` |
@@ -1101,8 +1101,9 @@ Windows 后端（`platform/src/audio_device_wasapi.cpp`，只在 Windows 编译�
 2. **定位请求**：`std::uint64_t frame = locateRequest_.exchange(kNoLocate, std::memory_order_acq_rel)`；若 `frame != kNoLocate`：截到 `totalFrames_`（`frame = min(frame, totalFrames_)`），`active_->renderer.locate(frame)`，`positionFrames_ = frame`，`active_->click.reset(frame)`；`frame >= totalFrames_` 时 `finished_ = true`、`playing_ = false`，否则 `finished_ = false`。
 3. **停止请求**：若 `stopRequested_.exchange(false, std::memory_order_acq_rel)` 为 true：`playing_ = false`；`active_->click.reset(positionFrames_)`（清正在响的 click）；不改变 `positionFrames_` 与 voice 池。
 4. **播放请求**：若 `playRequested_.exchange(false, std::memory_order_acq_rel)` 为 true：
-   - 若 `finished_` 为 true：重新开始——计算循环：循环开启且 `loopStartFrame < loopEndFrame` 时 `locate(loopStartFrame)`，否则 `locate(0)`；`positionFrames_ = 定位后位置`；`active_->click.reset(positionFrames_)`；`finished_ = false`；`playing_ = true`；
-   - 否则（未到结尾）：`playing_ = true`（保留位置与 voice，从停止处继续）。
+   - 若 `finished_` 为 true：重新开始——读取 `loopEnabled_.load(std::memory_order_acquire)` 与 `loopStartTick_`/`loopEndTick_` 当前值，按第 7 步相同的循环换算算 `startFrame`/`endFrame`；循环有效（`startFrame < endFrame`）时 `locate(startFrame)`，否则 `locate(0)`；`positionFrames_ = 定位后位置`；`active_->click.reset(positionFrames_)`；`finished_ = false`；`playing_ = true`；
+   - 否则（未到结尾）：`playing_ = true`（保留位置与 voice，从停止处继续）；
+   - 若 `totalFrames_ == 0`（空工程）：`finished_ = true`、`playing_ = false`，剩余帧写 0（第 6 步起不再渲染）。
 5. **节拍器重置请求**：若 `metronomeResetRequest_.exchange(false, std::memory_order_acq_rel)` 为 true：`active_->click.reset(positionFrames_)`。
 6. **停止态**：`!playing_` 时把 `frames × 2` 个 float 写 0 并返回（前面的切换/定位/请求已生效，位置不推进）。
 7. **循环检查**：循环开启时用 `active_->renderer.frameForTick` 计算 `startFrame = frameForTick(loopStartTick_)`、`endFrame = min(frameForTick(loopEndTick_), totalFrames_)`；循环有效指 `startFrame < endFrame`。有效循环且 `positionFrames_ < startFrame || positionFrames_ >= endFrame` 时：`active_->renderer.locate(startFrame)`、`positionFrames_ = startFrame`、`active_->click.reset(startFrame)`（位置在循环区间外时在块边界跳到循环起点）。
@@ -1143,9 +1144,9 @@ click 波形：对 `i = 0 .. clickFrames − 1`，`sample(i) = kClickAmplitude �
 ### 10.6 走带规则
 
 - **位置单位**：`positionFrames_` 与 `locateFrame(frame)` 用绝对采样位置（从工程开头第 0 个采样点算起）；循环区间用 tick（音乐时间），由当前程序 `Renderer::frameForTick` 换算。
-- **play / stop**：`play()` 置请求，音频线程在块边界处理；`finished_` 为 true 时重新开始（有效循环回到循环起点，否则定位到 0），否则从当前位置继续（保留 voice）。`stop()` 只停止推进、保留位置与 voice（不调用 `locate`）；再次 `play()` 从停止位置继续，与离线结果对应切片一致。
+- **play / stop**：`play()` 只置请求，音频线程在块边界按当时的 `finished_` 处理：为 true 时重新开始（有效循环回到循环起点，否则定位到 0），否则从当前位置继续（保留 voice）。`stop()` 只停止推进、保留位置与 voice（不调用 `locate`）；再次 `play()` 从停止位置继续（voice 保留的是 `stop` 时的状态；在无前序尾音时与离线结果对应切片一致）。
 - **locate**：`locateFrame(frame)` 只存原样帧号；块边界截到 `totalFrames_` 后执行，立即截断（不做淡出）；不追音；voice 池、滤波器、automation 游标、节拍器游标全部复位。
-- **finished**：音频线程在到达 `totalFrames_` 无法继续时置 true 并停 `playing_`；之后 `render` 输出静音，直到 `play()` 重新开始。空工程（`totalFrames == 0`）：`play()` 后下一次 `render` 立即 `finished` 并输出静音。
+- **finished**：只由音频线程写：在到达 `totalFrames_` 无法继续时置 true 并停 `playing_`；之后 `render` 输出静音，直到 `play()` 触发的下一次块边界重新开始。空工程（`totalFrames == 0`）：`play()` 后下一次 `render` 的块边界（第 4 步）立即置 `finished_ = true`、`playing_ = false` 并输出静音。
 - **循环**：区间 `[startFrame, endFrame)`，`endFrame = min(frameForTick(endTick), totalFrames_)`；循环有效指 `startFrame < endFrame`。循环有效时：位置在区间外则块边界跳到 `startFrame`；到达 `endFrame` 回绕到 `startFrame`（`locate` + 节拍器 `reset`）；循环有效时 `finished_` 保持 false、`playing_` 保持 true；`clearLoop()` 后恢复正常结束语义；`setLoop` 不校验 `kMaxTick`，超出工程末尾的 `endTick` 由 `endFrame` 截到 `totalFrames_`。
 - **快照切换**：`updateSnapshot` 在控制线程准备新程序；块边界切换；保持 `positionFrames_`（不截断）；新程序 `locate` 到该位置；不追音、不做交叉淡化；准备失败保留旧程序与原 `pending_`；多次更新合并为最后一个 pending；旧程序由 `collectRetired()` 释放。
 - **走带状态**：`playing_`、`positionFrames_`、循环、节拍器开关不属于 `Document`，不进入 undo/redo，不写入工程 JSON。

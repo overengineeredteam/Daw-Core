@@ -543,20 +543,20 @@
 
 - `PlaybackSession(RenderSnapshot, const RenderConfig&)`；`play`/`stop`/`locateFrame`/`render`/`playing`/`finished`/`positionFrames`/`totalFrames`/`sampleRate`。构造失败抛 `std::invalid_argument`（非法 `RenderConfig`/非法快照）或 `std::bad_alloc`。
 - `render(float* interleaved, std::size_t frames)` 写满 `frames × 2` 个 float；停止/结束/无数据时补零；每段长度 `min(剩余帧, config.blockSize, endFrame − 当前位置, totalFrames − 当前位置)`；内部可多次调用 `renderBlock` 填满任意 `frames`。
-- `play()`/`stop()`/`locateFrame()` 只写原子请求，效果在下一次 `render` 块边界生效；`stop()` 不调用 `locate`，保留位置与 voice；`play()` 在 `finished` 为 true 时重新开始（有效循环回循环起点，否则定位 0）。
-- 播放到 `totalFrames` 后 `finished() == true`、`playing() == false`，后续 `render` 输出静音；`play()` 重新开始。
+- `play()`/`stop()`/`locateFrame()` 只写原子请求，效果在下一次 `render` 块边界生效；`stop()` 不调用 `locate`，保留位置与 voice；`playing_`/`finished_` 只由音频线程写，`play()` 不改 `finished_`；音频线程在块边界按当时的 `finished_` 决定：为 true 时重新开始（有效循环回循环起点，否则定位 0），否则从当前位置继续。
+- 到达 `totalFrames` 后 `finished() == true`、`playing() == false`，后续 `render` 输出静音；`play()` 后的下一次 `render` 重新开始。
 - 走带状态不进 `Document`、undo、工程 JSON。
 
 验收：
 - 无循环/无节拍器/无定位：流式输出前 `totalFrames` 帧与 `renderOffline` 逐样本一致；之后补零。
 - 回调块大小 64/256/1056 与 `RenderConfig.blockSize` 512 组合，流式输出逐样本一致。
-- `stop` 后 `render` 全零且位置不前进；再 `play` 从停止位置继续，与离线结果对应切片一致（voice 保留）。
-- 空工程 `play()` 后下一次 `render` 立即 `finished`、输出静音。
+- `stop` 后 `render` 全零且位置不前进；再 `play` 从停止位置继续（voice 保留停止时的状态；无前序尾音时与离线结果对应切片一致）。
+- 空工程：`play()` 后下一次 `render` 的块边界立即 `finished()` 为 true、`playing()` 为 false，输出静音。
 - 播完后重复 `render` 仍静音。
 
 ### FR-4 定位
 
-- `locateFrame(frame)` 只存原样帧号（不截断），音频线程在下一个 `render` 块边界截到 `totalFrames` 并执行；不追音；多次调用后者覆盖前者。
+- `locateFrame(frame)` 只存原样帧号（不截断；`frame == kNoLocate`（`std::numeric_limits<std::uint64_t>::max()`）时存为 `kNoLocate − 1`，该值是保留哨兵；`locateRequest_.store(frame, release)`），音频线程在下一个 `render` 块边界截到 `totalFrames` 并执行；不追音；多次调用后者覆盖前者；块边界处理途中到达的请求由下一次 `render` 取走。
 - 块边界定位后：`positionFrames = 截断后帧`，节拍器 `reset(帧)`；`帧 >= totalFrames` 时 `finished = true`、`playing = false`，否则 `finished = false`。
 
 验收：
@@ -623,7 +623,7 @@
 
 ## 非功能需求
 
-- NFR-1 实时线程纪律：`PlaybackSession::render`、`Renderer::renderBlock`/`locate`、`ClickTrack::mix`/`reset`、`AudioDevice` 回调路径不分配、不加锁、不做 I/O、不抛异常、不阻塞；会话原子量均为 `is_always_lock_free` 的基本类型（`static_assert` 固定），不得用大结构体原子；对象回收只在控制线程（`collectRetired` 与被替换的 `pending`）。
+- NFR-1 实时线程纪律：`PlaybackSession::render`、`Renderer::renderBlock`/`locate`、`ClickTrack::mix`/`reset`、`AudioDevice` 回调路径不分配、不加锁、不做 I/O、不抛异常、不阻塞；会话原子量均为 `is_always_lock_free` 的基本类型（`static_assert` 固定），不得用大结构体原子；`playing_`/`finished_`/`positionFrames_`/`totalFrames_` 只由音频线程写（单写者），控制线程只读；对象回收只在控制线程（`collectRetired` 与被替换的 `pending`）。
 - NFR-2 跨平台：Linux CI（`ubuntu-latest`）构建、测试全过；`platform` 的 Windows 后端在开发机 `cmake --build --preset dev` 编译验证；Windows 未进 CI。
 - NFR-3 测试：每条 FR 的验收有自动化测试；不打开真实音频设备的测试使用假设备或直接调用 `PlaybackSession::render`；独立黑盒验收套件不更新（阶段 2 不扩展验收套件）。
 - NFR-4 依赖：不新增第三方依赖；`platform` 的 Windows 后端只用 Windows SDK（`Audioclient.h`、`Mmdeviceapi.h`、`Avrt.h` 等，Windows 系统自带）。
@@ -634,6 +634,7 @@
 
 - 采样率与缓冲帧数由设备决定；调用方（CLI）用设备 `info()` 构造 `RenderConfig`（`sampleRate` 取设备值，`blockSize` 取设备 `bufferFrames`）；`PlaybackSession` 不校验采样率（不知道设备）；不匹配时由 CLI 报错。
 - 只输出立体声、float32 交错；不做采样率转换、多声道。
-- 定位与快照切换不追音、不淡入淡出；定位立即截断；`stop` 只停推进、保留 voice。
+- `AudioDevice` 每次回调的 `frames` 为当前可用帧数，满足 `1 <= frames <= info().bufferFrames`，不保证等于 `bufferFrames`；`PlaybackSession::render` 接受任意 `frames`。
+- 定位与快照切换不追音、不淡入淡出；定位立即截断；`stop` 只停推进、保留 voice（保留的是停止时的 voice 状态）。
 - 循环与节拍器是会话状态，不写入 `Project`/JSON。
 - `platform/` 目录已在 `docs/roadmap.md` 范围中预留（v0.4.0 创建；同时更新 `CLAUDE.md` 目录约定）。

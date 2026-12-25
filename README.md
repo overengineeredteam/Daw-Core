@@ -44,6 +44,7 @@ build/dev/bin/daw_cli.exe render project.json out.wav
 - [数据模型](docs/data-models.md)
 - [ADR-0001：模型 v2 决策](docs/decisions/0001-model-v2-decisions.md)
 - [ADR-0002：离线引擎决策](docs/decisions/0002-offline-engine-decisions.md)
+- [ADR-0003：实时播放决策（草案）](docs/decisions/0003-realtime-playback-decisions.md)
 - [Backlog](docs/backlog.md)
 - [开发约束](CLAUDE.md)
 

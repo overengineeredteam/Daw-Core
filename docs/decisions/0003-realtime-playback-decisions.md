@@ -16,7 +16,7 @@
 ## 决策 2：`AudioDevice` 抽象放 `platform`，Windows 用 WASAPI 共享模式，其他平台抛错
 
 - `platform/include/daw/platform/audio_device.hpp`：`AudioDeviceInfo`、`AudioRenderCallback`、`AudioDevice`（纯虚方法 + 虚析构）、`createDefaultAudioDevice()`；只依赖标准库与 OS API。
-- Windows 后端（只在 Windows 编译）：WASAPI 共享模式、事件驱动、float32 双声道交错、`Initialize` 用 20 ms 缓冲时长并以 `GetBufferSize()` 更新 `info().bufferFrames`、启动时先按 `bufferFrames` 填一个缓冲、Pro Audio 线程优先级（失败可忽略）、混音格式非 float32/双声道/32 位时 `start` 抛 `std::runtime_error`、`stop` join 线程后不再回调、`stop` 后再 `start` 抛错、析构自动 `stop`。
+- Windows 后端（只在 Windows 编译）：WASAPI 共享模式、事件驱动、float32 双声道交错；`start` 顺序 `Initialize`（20 ms）→ `GetBufferSize()` 更新 `info().bufferFrames` → `SetEventHandle` → 按 `bufferFrames` 预填首个缓冲 → `Start` → 启动设备线程（线程循环先查停止标志，再 `WaitForSingleObject(hEvent, 100 ms)` 超时，按 `GetCurrentPadding` 可用帧数回调，`frames` 可为 1..`bufferFrames`）；Pro Audio 线程优先级（失败可忽略）；混音格式非 float32/双声道/32 位时 `start` 抛 `std::runtime_error`；`stop` 置停止标志、`SetEvent` 唤醒、join 线程后不再回调；`stop` 后再 `start` 抛错；析构自动 `stop`。
 - 非 Windows：`createDefaultAudioDevice()` 抛 `std::runtime_error`；Linux CI 可编译（Windows 源文件不参与编译），测试用假设备（`FakeDevice`）驱动 `PlaybackSession::render`。
 - **Android 后端与 NDK 交叉编译挪到阶段 8（Android 音频后端）**；CI 保持 `ubuntu-latest`，不加 Windows job（Windows 后端由开发机 `cmake --build --preset dev` 编译 + `daw_cli play` 手工听音验证）。
 
@@ -27,7 +27,7 @@
 ## 决策 3：走带/循环/节拍器是会话状态，不进 `Document`
 
 - `PlaybackSession` 的播放/停止/位置/循环/节拍器开关都是会话原子状态；不进 `Document`、undo、工程 JSON、`RenderSnapshot`。
-- 控制线程用请求标志（`playRequested_`、`stopRequested_`）与 `locateRequest_` 请求动作；音频线程在 `render` 块边界处理请求并写块级状态（`playing_`、`finished_`、`positionFrames_`）。控制线程不直接调用 `active_` 程序的 `Renderer`；`play()` 重新开始时由音频线程在块边界用 `frameForTick` 计算循环起点。
+- 控制线程用请求标志（`playRequested_`、`stopRequested_`）与 `locateRequest_` 请求动作；音频线程在 `render` 块边界处理请求并写块级状态（`playing_`、`finished_`、`positionFrames_`）；`playing_`/`finished_`/`positionFrames_`/`totalFrames_` 只由音频线程写（单写者），`play()` 只置 `playRequested_`、不改 `finished_`；音频线程在块边界按当时的 `finished_` 决定重新开始还是继续。控制线程不直接调用 `active_` 程序的 `Renderer`；`play()` 重新开始时由音频线程在块边界用 `frameForTick` 计算循环起点。
 - 循环点用 tick（音乐时间），每次渲染用当前程序 `Renderer::frameForTick` 换成帧；`endFrame` 截到 `totalFrames`；位置在循环区间外时块边界跳到 `startFrame`。
 - `ClickTrack` 与 `Renderer` 同在 `RenderProgram` 内，由控制线程 `prepare`（可分配）；音频线程只做 `reset`/`mix`。节拍器不进入 `renderOffline` 与 WAV。
 
@@ -38,7 +38,7 @@
 ## 决策 4：不追音、不淡入淡出；`stop` 只停推进
 
 - `Renderer::locate(frame)`：清空 `Voice` 池（含 `filterState`）、事件游标移到第一个 `sample >= 位置`、automation 游标复位到定位位置（可测试不变量见 10.3）；正在响的音符直接停止，不补触发。
-- `PlaybackSession` 的定位、循环回绕、快照切换都调用 `locate`；`stop()` 不调用 `locate`：只停止推进、保留位置与 voice，再 `play()` 从停止位置继续，与离线切片一致。
+- `PlaybackSession` 的定位、循环回绕、快照切换都调用 `locate`；`stop()` 不调用 `locate`：只停止推进、保留位置与 voice（保留停止时的 voice 状态），再 `play()` 从停止位置继续（无前序尾音时与离线切片一致）。
 - 不做 fade-in/fade-out、不做交叉淡化；快照切换保持 `positionFrames`（不截断），新程序 `locate` 到该位置。
 
 理由：先保证正确性（状态复位、位置保留、确定性）；淡化与 note chase 是独立后续功能。

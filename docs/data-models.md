@@ -1338,7 +1338,7 @@ commands:
 **脚本 → 期望输出对照**（示意工程：1 轨 1 clip 2 音符；`valid.json` 是 `schema 1`、`baseVersion: 0` 的单个 `set_track_name` 命令；`out.json` 为保存路径）：
 
 ```text
-输入（8 条命令）：
+输入（9 条命令）：
   status
   batch valid.json
   status
@@ -1346,8 +1346,9 @@ commands:
   status
   redo
   status
+  save out.json
   quit
-stdout（12 行，按输入逐条对应）：
+stdout（13 行，按输入逐条对应）：
   version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0
   playback: inactive loop=off metronome=off
   applied: tracks=1 notes=2 controlEvents=0 created=
@@ -1359,9 +1360,10 @@ stdout（12 行，按输入逐条对应）：
   redo: ok
   version=3 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0
   playback: inactive loop=off metronome=off
+  saved: out.json
 ```
 
-（`save out.json` 的输出为 `saved: out.json`，未放进上例；`quit` 无输出。四组 `status` 的 `version`/`undoDepth`/`redoDepth` 依次是 0/0/0、1/1/0、2/0/1、3/1/0。）
+（`quit` 无输出；四组 `status` 的 `version`/`undoDepth`/`redoDepth` 依次是 0/0/0、1/1/0、2/0/1、3/1/0。）
 
 **播放命令语义**：
 

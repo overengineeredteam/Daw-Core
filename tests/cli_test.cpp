@@ -1,1239 +1,1521 @@
-#include "cli_app.hpp"
-#include "smf_builder.hpp"
-#include "test_framework.hpp"
-
-#include "daw/core/document.hpp"
-#include "daw/core/editor.hpp"
-#include "daw/core/query.hpp"
-#include "daw/io/project_json.hpp"
-#include "daw/io/query_json.hpp"
-#include "daw/io/smf_reader.hpp"
-#include "daw/platform/audio_device.hpp"
-
-#include <cstddef>
-#include <cstdint>
-#include <filesystem>
-#include <fstream>
-#include <functional>
-#include <iostream>
-#include <iterator>
-#include <memory>
-#include <sstream>
-#include <stdexcept>
-#include <string>
-#include <vector>
-
-using namespace daw::test;
+#include "cli_app.hpp"
+#include "smf_builder.hpp"
+#include "test_framework.hpp"
+
+#include "daw/core/document.hpp"
+#include "daw/core/editor.hpp"
+#include "daw/core/query.hpp"
+#include "daw/io/project_json.hpp"
+#include "daw/io/query_json.hpp"
+#include "daw/io/smf_reader.hpp"
+#include "daw/platform/audio_device.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace daw::test;
+
+namespace {
+
+std::filesystem::path tempDir() {
+    const auto dir = std::filesystem::temp_directory_path() / "daw_cli_test";
+    std::filesystem::create_directories(dir);
+    return dir;
+}
+
+std::string readText(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return std::string(
+        std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+}
+
+std::vector<std::uint8_t> readBytes(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return std::vector<std::uint8_t>(
+        std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+}
+
+std::uint32_t leU32At(const std::vector<std::uint8_t>& bytes, std::size_t offset) {
+    return static_cast<std::uint32_t>(bytes[offset]) |
+           (static_cast<std::uint32_t>(bytes[offset + 1]) << 8) |
+           (static_cast<std::uint32_t>(bytes[offset + 2]) << 16) |
+           (static_cast<std::uint32_t>(bytes[offset + 3]) << 24);
+}
+
+std::string asciiAt(const std::vector<std::uint8_t>& bytes, std::size_t offset, std::size_t count) {
+    return std::string(bytes.begin() + static_cast<std::ptrdiff_t>(offset),
+                       bytes.begin() + static_cast<std::ptrdiff_t>(offset + count));
+}
+
+void checkWavHeader(const std::filesystem::path& path, std::size_t expectedFrames) {
+    const std::vector<std::uint8_t> bytes = readBytes(path);
+    const std::size_t dataLength = expectedFrames * 2U * 2U;
+    CHECK(bytes.size() == 44U + dataLength);
+    CHECK(asciiAt(bytes, 0, 4) == "RIFF");
+    CHECK(leU32At(bytes, 4) == 36U + dataLength);
+    CHECK(asciiAt(bytes, 8, 4) == "WAVE");
+    CHECK(asciiAt(bytes, 12, 4) == "fmt ");
+    CHECK(leU32At(bytes, 16) == 16U);
+    CHECK(leU32At(bytes, 24) == 48000U);
+    CHECK(leU32At(bytes, 28) == 192000U);
+    CHECK(asciiAt(bytes, 36, 4) == "data");
+    CHECK(leU32At(bytes, 40) == dataLength);
+}
+
+int runCli(std::vector<std::string> args) {
+    std::vector<char*> argv;
+    argv.reserve(args.size());
+    for (auto& arg : args) argv.push_back(arg.data());
+    return daw::cli::run(static_cast<int>(argv.size()), argv.data());
+}
+
+struct CapturedRun {
+    int exitCode = 0;
+    std::string stderrText;
+};
+
+// Redirects std::cerr for the duration of the call so diagnostics can be asserted.
+CapturedRun runCliCapturingStderr(std::vector<std::string> args) {
+    std::ostringstream captured;
+    std::streambuf* original = std::cerr.rdbuf(captured.rdbuf());
+    int exitCode = 0;
+    try {
+        exitCode = runCli(std::move(args));
+    } catch (...) {
+        std::cerr.rdbuf(original);
+        throw;
+    }
+    std::cerr.rdbuf(original);
+    return CapturedRun{exitCode, captured.str()};
+}
+
+struct CapturedOutput {
+    int exitCode = 0;
+    std::string stdoutText;
+    std::string stderrText;
+};
+
+CapturedOutput runCliCapturingBoth(std::vector<std::string> args) {
+    std::ostringstream out;
+    std::ostringstream err;
+    std::streambuf* originalOut = std::cout.rdbuf(out.rdbuf());
+    std::streambuf* originalErr = std::cerr.rdbuf(err.rdbuf());
+    int exitCode = 0;
+    try {
+        exitCode = runCli(std::move(args));
+    } catch (...) {
+        std::cout.rdbuf(originalOut);
+        std::cerr.rdbuf(originalErr);
+        throw;
+    }
+    std::cout.rdbuf(originalOut);
+    std::cerr.rdbuf(originalErr);
+    return CapturedOutput{exitCode, out.str(), err.str()};
+}
+
+void writeText(const std::filesystem::path& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+}
+
+// docs/data-models.md 9.6 example: 120 BPM, track t1 (builtin.synth/default, unity gain,
+// centered pan) with clip c2 (length 960) holding note n3 (60, velocity 100, tick 0,
+// duration 480). Renders to 14400 frames = 0.3 s at 48000 Hz.
+daw::core::Project makeRenderExampleProject() {
+    daw::core::Project project;
+    project.tempoMap = {daw::core::TempoEvent{0, 500000}};
+    project.timeSignatures = {daw::core::TimeSignatureEvent{0, 4, 4}};
+    daw::core::Track track;
+    track.id = "t1";
+    track.name = "Synth";
+    track.gain = 1.0;
+    track.pan = 0.0;
+    track.mute = false;
+    track.solo = false;
+    daw::core::Clip clip;
+    clip.id = "c2";
+    clip.startTick = 0;
+    clip.lengthTicks = 960;
+    clip.notes = {daw::core::Note{"n3", 60, 100, 0, 0, 480}};
+    track.clips = {clip};
+    project.tracks = {track};
+    project.nextId = 4;
+    return project;
+}
+
+// Valid project: tempo 500000/4-4 at tick 0; t1 "Piano" with clip c2 (start 0,
+// length 480), notes n3 (60, tick 0) and n4 (64, tick 240), CC e5 (tick 0, number 7,
+// value 100) and program-change e6 (tick 10, program 3); nextId 7.
+daw::core::Project makeProject() {
+    daw::core::Project project;
+    project.tempoMap = {daw::core::TempoEvent{0, 500000}};
+    project.timeSignatures = {daw::core::TimeSignatureEvent{0, 4, 4}};
+    daw::core::Track track;
+    track.id = "t1";
+    track.name = "Piano";
+    daw::core::Clip clip;
+    clip.id = "c2";
+    clip.startTick = 0;
+    clip.lengthTicks = 480;
+    clip.notes = {
+        daw::core::Note{"n3", 60, 100, 0, 0, 240},
+        daw::core::Note{"n4", 64, 90, 0, 240, 120},
+    };
+    clip.controlEvents = {
+        daw::core::ControlEvent{"e5", 0, daw::core::ControlEventType::ControlChange, 0, 7, 100, 0},
+        daw::core::ControlEvent{"e6", 10, daw::core::ControlEventType::ProgramChange, 0, 0, 0, 3},
+    };
+    track.clips = {clip};
+    project.tracks = {track};
+    project.nextId = 7;
+    return project;
+}
+
+// Project file written from a v1 document: one track "Old" with one note at absolute
+// tick 480, so migration yields clip c2 at startTick 480 and note n3 relative tick 0.
+std::string v1ProjectText() {
+    return R"({"format":"daw.project","version":1,"ppq":960,)"
+           R"("tempoMap":[{"tick":0,"microsecondsPerQuarter":500000}],)"
+           R"("timeSignatures":[{"tick":0,"numerator":4,"denominator":4}],)"
+           R"("tracks":[{"name":"Old","notes":[)"
+           R"({"pitch":60,"velocity":100,"channel":0,"startTick":480,"durationTicks":480})"
+           R"(],"controlEvents":[]}]})";
+}
+
+const char* kMigrationNotice = "note: migrated project from version 1 to version 2\n";
+
+std::filesystem::path birdMidiPath() {
+    return std::filesystem::path(DAW_SOURCE_DIR) / "testdata" / "midi" /
+           std::filesystem::path(std::u8string(u8"鸟之诗.mid"));
+}
+
+Bytes simpleMidi() {
+    Bytes events;
+    addMeta(events, 0, 0x03, ascii("Piano"));
+    addMeta(events, 0, 0x51, bytes({0x07, 0xA1, 0x20}));
+    addMeta(events, 0, 0x58, bytes({4, 2, 24, 8}));
+    addEvent(events, 0, channelMessage(0x90, 60, 100));
+    addEvent(events, 480, channelMessage(0x80, 60, 0));
+    addMeta(events, 0, 0x2F, {});
+    return smf(0, 480, {events});
+}
+
+void writeBytes(const std::filesystem::path& path, const Bytes& data) {
+    std::ofstream output(path, std::ios::binary);
+    output.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+}
+
+}  // namespace
+
+TEST_CASE(cliRejectsWrongArguments) {
+    CHECK(runCli({"daw_cli"}) != 0);
+    CHECK(runCli({"daw_cli", "midi2json"}) != 0);
+    CHECK(runCli({"daw_cli", "midi2json", "only_one_arg"}) != 0);
+    CHECK(runCli({"daw_cli", "json2midi", "only_one_arg"}) != 0);
+    CHECK(runCli({"daw_cli", "bogus", "a", "b"}) != 0);
+}
+
+TEST_CASE(cliMidiToJsonToMidiRoundTrips) {
+    const auto dir = tempDir();
+    const auto midiPath = dir / "in.mid";
+    const auto jsonPath = dir / "out.json";
+    const auto backPath = dir / "back.mid";
+    const auto jsonPath2 = dir / "out2.json";
+    std::filesystem::remove(jsonPath);
+    std::filesystem::remove(backPath);
+    std::filesystem::remove(jsonPath2);
+    writeBytes(midiPath, simpleMidi());
+
+    CHECK(runCli({"daw_cli", "midi2json", midiPath.string(), jsonPath.string()}) == 0);
+    CHECK(std::filesystem::exists(jsonPath));
+
+    const auto parsed = daw::io::ProjectJson::load(jsonPath);
+    CHECK(parsed.tracks.size() == 1U);
+    CHECK(parsed.tracks[0].id == "t1");
+    CHECK(parsed.tracks[0].name == "Piano");
+    CHECK(parsed.tracks[0].clips.size() == 1U);
+    CHECK(parsed.tracks[0].clips[0].id == "c2");
+    CHECK(parsed.tracks[0].clips[0].notes.size() == 1U);
+    CHECK(parsed.tracks[0].clips[0].notes[0].id == "n3");
+    CHECK(parsed.tracks[0].clips[0].notes[0].pitch == 60);
+    CHECK(parsed.tracks[0].clips[0].notes[0].durationTicks == 960);
+    CHECK(parsed.nextId == 4U);
+    // midi2json writes version 2.
+    const std::string jsonText = readText(jsonPath);
+    CHECK(jsonText.find("\"version\": 2,") != std::string::npos);
+    CHECK(jsonText.find("\"nextId\": 4,") != std::string::npos);
+
+    CHECK(runCli({"daw_cli", "json2midi", jsonPath.string(), backPath.string()}) == 0);
+    CHECK(std::filesystem::exists(backPath));
+    const auto backSmf = daw::io::SmfReader::readFile(backPath);
+    CHECK(backSmf.ppq == 960);
+    CHECK(backSmf.tracks.size() == 1U);
+    CHECK(backSmf.tracks[0].name == "Piano");
+
+    CHECK(runCli({"daw_cli", "midi2json", backPath.string(), jsonPath2.string()}) == 0);
+    CHECK(readText(jsonPath) == readText(jsonPath2));
+}
+
+TEST_CASE(cliReportsErrorsAndLeavesNoPartialOutput) {
+    const auto dir = tempDir();
+    const auto badMidi = dir / "bad.mid";
+    const auto badJson = dir / "bad.json";
+    const auto outPath = dir / "should_not_exist.out";
+    std::filesystem::remove(outPath);
+
+    writeBytes(badMidi, bytes({'M', 'T', 'h', 'd', 0, 0}));
+    CHECK(runCli({"daw_cli", "midi2json", badMidi.string(), outPath.string()}) != 0);
+    CHECK(!std::filesystem::exists(outPath));
+
+    {
+        std::ofstream out(badJson);
+        out << "{ not valid json";
+    }
+    CHECK(runCli({"daw_cli", "json2midi", badJson.string(), outPath.string()}) != 0);
+    CHECK(!std::filesystem::exists(outPath));
+
+    const auto missing = dir / "missing.mid";
+    std::filesystem::remove(missing);
+    CHECK(runCli({"daw_cli", "midi2json", missing.string(), outPath.string()}) != 0);
+    CHECK(!std::filesystem::exists(outPath));
+}
+
+TEST_CASE(cliJsonToMidiMigratesV1Input) {
+    const auto dir = tempDir();
+    const auto v1Path = dir / "v1.json";
+    const auto v2Path = dir / "v1_migrated.json";
+    const auto midiPath = dir / "v1_back.mid";
+    std::filesystem::remove(v2Path);
+    std::filesystem::remove(midiPath);
+    {
+        std::ofstream out(v1Path, std::ios::binary);
+        out << "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
+               "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+               "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],"
+               "\"tracks\":[{\"name\":\"Old\",\"notes\":["
+               "{\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":480,\"durationTicks\":480}"
+               "],\"controlEvents\":[]}]}";
+    }
+    const CapturedRun migratedRun = runCliCapturingStderr({"daw_cli", "json2midi", v1Path.string(), midiPath.string()});
+    CHECK(migratedRun.exitCode == 0);
+    CHECK(migratedRun.stderrText.find("note: migrated project from version 1 to version 2") != std::string::npos);
+    CHECK(std::filesystem::exists(midiPath));
+    // Save that migrated project and check it is written as v2.
+    const daw::io::LoadResult migrated = daw::io::ProjectJson::loadFile(v1Path);
+    CHECK(migrated.migratedFromV1);
+    daw::io::ProjectJson::save(migrated.project, v2Path);
+    const std::string v2Text = readText(v2Path);
+    CHECK(v2Text.find("\"version\": 2,") != std::string::npos);
+    CHECK(v2Text.find("\"startTick\": 480,") != std::string::npos);
+    CHECK(v2Text.find("\"startTick\": 0,") != std::string::npos);
+
+    const auto v2MidiPath = dir / "v2_back.mid";
+    std::filesystem::remove(v2MidiPath);
+    const CapturedRun v2Run = runCliCapturingStderr({"daw_cli", "json2midi", v2Path.string(), v2MidiPath.string()});
+    CHECK(v2Run.exitCode == 0);
+    CHECK(v2Run.stderrText.find("migrated") == std::string::npos);
+}
+
+TEST_CASE(cliEditAppliesCommandBatchAndPrintsSummary) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "edit_in.json";
+    const auto commandsPath = dir / "commands.json";
+    const auto outPath = dir / "edit_out.json";
+    std::filesystem::remove(outPath);
+    daw::io::ProjectJson::save(makeProject(), projectPath);
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"add_track","args":{"name":"Lead","channel":2}},
+        {"op":"add_clip","args":{"trackId":"t7","startTick":960,"lengthTicks":480}},
+        {"op":"add_notes","args":{"clipId":"c8","notes":[
+            {"pitch":72,"velocity":100,"startTick":0,"durationTicks":240},
+            {"pitch":76,"velocity":80,"startTick":120,"durationTicks":120}]}}
+    ]})");
+
+    const CapturedOutput run = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), outPath.string()});
+    CHECK(run.exitCode == 0);
+    CHECK(run.stderrText.empty());
+    CHECK(run.stdoutText == "tracks=2 notes=4 controlEvents=2 created=t7,c8,n9,n10\n");
+    CHECK(std::filesystem::exists(outPath));
+
+    const daw::core::Project saved = daw::io::ProjectJson::load(outPath);
+    CHECK(saved.tracks.size() == 2U);
+    CHECK(saved.tracks[1].id == "t7");
+    CHECK(saved.tracks[1].name == "Lead");
+    CHECK(saved.tracks[1].channel == 2);
+    CHECK(saved.tracks[1].clips.size() == 1U);
+    CHECK(saved.tracks[1].clips[0].id == "c8");
+    CHECK(saved.tracks[1].clips[0].notes.size() == 2U);
+    CHECK(saved.nextId == 11U);
+
+    // A command file that creates nothing reports an empty created list.
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"set_track_name","args":{"trackId":"t1","name":"Renamed"}}
+    ]})");
+    const CapturedOutput renamed = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), outPath.string()});
+    CHECK(renamed.exitCode == 0);
+    CHECK(renamed.stderrText.empty());
+    CHECK(renamed.stdoutText == "tracks=1 notes=2 controlEvents=2 created=\n");
+    CHECK(daw::io::ProjectJson::load(outPath).tracks[0].name == "Renamed");
+}
+
+TEST_CASE(cliEditRejectsInvalidCommandFilesWithoutWritingOutput) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "edit_bad_in.json";
+    const auto commandsPath = dir / "bad_commands.json";
+    const auto outPath = dir / "edit_bad_out.json";
+    daw::io::ProjectJson::save(makeProject(), projectPath);
+
+    struct Case {
+        const char* label;
+        const char* text;
+    };
+    const Case cases[] = {
+        {"invalid json", R"({"schema":1,"baseVersion":0,"commands":[)"},
+        {"unknown op", R"({"schema":1,"baseVersion":0,"commands":[{"op":"bogus","args":{}}]})"},
+        {"missing args", R"({"schema":1,"baseVersion":0,"commands":[{"op":"add_track","args":{}}]})"},
+        {"wrong type", R"({"schema":1,"baseVersion":0,"commands":[{"op":"set_track_mute","args":{"trackId":"t1","value":"yes"}}]})"},
+        {"schema not 1", R"({"schema":2,"baseVersion":0,"commands":[]})"},
+        {"baseVersion missing", R"({"schema":1,"commands":[]})"},
+        {"baseVersion non-integer", R"({"schema":1,"baseVersion":1.5,"commands":[]})"},
+        {"baseVersion negative", R"({"schema":1,"baseVersion":-1,"commands":[]})"},
+        // Valid parse, but the batch targets version 1 while a fresh editor starts at 0.
+        {"baseVersion mismatch", R"({"schema":1,"baseVersion":1,"commands":[{"op":"add_track","args":{"name":"X"}}]})"},
+        // A failing second command rolls back the first one.
+        {"mid-batch failure", R"({"schema":1,"baseVersion":0,"commands":[
+            {"op":"add_track","args":{"name":"First"}},
+            {"op":"set_track_gain","args":{"trackId":"t999","value":0.5}}]})"},
+        // Invalid parameter value caught by core validation.
+        {"invalid value", R"({"schema":1,"baseVersion":0,"commands":[
+            {"op":"set_track_channel","args":{"trackId":"t1","channel":16}}]})"},
+    };
+    for (const Case& testCase : cases) {
+        std::filesystem::remove(outPath);
+        writeText(commandsPath, testCase.text);
+        const CapturedOutput run = runCliCapturingBoth(
+            {"daw_cli", "edit", projectPath.string(), commandsPath.string(), outPath.string()});
+        if (run.exitCode == 0) {
+            throw Failure(std::string("expected failure for: ") + testCase.label);
+        }
+        CHECK(run.stdoutText.empty());
+        CHECK(run.stderrText.rfind("error: ", 0) == 0);
+        CHECK(!std::filesystem::exists(outPath));
+        CHECK(readText(projectPath) == daw::io::ProjectJson::serialize(makeProject()));
+    }
+
+    // An existing output file is left untouched when the edit fails.
+    const std::string previousOut = "previous content";
+    writeText(outPath, previousOut);
+    writeText(commandsPath, R"({"schema":1,"baseVersion":1,"commands":[]})");
+    const CapturedOutput kept = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), outPath.string()});
+    CHECK(kept.exitCode != 0);
+    CHECK(readText(outPath) == previousOut);
+}
+
+TEST_CASE(cliShowPrintsExactSummaryLine) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "show.json";
+    daw::io::ProjectJson::save(makeProject(), projectPath);
+    const CapturedOutput run = runCliCapturingBoth({"daw_cli", "show", projectPath.string()});
+    CHECK(run.exitCode == 0);
+    CHECK(run.stderrText.empty());
+    CHECK(run.stdoutText == "ppq=960 tracks=1 clips=1 notes=2 controlEvents=2\n");
+
+    // ProjectJson validates that tempo and time signature exist, so the no-track case
+    // still carries the required timeline entries.
+    daw::core::Project empty;
+    empty.tempoMap = {daw::core::TempoEvent{0, 500000}};
+    empty.timeSignatures = {daw::core::TimeSignatureEvent{0, 4, 4}};
+    daw::io::ProjectJson::save(empty, projectPath);
+    const CapturedOutput emptyRun = runCliCapturingBoth({"daw_cli", "show", projectPath.string()});
+    CHECK(emptyRun.exitCode == 0);
+    CHECK(emptyRun.stdoutText == "ppq=960 tracks=0 clips=0 notes=0 controlEvents=0\n");
+}
+
+TEST_CASE(cliNotesPrintsCanonicalJsonArray) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "notes.json";
+    daw::io::ProjectJson::save(makeProject(), projectPath);
+    const CapturedOutput run = runCliCapturingBoth({"daw_cli", "notes", projectPath.string(), "c2"});
+    CHECK(run.exitCode == 0);
+    CHECK(run.stderrText.empty());
+    CHECK(run.stdoutText ==
+          "[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":240},"
+          "{\"id\":\"n4\",\"pitch\":64,\"velocity\":90,\"channel\":0,\"startTick\":240,\"durationTicks\":120}]\n");
+
+    // Existing clip without notes is an empty array, not an error.
+    daw::core::Project project = makeProject();
+    project.tracks[0].clips[0].notes.clear();
+    daw::io::ProjectJson::save(project, projectPath);
+    const CapturedOutput emptyRun = runCliCapturingBoth({"daw_cli", "notes", projectPath.string(), "c2"});
+    CHECK(emptyRun.exitCode == 0);
+    CHECK(emptyRun.stdoutText == "[]\n");
+}
+
+TEST_CASE(cliControlsPrintsCanonicalJsonArray) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "controls.json";
+    daw::io::ProjectJson::save(makeProject(), projectPath);
+    const CapturedOutput run = runCliCapturingBoth({"daw_cli", "controls", projectPath.string(), "c2"});
+    CHECK(run.exitCode == 0);
+    CHECK(run.stderrText.empty());
+    CHECK(run.stdoutText ==
+          "[{\"id\":\"e5\",\"tick\":0,\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":100},"
+          "{\"id\":\"e6\",\"tick\":10,\"type\":\"program_change\",\"channel\":0,\"program\":3}]\n");
+}
+
+TEST_CASE(cliQueryCommandsRejectUnknownClipId) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "unknown_clip.json";
+    daw::io::ProjectJson::save(makeProject(), projectPath);
+    for (const char* command : {"notes", "controls"}) {
+        const CapturedOutput run =
+            runCliCapturingBoth({"daw_cli", command, projectPath.string(), "c999"});
+        CHECK(run.exitCode != 0);
+        CHECK(run.stdoutText.empty());
+        CHECK(run.stderrText == "error: clip 'c999' does not exist\n");
+    }
+}
+
+TEST_CASE(cliQueryAndEditPrintMigrationNoticeForV1) {
+    const auto dir = tempDir();
+    const auto v1Path = dir / "v1_for_query.json";
+    const auto commandsPath = dir / "v1_commands.json";
+    const auto outPath = dir / "v1_edited.json";
+    std::filesystem::remove(outPath);
+    writeText(v1Path, v1ProjectText());
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"set_track_name","args":{"trackId":"t1","name":"New"}}]})");
+
+    const CapturedOutput show = runCliCapturingBoth({"daw_cli", "show", v1Path.string()});
+    CHECK(show.exitCode == 0);
+    CHECK(show.stderrText == kMigrationNotice);
+    CHECK(show.stdoutText == "ppq=960 tracks=1 clips=1 notes=1 controlEvents=0\n");
+
+    const CapturedOutput notes = runCliCapturingBoth({"daw_cli", "notes", v1Path.string(), "c2"});
+    CHECK(notes.exitCode == 0);
+    CHECK(notes.stderrText == kMigrationNotice);
+    CHECK(notes.stdoutText ==
+          "[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":480}]\n");
+
+    const CapturedOutput controls =
+        runCliCapturingBoth({"daw_cli", "controls", v1Path.string(), "c2"});
+    CHECK(controls.exitCode == 0);
+    CHECK(controls.stderrText == kMigrationNotice);
+    CHECK(controls.stdoutText == "[]\n");
+
+    const CapturedOutput edit = runCliCapturingBoth(
+        {"daw_cli", "edit", v1Path.string(), commandsPath.string(), outPath.string()});
+    CHECK(edit.exitCode == 0);
+    CHECK(edit.stderrText == kMigrationNotice);
+    CHECK(edit.stdoutText == "tracks=1 notes=1 controlEvents=0 created=\n");
+    const std::string saved = readText(outPath);
+    CHECK(saved.find("\"version\": 2,") != std::string::npos);
+    CHECK(saved.find("\"name\": \"New\"") != std::string::npos);
+
+    // The saved v2 file no longer triggers the notice.
+    const CapturedOutput again = runCliCapturingBoth({"daw_cli", "show", outPath.string()});
+    CHECK(again.exitCode == 0);
+    CHECK(again.stderrText.empty());
+}
+
+TEST_CASE(cliV1MigrationExportReimportKeepsV2Text) {
+    const auto dir = tempDir();
+    const auto v1Path = dir / "v1_roundtrip.json";
+    const auto v2Path = dir / "v1_roundtrip_v2.json";
+    const auto commandsPath = dir / "v1_roundtrip_commands.json";
+    const auto midiPath = dir / "v1_roundtrip.mid";
+    const auto v2AgainPath = dir / "v1_roundtrip_v2_again.json";
+    writeText(v1Path, v1ProjectText());
+    // An empty command batch makes `edit` persist the migrated v2 document.
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[]})");
+    const CapturedOutput migrated = runCliCapturingBoth(
+        {"daw_cli", "edit", v1Path.string(), commandsPath.string(), v2Path.string()});
+    CHECK(migrated.exitCode == 0);
+    CHECK(migrated.stderrText == kMigrationNotice);
+    CHECK(migrated.stdoutText == "tracks=1 notes=1 controlEvents=0 created=\n");
+
+    CHECK(runCli({"daw_cli", "json2midi", v2Path.string(), midiPath.string()}) == 0);
+    CHECK(runCli({"daw_cli", "midi2json", midiPath.string(), v2AgainPath.string()}) == 0);
+    CHECK(readText(v2Path) == readText(v2AgainPath));
+}
+
+TEST_CASE(cliBirdMidiRoundTripIsTextuallyStable) {
+    const auto dir = tempDir();
+    const auto firstJson = dir / "bird_1.json";
+    const auto midi = dir / "bird.mid";
+    const auto secondJson = dir / "bird_2.json";
+    std::filesystem::remove(firstJson);
+    std::filesystem::remove(midi);
+    std::filesystem::remove(secondJson);
+
+    const CapturedOutput first = runCliCapturingBoth(
+        {"daw_cli", "midi2json", birdMidiPath().string(), firstJson.string()});
+    CHECK(first.exitCode == 0);
+    CHECK(std::filesystem::exists(firstJson));
+    const CapturedOutput back = runCliCapturingBoth(
+        {"daw_cli", "json2midi", firstJson.string(), midi.string()});
+    CHECK(back.exitCode == 0);
+    const CapturedOutput second = runCliCapturingBoth(
+        {"daw_cli", "midi2json", midi.string(), secondJson.string()});
+    CHECK(second.exitCode == 0);
+    const std::string firstText = readText(firstJson);
+    CHECK(firstText.find("\"version\": 2,") != std::string::npos);
+    CHECK(firstText == readText(secondJson));
+}
+
+TEST_CASE(cliRenderWritesWavAndPrintsSummary) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "render_example.json";
+    const auto wavPath = dir / "render_example.wav";
+    std::filesystem::remove(wavPath);
+    std::filesystem::remove(std::filesystem::path(wavPath.string() + ".tmp"));
+    daw::io::ProjectJson::save(makeRenderExampleProject(), projectPath);
+
+    const CapturedOutput run =
+        runCliCapturingBoth({"daw_cli", "render", projectPath.string(), wavPath.string()});
+    CHECK(run.exitCode == 0);
+    CHECK(run.stderrText.empty());
+    CHECK(run.stdoutText ==
+          "rendered: sampleRate=48000 channels=2 frames=14400 duration=0.300s\n");
+    CHECK(std::filesystem::exists(wavPath));
+    CHECK(!std::filesystem::exists(std::filesystem::path(wavPath.string() + ".tmp")));
+
+    // docs/data-models.md 9.6: 57600 data bytes + 44 header = 57644, RIFF chunk size 57636.
+    checkWavHeader(wavPath, 14400);
+    const std::vector<std::uint8_t> bytes = readBytes(wavPath);
+    CHECK(bytes.size() == 57644U);
+    CHECK(leU32At(bytes, 4) == 57636U);
+    // PCM: 16-bit, 2 channels, byteRate 48000 * 4, blockAlign 4, at offsets 20..35.
+    CHECK(leU32At(bytes, 20) == 0x20001U);  // audioFormat 1 (low) + channels 2 (high)
+    CHECK(leU32At(bytes, 32) == 0x100004U);  // blockAlign 4 (low) + bits 16 (high)
+    CHECK(leU32At(bytes, 28) == 192000U);
+    // Sample 0 starts at phase 0 with envelope 0, so both channels begin at 0.
+    CHECK(bytes[44] == 0U);
+    CHECK(bytes[45] == 0U);
+    CHECK(bytes[46] == 0U);
+    CHECK(bytes[47] == 0U);
+}
+
+TEST_CASE(cliRenderIsByteDeterministic) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "render_deterministic.json";
+    const auto firstPath = dir / "render_deterministic_1.wav";
+    const auto secondPath = dir / "render_deterministic_2.wav";
+    std::filesystem::remove(firstPath);
+    std::filesystem::remove(secondPath);
+    daw::io::ProjectJson::save(makeProject(), projectPath);
+
+    const CapturedOutput first =
+        runCliCapturingBoth({"daw_cli", "render", projectPath.string(), firstPath.string()});
+    CHECK(first.exitCode == 0);
+    CHECK(first.stderrText.empty());
+    const CapturedOutput second =
+        runCliCapturingBoth({"daw_cli", "render", projectPath.string(), secondPath.string()});
+    CHECK(second.exitCode == 0);
+    CHECK(second.stderrText.empty());
+    CHECK(first.stdoutText == second.stdoutText);
+    // Notes end at tick 360 (0.1875 s = 9000 frames) plus 2400 release frames.
+    // 11400 / 48000 = 0.2375, which is stored slightly below 0.2375 as a double, so
+    // fixed(3) prints 0.237.
+    CHECK(first.stdoutText ==
+          "rendered: sampleRate=48000 channels=2 frames=11400 duration=0.237s\n");
+    checkWavHeader(firstPath, 11400);
+    CHECK(readBytes(firstPath) == readBytes(secondPath));
+}
+
+TEST_CASE(cliRenderEmptyProjectWritesHeaderOnlyWav) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "render_empty.json";
+    const auto wavPath = dir / "render_empty.wav";
+    std::filesystem::remove(wavPath);
+    daw::core::Project empty;
+    empty.tempoMap = {daw::core::TempoEvent{0, 500000}};
+    empty.timeSignatures = {daw::core::TimeSignatureEvent{0, 4, 4}};
+    daw::io::ProjectJson::save(empty, projectPath);
+
+    const CapturedOutput run =
+        runCliCapturingBoth({"daw_cli", "render", projectPath.string(), wavPath.string()});
+    CHECK(run.exitCode == 0);
+    CHECK(run.stderrText.empty());
+    CHECK(run.stdoutText ==
+          "rendered: sampleRate=48000 channels=2 frames=0 duration=0.000s\n");
+    const std::vector<std::uint8_t> bytes = readBytes(wavPath);
+    CHECK(bytes.size() == 44U);
+    CHECK(asciiAt(bytes, 0, 4) == "RIFF");
+    CHECK(leU32At(bytes, 4) == 36U);
+    CHECK(asciiAt(bytes, 8, 4) == "WAVE");
+    CHECK(leU32At(bytes, 40) == 0U);
+}
+
+TEST_CASE(cliRenderMigratesV1Input) {
+    const auto dir = tempDir();
+    const auto v1Path = dir / "render_v1.json";
+    const auto wavPath = dir / "render_v1.wav";
+    std::filesystem::remove(wavPath);
+    writeText(v1Path, v1ProjectText());
+
+    const CapturedOutput run =
+        runCliCapturingBoth({"daw_cli", "render", v1Path.string(), wavPath.string()});
+    CHECK(run.exitCode == 0);
+    CHECK(run.stderrText == kMigrationNotice);
+    // The migrated note spans ticks 480..960: 24000 frames + 2400 release frames.
+    CHECK(run.stdoutText ==
+          "rendered: sampleRate=48000 channels=2 frames=26400 duration=0.550s\n");
+    checkWavHeader(wavPath, 26400);
+}
+
+TEST_CASE(cliRenderRejectsInvalidProjectsWithoutWritingOutput) {
+    const auto dir = tempDir();
+    const auto goodPath = dir / "render_good.json";
+    const auto outPath = dir / "render_bad_out.wav";
+    daw::io::ProjectJson::save(makeRenderExampleProject(), goodPath);
+
+    struct Case {
+        const char* label;
+        std::filesystem::path input;
+    };
+
+    // Valid core project but the instrument is not in the built-in synth table.
+    const auto unknownInstrumentPath = dir / "render_unknown_instrument.json";
+    {
+        daw::core::Project project = makeRenderExampleProject();
+        project.tracks[0].instrument = daw::core::Instrument{"missing.synth", "default"};
+        daw::io::ProjectJson::save(project, unknownInstrumentPath);
+    }
+    const auto invalidJsonPath = dir / "render_invalid_json.json";
+    writeText(invalidJsonPath, "{ not valid json");
+    const auto unknownVersionPath = dir / "render_unknown_version.json";
+    writeText(unknownVersionPath,
+              R"({"format":"daw.project","version":9,"ppq":960,"nextId":1,)"
+              R"("tempoMap":[{"tick":0,"microsecondsPerQuarter":500000}],)"
+              R"("timeSignatures":[{"tick":0,"numerator":4,"denominator":4}],)"
+              R"("tracks":[]})");
+    const auto invalidProjectPath = dir / "render_invalid_project.json";
+    writeText(invalidProjectPath,
+              R"({"format":"daw.project","version":2,"ppq":960,"tracks":[]})");
+    const auto missingPath = dir / "render_missing_input.json";
+    std::filesystem::remove(missingPath);
+
+    const Case cases[] = {
+        {"unknown instrument", unknownInstrumentPath},
+        {"invalid json", invalidJsonPath},
+        {"unknown version", unknownVersionPath},
+        {"invalid project", invalidProjectPath},
+        {"missing input", missingPath},
+    };
+    for (const Case& testCase : cases) {
+        std::filesystem::remove(outPath);
+        const CapturedOutput run =
+            runCliCapturingBoth({"daw_cli", "render", testCase.input.string(), outPath.string()});
+        if (run.exitCode != 1) {
+            throw Failure(std::string("expected exit code 1 for: ") + testCase.label);
+        }
+        CHECK(run.stdoutText.empty());
+        CHECK(run.stderrText.rfind("error: ", 0) == 0);
+        CHECK(!std::filesystem::exists(outPath));
+    }
+
+    // Unknown instrument reports the snapshot error message.
+    const CapturedOutput instrumentRun = runCliCapturingBoth(
+        {"daw_cli", "render", unknownInstrumentPath.string(), outPath.string()});
+    CHECK(instrumentRun.stderrText.find("unknown instrument") != std::string::npos);
+
+    // Unwritable output path: the parent directory does not exist.
+    const auto unwritablePath = dir / "render_no_such_dir" / "out.wav";
+    const CapturedOutput unwritable =
+        runCliCapturingBoth({"daw_cli", "render", goodPath.string(), unwritablePath.string()});
+    CHECK(unwritable.exitCode == 1);
+    CHECK(unwritable.stdoutText.empty());
+    CHECK(unwritable.stderrText.rfind("error: ", 0) == 0);
+    CHECK(!std::filesystem::exists(unwritablePath));
+    CHECK(!std::filesystem::exists(dir / "render_no_such_dir"));
+}
+
+TEST_CASE(cliRenderUsageErrorsExitWithCodeTwo) {
+    const CapturedRun noArgs = runCliCapturingStderr({"daw_cli", "render"});
+    CHECK(noArgs.exitCode == 2);
+    CHECK(noArgs.stderrText.find("daw_cli render <project.json> <out.wav>") != std::string::npos);
+
+    const CapturedRun oneArg = runCliCapturingStderr({"daw_cli", "render", "only_one"});
+    CHECK(oneArg.exitCode == 2);
+
+    const CapturedRun tooMany =
+        runCliCapturingStderr({"daw_cli", "render", "a.json", "b.wav", "extra"});
+    CHECK(tooMany.exitCode == 2);
+
+    const CapturedRun unknown = runCliCapturingStderr({"daw_cli", "bogus", "a", "b"});
+    CHECK(unknown.exitCode == 2);
+    CHECK(unknown.stderrText.rfind("unknown command: bogus", 0) == 0);
+}
+
+TEST_CASE(cliPlayUsageErrorsExitWithCodeTwo) {
+    const auto dir = tempDir();
+    const auto goodPath = dir / "play_usage_good.json";
+    daw::io::ProjectJson::save(makeRenderExampleProject(), goodPath);
+    const std::string project = goodPath.string();
+
+    // Every rejected form must fail on argument parsing before any project is loaded,
+    // so a bogus project path would not change the exit code.
+    const std::vector<std::vector<std::string>> badArgs = {
+        {"daw_cli", "play"},
+        {"daw_cli", "play", "p", "--seconds"},
+        {"daw_cli", "play", "p", "--seconds", "1", "extra"},
+        {"daw_cli", "play", "p", "--seconds", "1", "--seconds", "2"},
+        {"daw_cli", "play", "p", "--x", "1"},
+        {"daw_cli", "play", project, "--seconds", "abc"},
+        {"daw_cli", "play", project, "--seconds", "-1"},
+        {"daw_cli", "play", project, "--seconds", "0"},
+        {"daw_cli", "play", project, "--seconds", "1e999"},
+        {"daw_cli", "play", project, "--seconds", "1e-400"},
+        {"daw_cli", "play", project, "--seconds", "inf"},
+        {"daw_cli", "play", project, "--seconds", "nan"},
+        {"daw_cli", "play", project, "--seconds", "1s"},
+        {"daw_cli", "play", project, "--seconds", ""},
+        {"daw_cli", "play", "p", "--seconds", "-0"},
+    };
+    for (const auto& args : badArgs) {
+        const CapturedRun run = runCliCapturingStderr(args);
+        CHECK(run.exitCode == 2);
+        CHECK(run.stderrText.find("daw_cli play <project.json> [--seconds N]") !=
+              std::string::npos);
+    }
+
+    const CapturedRun unknown = runCliCapturingStderr({"daw_cli", "bogus", "a", "b"});
+    CHECK(unknown.exitCode == 2);
+    CHECK(unknown.stderrText.rfind("unknown command: bogus", 0) == 0);
+}
+
+TEST_CASE(cliPlayRejectsInvalidProjectsBeforeOpeningADevice) {
+    const auto dir = tempDir();
+
+    // Valid core project but the instrument is not in the built-in synth table: fails in
+    // buildRenderSnapshot, before any audio device exists on either platform.
+    const auto unknownInstrumentPath = dir / "play_unknown_instrument.json";
+    {
+        daw::core::Project project = makeRenderExampleProject();
+        project.tracks[0].instrument = daw::core::Instrument{"missing.synth", "default"};
+        daw::io::ProjectJson::save(project, unknownInstrumentPath);
+    }
+    const auto invalidJsonPath = dir / "play_invalid_json.json";
+    writeText(invalidJsonPath, "{ not valid json");
+    const auto invalidProjectPath = dir / "play_invalid_project.json";
+    writeText(invalidProjectPath,
+              R"({"format":"daw.project","version":2,"ppq":960,"tracks":[]})");
+    const auto missingPath = dir / "play_missing_input.json";
+    std::filesystem::remove(missingPath);
+
+    struct Case {
+        const char* label;
+        std::filesystem::path input;
+    };
+    const Case cases[] = {
+        {"unknown instrument", unknownInstrumentPath},
+        {"invalid json", invalidJsonPath},
+        {"invalid project", invalidProjectPath},
+        {"missing input", missingPath},
+    };
+    for (const Case& testCase : cases) {
+        const CapturedOutput run =
+            runCliCapturingBoth({"daw_cli", "play", testCase.input.string()});
+        if (run.exitCode != 1) {
+            throw Failure(std::string("expected exit code 1 for: ") + testCase.label);
+        }
+        CHECK(run.stdoutText.empty());
+        CHECK(run.stderrText.rfind("error: ", 0) == 0);
+    }
+    const CapturedOutput instrumentRun =
+        runCliCapturingBoth({"daw_cli", "play", unknownInstrumentPath.string(), "--seconds", "1"});
+    CHECK(instrumentRun.exitCode == 1);
+    CHECK(instrumentRun.stdoutText.empty());
+    CHECK(instrumentRun.stderrText.find("unknown instrument") != std::string::npos);
+}
+
+#ifndef _WIN32
+TEST_CASE(cliPlayReportsUnavailableAudioDevice) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "play_no_device.json";
+    daw::io::ProjectJson::save(makeRenderExampleProject(), projectPath);
+
+    // Non-Windows has no audio backend: createDefaultAudioDevice throws after the
+    // snapshot is built, and the CLI reports it as a runtime error.
+    const CapturedOutput run =
+        runCliCapturingBoth({"daw_cli", "play", projectPath.string()});
+    CHECK(run.exitCode == 1);
+    CHECK(run.stdoutText.empty());
+    CHECK(run.stderrText.rfind("error: ", 0) == 0);
+    CHECK(run.stderrText.find("no audio backend") != std::string::npos);
+}
+#endif
+
+namespace {
+
+// Valid v2 project with two tracks for query/automation CLI tests:
+//   t1 "Piano" (channel 0): clip c2 (start 0, length 480) with notes n3, n4 and events
+//       e5, e6; automation a7 "gain" (points 0 and 240), a8 "pan" (point 0).
+//   t9 "Bass" (channel 2, gain 0.8, pan -0.25, preset bass): clip c10 (start 960,
+//       length 240) with note n11; no control events, no automation.
+// nextId is 12.
+daw::core::Project makeQueryProject() {
+    daw::core::Project project = makeProject();
+    project.tracks[0].automation = {
+        daw::core::AutomationLane{"a7", "gain", {{0, 1.0}, {240, 0.5}}},
+        daw::core::AutomationLane{"a8", "pan", {{0, -0.5}}},
+    };
+    daw::core::Track bass;
+    bass.id = "t9";
+    bass.name = "Bass";
+    bass.channel = 2;
+    bass.gain = 0.8;
+    bass.pan = -0.25;
+    bass.instrument = daw::core::Instrument{"builtin.synth", "bass"};
+    daw::core::Clip clip;
+    clip.id = "c10";
+    clip.startTick = 960;
+    clip.lengthTicks = 240;
+    clip.notes = {daw::core::Note{"n11", 48, 100, 2, 0, 120}};
+    bass.clips = {clip};
+    project.tracks.push_back(bass);
+    project.nextId = 12;
+    return project;
+}
+
+const std::string kQueryTimelineJson =
+    R"({"tempoMap":[{"tick":0,"microsecondsPerQuarter":500000}],)"
+    R"("timeSignatures":[{"tick":0,"numerator":4,"denominator":4}],"keySignatures":[]})";
+
+const std::string kQueryAutomationJson =
+    R"([{"id":"a7","parameter":"gain","points":[{"tick":0,"value":1.0},{"tick":240,"value":0.5}]},)"
+    R"({"id":"a8","parameter":"pan","points":[{"tick":0,"value":-0.5}]}])";
+
+const std::string kQueryClipC2Json =
+    R"({"id":"c2","startTick":0,"lengthTicks":480,"notes":[)"
+    R"({"id":"n3","pitch":60,"velocity":100,"channel":0,"startTick":0,"durationTicks":240},)"
+    R"({"id":"n4","pitch":64,"velocity":90,"channel":0,"startTick":240,"durationTicks":120}],)"
+    R"("controlEvents":[)"
+    R"({"id":"e5","tick":0,"type":"control_change","channel":0,"number":7,"value":100},)"
+    R"({"id":"e6","tick":10,"type":"program_change","channel":0,"program":3}]})";
+
+const std::string kQueryTrackT1Json =
+    R"({"id":"t1","name":"Piano","channel":0,"gain":1.0,"pan":0.0,"mute":false,"solo":false,)"
+    R"("route":"master","instrument":{"id":"builtin.synth","preset":"default"},"clips":[)" +
+    kQueryClipC2Json + R"(],"automation":)" + kQueryAutomationJson + "}";
+
+const std::string kQueryClipC10Json =
+    R"({"id":"c10","startTick":960,"lengthTicks":240,"notes":[)"
+    R"({"id":"n11","pitch":48,"velocity":100,"channel":2,"startTick":0,"durationTicks":120}],)"
+    R"("controlEvents":[]})";
+
+const std::string kQueryTrackT9Json =
+    R"({"id":"t9","name":"Bass","channel":2,"gain":0.8,"pan":-0.25,"mute":false,"solo":false,)"
+    R"("route":"master","instrument":{"id":"builtin.synth","preset":"bass"},"clips":[)" +
+    kQueryClipC10Json + R"(],"automation":[]})";
+
+std::string allEightQueryText() {
+    return R"({"schema":1,"queries":[)"
+           R"({"op":"get_project_summary"},)"
+           R"({"op":"list_tracks"},)"
+           R"({"op":"get_track","args":{"trackId":"t1"}},)"
+           R"({"op":"get_clip","args":{"clipId":"c2"}},)"
+           R"({"op":"get_clip_notes","args":{"clipId":"c2"}},)"
+           R"({"op":"get_clip_control_events","args":{"clipId":"c2"}},)"
+           R"({"op":"get_track_automation","args":{"trackId":"t1"}},)"
+           R"({"op":"get_timeline"}]})";
+}
+
+// Expected stdout of allEightQueryText() against makeQueryProject(), one JSON line.
+const std::string kAllEightQueryOutput =
+    R"([{"ppq":960,"tracks":2,"clips":2,"notes":3,"controlEvents":2},[)" +
+    kQueryTrackT1Json + "," + kQueryTrackT9Json + "]," + kQueryTrackT1Json + "," +
+    kQueryClipC2Json + "," +
+    R"([{"id":"n3","pitch":60,"velocity":100,"channel":0,"startTick":0,"durationTicks":240},)"
+    R"({"id":"n4","pitch":64,"velocity":90,"channel":0,"startTick":240,"durationTicks":120}],)" +
+    R"([{"id":"e5","tick":0,"type":"control_change","channel":0,"number":7,"value":100},)"
+    R"({"id":"e6","tick":10,"type":"program_change","channel":0,"program":3}],)" +
+    kQueryAutomationJson + "," + kQueryTimelineJson + "]\n";
+
+}  // namespace
+
+TEST_CASE(cliQueryRunsAllEightOpsAndPrintsExactResultArray) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "query_project.json";
+    const auto queryPath = dir / "query_all_eight.json";
+    daw::io::ProjectJson::save(makeQueryProject(), projectPath);
+    const std::string projectBefore = readText(projectPath);
+    writeText(queryPath, allEightQueryText());
+
+    const CapturedOutput run =
+        runCliCapturingBoth({"daw_cli", "query", projectPath.string(), queryPath.string()});
+    CHECK(run.exitCode == 0);
+    CHECK(run.stderrText.empty());
+    CHECK(run.stdoutText == kAllEightQueryOutput);
+    CHECK(readText(projectPath) == projectBefore);
+
+    // Empty queries -> [] on one line. Omitting args is equivalent to {}.
+    writeText(queryPath, R"({"schema":1,"queries":[]})");
+    const CapturedOutput empty =
+        runCliCapturingBoth({"daw_cli", "query", projectPath.string(), queryPath.string()});
+    CHECK(empty.exitCode == 0);
+    CHECK(empty.stderrText.empty());
+    CHECK(empty.stdoutText == "[]\n");
+}
+
+TEST_CASE(cliQueryRejectsInvalidQueryFilesAndMissingFile) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "query_bad_project.json";
+    const auto queryPath = dir / "query_bad.json";
+    daw::io::ProjectJson::save(makeQueryProject(), projectPath);
+
+    struct Case {
+        const char* label;
+        const char* text;
+        const char* expectedStderr;
+        const char* stderrPrefix;
+    };
+    const Case cases[] = {
+        {"unknown op", R"({"schema":1,"queries":[{"op":"bogus"}]})", nullptr,
+         "error: Query JSON: "},
+        {"unknown op message", R"({"schema":1,"queries":[{"op":"bogus"}]})",
+         "error: Query JSON: queries[0].op is an unknown query op: bogus\n", nullptr},
+        {"unknown clipId", R"({"schema":1,"queries":[{"op":"get_clip_notes","args":{"clipId":"c999"}}]})",
+         "error: Query JSON: clip 'c999' does not exist\n", nullptr},
+        // A valid query before the failing one must not produce partial stdout.
+        {"unknown clipId after valid query",
+         R"({"schema":1,"queries":[{"op":"get_project_summary"},{"op":"get_clip","args":{"clipId":"c999"}}]})",
+         "error: Query JSON: clip 'c999' does not exist\n", nullptr},
+        {"unknown trackId", R"({"schema":1,"queries":[{"op":"get_track_automation","args":{"trackId":"t999"}}]})",
+         "error: Query JSON: track 't999' does not exist\n", nullptr},
+        {"schema unsupported", R"({"schema":2,"queries":[]})",
+         "error: Query JSON: unsupported schema 2\n", nullptr},
+        {"schema non-integer", R"({"schema":1.0,"queries":[]})",
+         "error: Query JSON: schema must be the integer 1\n", nullptr},
+        {"schema missing", R"({"queries":[]})",
+         "error: Query JSON: schema is required\n", nullptr},
+        {"invalid json", R"({ not valid json)", nullptr,
+         "error: Query JSON: invalid JSON: "},
+    };
+    for (const Case& testCase : cases) {
+        writeText(queryPath, testCase.text);
+        const CapturedOutput run =
+            runCliCapturingBoth({"daw_cli", "query", projectPath.string(), queryPath.string()});
+        if (run.exitCode != 1) {
+            throw Failure(std::string("expected exit code 1 for: ") + testCase.label);
+        }
+        CHECK(run.stdoutText.empty());
+        CHECK(run.stderrText.rfind("error: ", 0) == 0);
+        if (testCase.expectedStderr != nullptr) {
+            CHECK(run.stderrText == testCase.expectedStderr);
+        }
+        if (testCase.stderrPrefix != nullptr) {
+            CHECK(run.stderrText.rfind(testCase.stderrPrefix, 0) == 0);
+        }
+    }
+
+    // A missing query file reports the CLI-owned path message without a JSON prefix.
+    const auto missingPath = (dir / "query_missing.json").string();
+    std::filesystem::remove(missingPath);
+    const CapturedOutput missing =
+        runCliCapturingBoth({"daw_cli", "query", projectPath.string(), missingPath});
+    CHECK(missing.exitCode == 1);
+    CHECK(missing.stdoutText.empty());
+    CHECK(missing.stderrText == "error: cannot open file: " + missingPath + "\n");
+}
+
+TEST_CASE(cliQueryUsageErrorsExitWithCodeTwo) {
+    const std::vector<std::vector<std::string>> badArgs = {
+        {"daw_cli", "query"},
+        {"daw_cli", "query", "only_project.json"},
+        {"daw_cli", "query", "project.json", "query.json", "extra"},
+    };
+    for (const auto& args : badArgs) {
+        const CapturedOutput run = runCliCapturingBoth(args);
+        CHECK(run.exitCode == 2);
+        CHECK(run.stdoutText.empty());
+        CHECK(run.stderrText.find("  daw_cli query <project.json> <query.json>\n") !=
+              std::string::npos);
+    }
+}
+
+TEST_CASE(cliAutomationPrintsLaneArrayForTrack) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "automation_project.json";
+    daw::io::ProjectJson::save(makeQueryProject(), projectPath);
+    const std::string projectBefore = readText(projectPath);
+
+    const CapturedOutput lanes =
+        runCliCapturingBoth({"daw_cli", "automation", projectPath.string(), "t1"});
+    CHECK(lanes.exitCode == 0);
+    CHECK(lanes.stderrText.empty());
+    CHECK(lanes.stdoutText == kQueryAutomationJson + "\n");
+
+    // Track without automation lanes is an empty array, not an error.
+    const CapturedOutput none =
+        runCliCapturingBoth({"daw_cli", "automation", projectPath.string(), "t9"});
+    CHECK(none.exitCode == 0);
+    CHECK(none.stderrText.empty());
+    CHECK(none.stdoutText == "[]\n");
+    CHECK(readText(projectPath) == projectBefore);
+}
+
+TEST_CASE(cliAutomationRejectsUnknownTrackId) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "automation_unknown_project.json";
+    daw::io::ProjectJson::save(makeQueryProject(), projectPath);
+
+    const CapturedOutput run =
+        runCliCapturingBoth({"daw_cli", "automation", projectPath.string(), "t999"});
+    CHECK(run.exitCode == 1);
+    CHECK(run.stdoutText.empty());
+    CHECK(run.stderrText == "error: track 't999' does not exist\n");
+}
+
+TEST_CASE(cliAutomationUsageErrorsExitWithCodeTwo) {
+    const std::vector<std::vector<std::string>> badArgs = {
+        {"daw_cli", "automation"},
+        {"daw_cli", "automation", "only_project.json"},
+        {"daw_cli", "automation", "project.json", "t1", "extra"},
+    };
+    for (const auto& args : badArgs) {
+        const CapturedOutput run = runCliCapturingBoth(args);
+        CHECK(run.exitCode == 2);
+        CHECK(run.stdoutText.empty());
+        CHECK(run.stderrText.find("  daw_cli automation <project.json> <trackId>\n") !=
+              std::string::npos);
+    }
+}
+
+TEST_CASE(cliUsageListsQueryAndAutomationLines) {
+    const CapturedRun run = runCliCapturingStderr({"daw_cli"});
+    CHECK(run.exitCode == 2);
+    const std::size_t playPos = run.stderrText.find("  daw_cli play <project.json> [--seconds N]\n");
+    const std::size_t queryPos = run.stderrText.find("  daw_cli query <project.json> <query.json>\n");
+    const std::size_t automationPos =
+        run.stderrText.find("  daw_cli automation <project.json> <trackId>\n");
+    CHECK(playPos != std::string::npos);
+    CHECK(queryPos != std::string::npos);
+    CHECK(automationPos != std::string::npos);
+    CHECK(playPos < queryPos);
+    CHECK(queryPos < automationPos);
+}
+
+TEST_CASE(cliQueryAndAutomationMigrateV1Input) {
+    const auto dir = tempDir();
+    const auto v1Path = dir / "v1_for_query_command.json";
+    const auto queryPath = dir / "v1_query_file.json";
+    const auto missingQueryPath = (dir / "v1_missing_query_file.json").string();
+    writeText(v1Path, v1ProjectText());
+    writeText(queryPath, R"({"schema":1,"queries":[{"op":"get_project_summary"}]})");
+    std::filesystem::remove(missingQueryPath);
+
+    const CapturedOutput query =
+        runCliCapturingBoth({"daw_cli", "query", v1Path.string(), queryPath.string()});
+    CHECK(query.exitCode == 0);
+    CHECK(query.stderrText == kMigrationNotice);
+    CHECK(query.stdoutText ==
+          "[{\"ppq\":960,\"tracks\":1,\"clips\":1,\"notes\":1,\"controlEvents\":0}]\n");
+
+    const CapturedOutput automation =
+        runCliCapturingBoth({"daw_cli", "automation", v1Path.string(), "t1"});
+    CHECK(automation.exitCode == 0);
+    CHECK(automation.stderrText == kMigrationNotice);
+    CHECK(automation.stdoutText == "[]\n");
+
+    // The project load (and its notice) happens before the query file is opened.
+    const CapturedOutput missing =
+        runCliCapturingBoth({"daw_cli", "query", v1Path.string(), missingQueryPath});
+    CHECK(missing.exitCode == 1);
+    CHECK(missing.stdoutText.empty());
+    CHECK(missing.stderrText ==
+          std::string(kMigrationNotice) +
+              "error: cannot open file: " + missingQueryPath + "\n");
+}
 
 namespace {
 
-std::filesystem::path tempDir() {
-    const auto dir = std::filesystem::temp_directory_path() / "daw_cli_test";
-    std::filesystem::create_directories(dir);
-    return dir;
-}
-
-std::string readText(const std::filesystem::path& path) {
-    std::ifstream input(path, std::ios::binary);
-    return std::string(
-        std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
-}
-
-std::vector<std::uint8_t> readBytes(const std::filesystem::path& path) {
-    std::ifstream input(path, std::ios::binary);
-    return std::vector<std::uint8_t>(
-        std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
-}
-
-std::uint32_t leU32At(const std::vector<std::uint8_t>& bytes, std::size_t offset) {
-    return static_cast<std::uint32_t>(bytes[offset]) |
-           (static_cast<std::uint32_t>(bytes[offset + 1]) << 8) |
-           (static_cast<std::uint32_t>(bytes[offset + 2]) << 16) |
-           (static_cast<std::uint32_t>(bytes[offset + 3]) << 24);
-}
-
-std::string asciiAt(const std::vector<std::uint8_t>& bytes, std::size_t offset, std::size_t count) {
-    return std::string(bytes.begin() + static_cast<std::ptrdiff_t>(offset),
-                       bytes.begin() + static_cast<std::ptrdiff_t>(offset + count));
-}
-
-void checkWavHeader(const std::filesystem::path& path, std::size_t expectedFrames) {
-    const std::vector<std::uint8_t> bytes = readBytes(path);
-    const std::size_t dataLength = expectedFrames * 2U * 2U;
-    CHECK(bytes.size() == 44U + dataLength);
-    CHECK(asciiAt(bytes, 0, 4) == "RIFF");
-    CHECK(leU32At(bytes, 4) == 36U + dataLength);
-    CHECK(asciiAt(bytes, 8, 4) == "WAVE");
-    CHECK(asciiAt(bytes, 12, 4) == "fmt ");
-    CHECK(leU32At(bytes, 16) == 16U);
-    CHECK(leU32At(bytes, 24) == 48000U);
-    CHECK(leU32At(bytes, 28) == 192000U);
-    CHECK(asciiAt(bytes, 36, 4) == "data");
-    CHECK(leU32At(bytes, 40) == dataLength);
-}
-
-int runCli(std::vector<std::string> args) {
-    std::vector<char*> argv;
-    argv.reserve(args.size());
-    for (auto& arg : args) argv.push_back(arg.data());
-    return daw::cli::run(static_cast<int>(argv.size()), argv.data());
-}
-
-struct CapturedRun {
-    int exitCode = 0;
-    std::string stderrText;
-};
-
-// Redirects std::cerr for the duration of the call so diagnostics can be asserted.
-CapturedRun runCliCapturingStderr(std::vector<std::string> args) {
-    std::ostringstream captured;
-    std::streambuf* original = std::cerr.rdbuf(captured.rdbuf());
-    int exitCode = 0;
-    try {
-        exitCode = runCli(std::move(args));
-    } catch (...) {
-        std::cerr.rdbuf(original);
-        throw;
-    }
-    std::cerr.rdbuf(original);
-    return CapturedRun{exitCode, captured.str()};
-}
-
-struct CapturedOutput {
-    int exitCode = 0;
-    std::string stdoutText;
-    std::string stderrText;
-};
-
-CapturedOutput runCliCapturingBoth(std::vector<std::string> args) {
-    std::ostringstream out;
-    std::ostringstream err;
-    std::streambuf* originalOut = std::cout.rdbuf(out.rdbuf());
-    std::streambuf* originalErr = std::cerr.rdbuf(err.rdbuf());
-    int exitCode = 0;
-    try {
-        exitCode = runCli(std::move(args));
-    } catch (...) {
-        std::cout.rdbuf(originalOut);
-        std::cerr.rdbuf(originalErr);
-        throw;
-    }
-    std::cout.rdbuf(originalOut);
-    std::cerr.rdbuf(originalErr);
-    return CapturedOutput{exitCode, out.str(), err.str()};
-}
-
-void writeText(const std::filesystem::path& path, const std::string& text) {
-    std::ofstream out(path, std::ios::binary);
-    out << text;
-}
-
-// docs/data-models.md 9.6 example: 120 BPM, track t1 (builtin.synth/default, unity gain,
-// centered pan) with clip c2 (length 960) holding note n3 (60, velocity 100, tick 0,
-// duration 480). Renders to 14400 frames = 0.3 s at 48000 Hz.
-daw::core::Project makeRenderExampleProject() {
-    daw::core::Project project;
-    project.tempoMap = {daw::core::TempoEvent{0, 500000}};
-    project.timeSignatures = {daw::core::TimeSignatureEvent{0, 4, 4}};
-    daw::core::Track track;
-    track.id = "t1";
-    track.name = "Synth";
-    track.gain = 1.0;
-    track.pan = 0.0;
-    track.mute = false;
-    track.solo = false;
-    daw::core::Clip clip;
-    clip.id = "c2";
-    clip.startTick = 0;
-    clip.lengthTicks = 960;
-    clip.notes = {daw::core::Note{"n3", 60, 100, 0, 0, 480}};
-    track.clips = {clip};
-    project.tracks = {track};
-    project.nextId = 4;
-    return project;
-}
-
-// Valid project: tempo 500000/4-4 at tick 0; t1 "Piano" with clip c2 (start 0,
-// length 480), notes n3 (60, tick 0) and n4 (64, tick 240), CC e5 (tick 0, number 7,
-// value 100) and program-change e6 (tick 10, program 3); nextId 7.
-daw::core::Project makeProject() {
-    daw::core::Project project;
-    project.tempoMap = {daw::core::TempoEvent{0, 500000}};
-    project.timeSignatures = {daw::core::TimeSignatureEvent{0, 4, 4}};
-    daw::core::Track track;
-    track.id = "t1";
-    track.name = "Piano";
-    daw::core::Clip clip;
-    clip.id = "c2";
-    clip.startTick = 0;
-    clip.lengthTicks = 480;
-    clip.notes = {
-        daw::core::Note{"n3", 60, 100, 0, 0, 240},
-        daw::core::Note{"n4", 64, 90, 0, 240, 120},
-    };
-    clip.controlEvents = {
-        daw::core::ControlEvent{"e5", 0, daw::core::ControlEventType::ControlChange, 0, 7, 100, 0},
-        daw::core::ControlEvent{"e6", 10, daw::core::ControlEventType::ProgramChange, 0, 0, 0, 3},
-    };
-    track.clips = {clip};
-    project.tracks = {track};
-    project.nextId = 7;
-    return project;
-}
-
-// Project file written from a v1 document: one track "Old" with one note at absolute
-// tick 480, so migration yields clip c2 at startTick 480 and note n3 relative tick 0.
-std::string v1ProjectText() {
-    return R"({"format":"daw.project","version":1,"ppq":960,)"
-           R"("tempoMap":[{"tick":0,"microsecondsPerQuarter":500000}],)"
-           R"("timeSignatures":[{"tick":0,"numerator":4,"denominator":4}],)"
-           R"("tracks":[{"name":"Old","notes":[)"
-           R"({"pitch":60,"velocity":100,"channel":0,"startTick":480,"durationTicks":480})"
-           R"(],"controlEvents":[]}]})";
-}
-
-const char* kMigrationNotice = "note: migrated project from version 1 to version 2\n";
-
-std::filesystem::path birdMidiPath() {
-    return std::filesystem::path(DAW_SOURCE_DIR) / "testdata" / "midi" /
-           std::filesystem::path(std::u8string(u8"鸟之诗.mid"));
-}
-
-Bytes simpleMidi() {
-    Bytes events;
-    addMeta(events, 0, 0x03, ascii("Piano"));
-    addMeta(events, 0, 0x51, bytes({0x07, 0xA1, 0x20}));
-    addMeta(events, 0, 0x58, bytes({4, 2, 24, 8}));
-    addEvent(events, 0, channelMessage(0x90, 60, 100));
-    addEvent(events, 480, channelMessage(0x80, 60, 0));
-    addMeta(events, 0, 0x2F, {});
-    return smf(0, 480, {events});
-}
-
-void writeBytes(const std::filesystem::path& path, const Bytes& data) {
-    std::ofstream output(path, std::ios::binary);
-    output.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
-}
-
-}  // namespace
-
-TEST_CASE(cliRejectsWrongArguments) {
-    CHECK(runCli({"daw_cli"}) != 0);
-    CHECK(runCli({"daw_cli", "midi2json"}) != 0);
-    CHECK(runCli({"daw_cli", "midi2json", "only_one_arg"}) != 0);
-    CHECK(runCli({"daw_cli", "json2midi", "only_one_arg"}) != 0);
-    CHECK(runCli({"daw_cli", "bogus", "a", "b"}) != 0);
-}
-
-TEST_CASE(cliMidiToJsonToMidiRoundTrips) {
-    const auto dir = tempDir();
-    const auto midiPath = dir / "in.mid";
-    const auto jsonPath = dir / "out.json";
-    const auto backPath = dir / "back.mid";
-    const auto jsonPath2 = dir / "out2.json";
-    std::filesystem::remove(jsonPath);
-    std::filesystem::remove(backPath);
-    std::filesystem::remove(jsonPath2);
-    writeBytes(midiPath, simpleMidi());
-
-    CHECK(runCli({"daw_cli", "midi2json", midiPath.string(), jsonPath.string()}) == 0);
-    CHECK(std::filesystem::exists(jsonPath));
-
-    const auto parsed = daw::io::ProjectJson::load(jsonPath);
-    CHECK(parsed.tracks.size() == 1U);
-    CHECK(parsed.tracks[0].id == "t1");
-    CHECK(parsed.tracks[0].name == "Piano");
-    CHECK(parsed.tracks[0].clips.size() == 1U);
-    CHECK(parsed.tracks[0].clips[0].id == "c2");
-    CHECK(parsed.tracks[0].clips[0].notes.size() == 1U);
-    CHECK(parsed.tracks[0].clips[0].notes[0].id == "n3");
-    CHECK(parsed.tracks[0].clips[0].notes[0].pitch == 60);
-    CHECK(parsed.tracks[0].clips[0].notes[0].durationTicks == 960);
-    CHECK(parsed.nextId == 4U);
-    // midi2json writes version 2.
-    const std::string jsonText = readText(jsonPath);
-    CHECK(jsonText.find("\"version\": 2,") != std::string::npos);
-    CHECK(jsonText.find("\"nextId\": 4,") != std::string::npos);
-
-    CHECK(runCli({"daw_cli", "json2midi", jsonPath.string(), backPath.string()}) == 0);
-    CHECK(std::filesystem::exists(backPath));
-    const auto backSmf = daw::io::SmfReader::readFile(backPath);
-    CHECK(backSmf.ppq == 960);
-    CHECK(backSmf.tracks.size() == 1U);
-    CHECK(backSmf.tracks[0].name == "Piano");
-
-    CHECK(runCli({"daw_cli", "midi2json", backPath.string(), jsonPath2.string()}) == 0);
-    CHECK(readText(jsonPath) == readText(jsonPath2));
-}
-
-TEST_CASE(cliReportsErrorsAndLeavesNoPartialOutput) {
-    const auto dir = tempDir();
-    const auto badMidi = dir / "bad.mid";
-    const auto badJson = dir / "bad.json";
-    const auto outPath = dir / "should_not_exist.out";
-    std::filesystem::remove(outPath);
-
-    writeBytes(badMidi, bytes({'M', 'T', 'h', 'd', 0, 0}));
-    CHECK(runCli({"daw_cli", "midi2json", badMidi.string(), outPath.string()}) != 0);
-    CHECK(!std::filesystem::exists(outPath));
-
-    {
-        std::ofstream out(badJson);
-        out << "{ not valid json";
-    }
-    CHECK(runCli({"daw_cli", "json2midi", badJson.string(), outPath.string()}) != 0);
-    CHECK(!std::filesystem::exists(outPath));
-
-    const auto missing = dir / "missing.mid";
-    std::filesystem::remove(missing);
-    CHECK(runCli({"daw_cli", "midi2json", missing.string(), outPath.string()}) != 0);
-    CHECK(!std::filesystem::exists(outPath));
-}
-
-TEST_CASE(cliJsonToMidiMigratesV1Input) {
-    const auto dir = tempDir();
-    const auto v1Path = dir / "v1.json";
-    const auto v2Path = dir / "v1_migrated.json";
-    const auto midiPath = dir / "v1_back.mid";
-    std::filesystem::remove(v2Path);
-    std::filesystem::remove(midiPath);
-    {
-        std::ofstream out(v1Path, std::ios::binary);
-        out << "{\"format\":\"daw.project\",\"version\":1,\"ppq\":960,"
-               "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
-               "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],"
-               "\"tracks\":[{\"name\":\"Old\",\"notes\":["
-               "{\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":480,\"durationTicks\":480}"
-               "],\"controlEvents\":[]}]}";
-    }
-    const CapturedRun migratedRun = runCliCapturingStderr({"daw_cli", "json2midi", v1Path.string(), midiPath.string()});
-    CHECK(migratedRun.exitCode == 0);
-    CHECK(migratedRun.stderrText.find("note: migrated project from version 1 to version 2") != std::string::npos);
-    CHECK(std::filesystem::exists(midiPath));
-    // Save that migrated project and check it is written as v2.
-    const daw::io::LoadResult migrated = daw::io::ProjectJson::loadFile(v1Path);
-    CHECK(migrated.migratedFromV1);
-    daw::io::ProjectJson::save(migrated.project, v2Path);
-    const std::string v2Text = readText(v2Path);
-    CHECK(v2Text.find("\"version\": 2,") != std::string::npos);
-    CHECK(v2Text.find("\"startTick\": 480,") != std::string::npos);
-    CHECK(v2Text.find("\"startTick\": 0,") != std::string::npos);
-
-    const auto v2MidiPath = dir / "v2_back.mid";
-    std::filesystem::remove(v2MidiPath);
-    const CapturedRun v2Run = runCliCapturingStderr({"daw_cli", "json2midi", v2Path.string(), v2MidiPath.string()});
-    CHECK(v2Run.exitCode == 0);
-    CHECK(v2Run.stderrText.find("migrated") == std::string::npos);
-}
-
-TEST_CASE(cliEditAppliesCommandBatchAndPrintsSummary) {
-    const auto dir = tempDir();
-    const auto projectPath = dir / "edit_in.json";
-    const auto commandsPath = dir / "commands.json";
-    const auto outPath = dir / "edit_out.json";
-    std::filesystem::remove(outPath);
-    daw::io::ProjectJson::save(makeProject(), projectPath);
-    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
-        {"op":"add_track","args":{"name":"Lead","channel":2}},
-        {"op":"add_clip","args":{"trackId":"t7","startTick":960,"lengthTicks":480}},
-        {"op":"add_notes","args":{"clipId":"c8","notes":[
-            {"pitch":72,"velocity":100,"startTick":0,"durationTicks":240},
-            {"pitch":76,"velocity":80,"startTick":120,"durationTicks":120}]}}
-    ]})");
-
-    const CapturedOutput run = runCliCapturingBoth(
-        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), outPath.string()});
-    CHECK(run.exitCode == 0);
-    CHECK(run.stderrText.empty());
-    CHECK(run.stdoutText == "tracks=2 notes=4 controlEvents=2 created=t7,c8,n9,n10\n");
-    CHECK(std::filesystem::exists(outPath));
-
-    const daw::core::Project saved = daw::io::ProjectJson::load(outPath);
-    CHECK(saved.tracks.size() == 2U);
-    CHECK(saved.tracks[1].id == "t7");
-    CHECK(saved.tracks[1].name == "Lead");
-    CHECK(saved.tracks[1].channel == 2);
-    CHECK(saved.tracks[1].clips.size() == 1U);
-    CHECK(saved.tracks[1].clips[0].id == "c8");
-    CHECK(saved.tracks[1].clips[0].notes.size() == 2U);
-    CHECK(saved.nextId == 11U);
-
-    // A command file that creates nothing reports an empty created list.
-    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
-        {"op":"set_track_name","args":{"trackId":"t1","name":"Renamed"}}
-    ]})");
-    const CapturedOutput renamed = runCliCapturingBoth(
-        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), outPath.string()});
-    CHECK(renamed.exitCode == 0);
-    CHECK(renamed.stderrText.empty());
-    CHECK(renamed.stdoutText == "tracks=1 notes=2 controlEvents=2 created=\n");
-    CHECK(daw::io::ProjectJson::load(outPath).tracks[0].name == "Renamed");
-}
-
-TEST_CASE(cliEditRejectsInvalidCommandFilesWithoutWritingOutput) {
-    const auto dir = tempDir();
-    const auto projectPath = dir / "edit_bad_in.json";
-    const auto commandsPath = dir / "bad_commands.json";
-    const auto outPath = dir / "edit_bad_out.json";
-    daw::io::ProjectJson::save(makeProject(), projectPath);
-
-    struct Case {
-        const char* label;
-        const char* text;
-    };
-    const Case cases[] = {
-        {"invalid json", R"({"schema":1,"baseVersion":0,"commands":[)"},
-        {"unknown op", R"({"schema":1,"baseVersion":0,"commands":[{"op":"bogus","args":{}}]})"},
-        {"missing args", R"({"schema":1,"baseVersion":0,"commands":[{"op":"add_track","args":{}}]})"},
-        {"wrong type", R"({"schema":1,"baseVersion":0,"commands":[{"op":"set_track_mute","args":{"trackId":"t1","value":"yes"}}]})"},
-        {"schema not 1", R"({"schema":2,"baseVersion":0,"commands":[]})"},
-        {"baseVersion missing", R"({"schema":1,"commands":[]})"},
-        {"baseVersion non-integer", R"({"schema":1,"baseVersion":1.5,"commands":[]})"},
-        {"baseVersion negative", R"({"schema":1,"baseVersion":-1,"commands":[]})"},
-        // Valid parse, but the batch targets version 1 while a fresh editor starts at 0.
-        {"baseVersion mismatch", R"({"schema":1,"baseVersion":1,"commands":[{"op":"add_track","args":{"name":"X"}}]})"},
-        // A failing second command rolls back the first one.
-        {"mid-batch failure", R"({"schema":1,"baseVersion":0,"commands":[
-            {"op":"add_track","args":{"name":"First"}},
-            {"op":"set_track_gain","args":{"trackId":"t999","value":0.5}}]})"},
-        // Invalid parameter value caught by core validation.
-        {"invalid value", R"({"schema":1,"baseVersion":0,"commands":[
-            {"op":"set_track_channel","args":{"trackId":"t1","channel":16}}]})"},
-    };
-    for (const Case& testCase : cases) {
-        std::filesystem::remove(outPath);
-        writeText(commandsPath, testCase.text);
-        const CapturedOutput run = runCliCapturingBoth(
-            {"daw_cli", "edit", projectPath.string(), commandsPath.string(), outPath.string()});
-        if (run.exitCode == 0) {
-            throw Failure(std::string("expected failure for: ") + testCase.label);
-        }
-        CHECK(run.stdoutText.empty());
-        CHECK(run.stderrText.rfind("error: ", 0) == 0);
-        CHECK(!std::filesystem::exists(outPath));
-        CHECK(readText(projectPath) == daw::io::ProjectJson::serialize(makeProject()));
-    }
-
-    // An existing output file is left untouched when the edit fails.
-    const std::string previousOut = "previous content";
-    writeText(outPath, previousOut);
-    writeText(commandsPath, R"({"schema":1,"baseVersion":1,"commands":[]})");
-    const CapturedOutput kept = runCliCapturingBoth(
-        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), outPath.string()});
-    CHECK(kept.exitCode != 0);
-    CHECK(readText(outPath) == previousOut);
-}
-
-TEST_CASE(cliShowPrintsExactSummaryLine) {
-    const auto dir = tempDir();
-    const auto projectPath = dir / "show.json";
-    daw::io::ProjectJson::save(makeProject(), projectPath);
-    const CapturedOutput run = runCliCapturingBoth({"daw_cli", "show", projectPath.string()});
-    CHECK(run.exitCode == 0);
-    CHECK(run.stderrText.empty());
-    CHECK(run.stdoutText == "ppq=960 tracks=1 clips=1 notes=2 controlEvents=2\n");
-
-    // ProjectJson validates that tempo and time signature exist, so the no-track case
-    // still carries the required timeline entries.
-    daw::core::Project empty;
-    empty.tempoMap = {daw::core::TempoEvent{0, 500000}};
-    empty.timeSignatures = {daw::core::TimeSignatureEvent{0, 4, 4}};
-    daw::io::ProjectJson::save(empty, projectPath);
-    const CapturedOutput emptyRun = runCliCapturingBoth({"daw_cli", "show", projectPath.string()});
-    CHECK(emptyRun.exitCode == 0);
-    CHECK(emptyRun.stdoutText == "ppq=960 tracks=0 clips=0 notes=0 controlEvents=0\n");
-}
-
-TEST_CASE(cliNotesPrintsCanonicalJsonArray) {
-    const auto dir = tempDir();
-    const auto projectPath = dir / "notes.json";
-    daw::io::ProjectJson::save(makeProject(), projectPath);
-    const CapturedOutput run = runCliCapturingBoth({"daw_cli", "notes", projectPath.string(), "c2"});
-    CHECK(run.exitCode == 0);
-    CHECK(run.stderrText.empty());
-    CHECK(run.stdoutText ==
-          "[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":240},"
-          "{\"id\":\"n4\",\"pitch\":64,\"velocity\":90,\"channel\":0,\"startTick\":240,\"durationTicks\":120}]\n");
-
-    // Existing clip without notes is an empty array, not an error.
-    daw::core::Project project = makeProject();
-    project.tracks[0].clips[0].notes.clear();
-    daw::io::ProjectJson::save(project, projectPath);
-    const CapturedOutput emptyRun = runCliCapturingBoth({"daw_cli", "notes", projectPath.string(), "c2"});
-    CHECK(emptyRun.exitCode == 0);
-    CHECK(emptyRun.stdoutText == "[]\n");
-}
-
-TEST_CASE(cliControlsPrintsCanonicalJsonArray) {
-    const auto dir = tempDir();
-    const auto projectPath = dir / "controls.json";
-    daw::io::ProjectJson::save(makeProject(), projectPath);
-    const CapturedOutput run = runCliCapturingBoth({"daw_cli", "controls", projectPath.string(), "c2"});
-    CHECK(run.exitCode == 0);
-    CHECK(run.stderrText.empty());
-    CHECK(run.stdoutText ==
-          "[{\"id\":\"e5\",\"tick\":0,\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":100},"
-          "{\"id\":\"e6\",\"tick\":10,\"type\":\"program_change\",\"channel\":0,\"program\":3}]\n");
-}
-
-TEST_CASE(cliQueryCommandsRejectUnknownClipId) {
-    const auto dir = tempDir();
-    const auto projectPath = dir / "unknown_clip.json";
-    daw::io::ProjectJson::save(makeProject(), projectPath);
-    for (const char* command : {"notes", "controls"}) {
-        const CapturedOutput run =
-            runCliCapturingBoth({"daw_cli", command, projectPath.string(), "c999"});
-        CHECK(run.exitCode != 0);
-        CHECK(run.stdoutText.empty());
-        CHECK(run.stderrText == "error: clip 'c999' does not exist\n");
-    }
-}
-
-TEST_CASE(cliQueryAndEditPrintMigrationNoticeForV1) {
-    const auto dir = tempDir();
-    const auto v1Path = dir / "v1_for_query.json";
-    const auto commandsPath = dir / "v1_commands.json";
-    const auto outPath = dir / "v1_edited.json";
-    std::filesystem::remove(outPath);
-    writeText(v1Path, v1ProjectText());
-    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
-        {"op":"set_track_name","args":{"trackId":"t1","name":"New"}}]})");
-
-    const CapturedOutput show = runCliCapturingBoth({"daw_cli", "show", v1Path.string()});
-    CHECK(show.exitCode == 0);
-    CHECK(show.stderrText == kMigrationNotice);
-    CHECK(show.stdoutText == "ppq=960 tracks=1 clips=1 notes=1 controlEvents=0\n");
-
-    const CapturedOutput notes = runCliCapturingBoth({"daw_cli", "notes", v1Path.string(), "c2"});
-    CHECK(notes.exitCode == 0);
-    CHECK(notes.stderrText == kMigrationNotice);
-    CHECK(notes.stdoutText ==
-          "[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":480}]\n");
-
-    const CapturedOutput controls =
-        runCliCapturingBoth({"daw_cli", "controls", v1Path.string(), "c2"});
-    CHECK(controls.exitCode == 0);
-    CHECK(controls.stderrText == kMigrationNotice);
-    CHECK(controls.stdoutText == "[]\n");
-
-    const CapturedOutput edit = runCliCapturingBoth(
-        {"daw_cli", "edit", v1Path.string(), commandsPath.string(), outPath.string()});
-    CHECK(edit.exitCode == 0);
-    CHECK(edit.stderrText == kMigrationNotice);
-    CHECK(edit.stdoutText == "tracks=1 notes=1 controlEvents=0 created=\n");
-    const std::string saved = readText(outPath);
-    CHECK(saved.find("\"version\": 2,") != std::string::npos);
-    CHECK(saved.find("\"name\": \"New\"") != std::string::npos);
-
-    // The saved v2 file no longer triggers the notice.
-    const CapturedOutput again = runCliCapturingBoth({"daw_cli", "show", outPath.string()});
-    CHECK(again.exitCode == 0);
-    CHECK(again.stderrText.empty());
-}
-
-TEST_CASE(cliV1MigrationExportReimportKeepsV2Text) {
-    const auto dir = tempDir();
-    const auto v1Path = dir / "v1_roundtrip.json";
-    const auto v2Path = dir / "v1_roundtrip_v2.json";
-    const auto commandsPath = dir / "v1_roundtrip_commands.json";
-    const auto midiPath = dir / "v1_roundtrip.mid";
-    const auto v2AgainPath = dir / "v1_roundtrip_v2_again.json";
-    writeText(v1Path, v1ProjectText());
-    // An empty command batch makes `edit` persist the migrated v2 document.
-    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[]})");
-    const CapturedOutput migrated = runCliCapturingBoth(
-        {"daw_cli", "edit", v1Path.string(), commandsPath.string(), v2Path.string()});
-    CHECK(migrated.exitCode == 0);
-    CHECK(migrated.stderrText == kMigrationNotice);
-    CHECK(migrated.stdoutText == "tracks=1 notes=1 controlEvents=0 created=\n");
-
-    CHECK(runCli({"daw_cli", "json2midi", v2Path.string(), midiPath.string()}) == 0);
-    CHECK(runCli({"daw_cli", "midi2json", midiPath.string(), v2AgainPath.string()}) == 0);
-    CHECK(readText(v2Path) == readText(v2AgainPath));
-}
-
-TEST_CASE(cliBirdMidiRoundTripIsTextuallyStable) {
-    const auto dir = tempDir();
-    const auto firstJson = dir / "bird_1.json";
-    const auto midi = dir / "bird.mid";
-    const auto secondJson = dir / "bird_2.json";
-    std::filesystem::remove(firstJson);
-    std::filesystem::remove(midi);
-    std::filesystem::remove(secondJson);
-
-    const CapturedOutput first = runCliCapturingBoth(
-        {"daw_cli", "midi2json", birdMidiPath().string(), firstJson.string()});
-    CHECK(first.exitCode == 0);
-    CHECK(std::filesystem::exists(firstJson));
-    const CapturedOutput back = runCliCapturingBoth(
-        {"daw_cli", "json2midi", firstJson.string(), midi.string()});
-    CHECK(back.exitCode == 0);
-    const CapturedOutput second = runCliCapturingBoth(
-        {"daw_cli", "midi2json", midi.string(), secondJson.string()});
-    CHECK(second.exitCode == 0);
-    const std::string firstText = readText(firstJson);
-    CHECK(firstText.find("\"version\": 2,") != std::string::npos);
-    CHECK(firstText == readText(secondJson));
-}
-
-TEST_CASE(cliRenderWritesWavAndPrintsSummary) {
-    const auto dir = tempDir();
-    const auto projectPath = dir / "render_example.json";
-    const auto wavPath = dir / "render_example.wav";
-    std::filesystem::remove(wavPath);
-    std::filesystem::remove(std::filesystem::path(wavPath.string() + ".tmp"));
-    daw::io::ProjectJson::save(makeRenderExampleProject(), projectPath);
-
-    const CapturedOutput run =
-        runCliCapturingBoth({"daw_cli", "render", projectPath.string(), wavPath.string()});
-    CHECK(run.exitCode == 0);
-    CHECK(run.stderrText.empty());
-    CHECK(run.stdoutText ==
-          "rendered: sampleRate=48000 channels=2 frames=14400 duration=0.300s\n");
-    CHECK(std::filesystem::exists(wavPath));
-    CHECK(!std::filesystem::exists(std::filesystem::path(wavPath.string() + ".tmp")));
-
-    // docs/data-models.md 9.6: 57600 data bytes + 44 header = 57644, RIFF chunk size 57636.
-    checkWavHeader(wavPath, 14400);
-    const std::vector<std::uint8_t> bytes = readBytes(wavPath);
-    CHECK(bytes.size() == 57644U);
-    CHECK(leU32At(bytes, 4) == 57636U);
-    // PCM: 16-bit, 2 channels, byteRate 48000 * 4, blockAlign 4, at offsets 20..35.
-    CHECK(leU32At(bytes, 20) == 0x20001U);  // audioFormat 1 (low) + channels 2 (high)
-    CHECK(leU32At(bytes, 32) == 0x100004U);  // blockAlign 4 (low) + bits 16 (high)
-    CHECK(leU32At(bytes, 28) == 192000U);
-    // Sample 0 starts at phase 0 with envelope 0, so both channels begin at 0.
-    CHECK(bytes[44] == 0U);
-    CHECK(bytes[45] == 0U);
-    CHECK(bytes[46] == 0U);
-    CHECK(bytes[47] == 0U);
-}
-
-TEST_CASE(cliRenderIsByteDeterministic) {
-    const auto dir = tempDir();
-    const auto projectPath = dir / "render_deterministic.json";
-    const auto firstPath = dir / "render_deterministic_1.wav";
-    const auto secondPath = dir / "render_deterministic_2.wav";
-    std::filesystem::remove(firstPath);
-    std::filesystem::remove(secondPath);
-    daw::io::ProjectJson::save(makeProject(), projectPath);
-
-    const CapturedOutput first =
-        runCliCapturingBoth({"daw_cli", "render", projectPath.string(), firstPath.string()});
-    CHECK(first.exitCode == 0);
-    CHECK(first.stderrText.empty());
-    const CapturedOutput second =
-        runCliCapturingBoth({"daw_cli", "render", projectPath.string(), secondPath.string()});
-    CHECK(second.exitCode == 0);
-    CHECK(second.stderrText.empty());
-    CHECK(first.stdoutText == second.stdoutText);
-    // Notes end at tick 360 (0.1875 s = 9000 frames) plus 2400 release frames.
-    // 11400 / 48000 = 0.2375, which is stored slightly below 0.2375 as a double, so
-    // fixed(3) prints 0.237.
-    CHECK(first.stdoutText ==
-          "rendered: sampleRate=48000 channels=2 frames=11400 duration=0.237s\n");
-    checkWavHeader(firstPath, 11400);
-    CHECK(readBytes(firstPath) == readBytes(secondPath));
-}
-
-TEST_CASE(cliRenderEmptyProjectWritesHeaderOnlyWav) {
-    const auto dir = tempDir();
-    const auto projectPath = dir / "render_empty.json";
-    const auto wavPath = dir / "render_empty.wav";
-    std::filesystem::remove(wavPath);
-    daw::core::Project empty;
-    empty.tempoMap = {daw::core::TempoEvent{0, 500000}};
-    empty.timeSignatures = {daw::core::TimeSignatureEvent{0, 4, 4}};
-    daw::io::ProjectJson::save(empty, projectPath);
-
-    const CapturedOutput run =
-        runCliCapturingBoth({"daw_cli", "render", projectPath.string(), wavPath.string()});
-    CHECK(run.exitCode == 0);
-    CHECK(run.stderrText.empty());
-    CHECK(run.stdoutText ==
-          "rendered: sampleRate=48000 channels=2 frames=0 duration=0.000s\n");
-    const std::vector<std::uint8_t> bytes = readBytes(wavPath);
-    CHECK(bytes.size() == 44U);
-    CHECK(asciiAt(bytes, 0, 4) == "RIFF");
-    CHECK(leU32At(bytes, 4) == 36U);
-    CHECK(asciiAt(bytes, 8, 4) == "WAVE");
-    CHECK(leU32At(bytes, 40) == 0U);
-}
-
-TEST_CASE(cliRenderMigratesV1Input) {
-    const auto dir = tempDir();
-    const auto v1Path = dir / "render_v1.json";
-    const auto wavPath = dir / "render_v1.wav";
-    std::filesystem::remove(wavPath);
-    writeText(v1Path, v1ProjectText());
-
-    const CapturedOutput run =
-        runCliCapturingBoth({"daw_cli", "render", v1Path.string(), wavPath.string()});
-    CHECK(run.exitCode == 0);
-    CHECK(run.stderrText == kMigrationNotice);
-    // The migrated note spans ticks 480..960: 24000 frames + 2400 release frames.
-    CHECK(run.stdoutText ==
-          "rendered: sampleRate=48000 channels=2 frames=26400 duration=0.550s\n");
-    checkWavHeader(wavPath, 26400);
-}
-
-TEST_CASE(cliRenderRejectsInvalidProjectsWithoutWritingOutput) {
-    const auto dir = tempDir();
-    const auto goodPath = dir / "render_good.json";
-    const auto outPath = dir / "render_bad_out.wav";
-    daw::io::ProjectJson::save(makeRenderExampleProject(), goodPath);
-
-    struct Case {
-        const char* label;
-        std::filesystem::path input;
-    };
-
-    // Valid core project but the instrument is not in the built-in synth table.
-    const auto unknownInstrumentPath = dir / "render_unknown_instrument.json";
-    {
-        daw::core::Project project = makeRenderExampleProject();
-        project.tracks[0].instrument = daw::core::Instrument{"missing.synth", "default"};
-        daw::io::ProjectJson::save(project, unknownInstrumentPath);
-    }
-    const auto invalidJsonPath = dir / "render_invalid_json.json";
-    writeText(invalidJsonPath, "{ not valid json");
-    const auto unknownVersionPath = dir / "render_unknown_version.json";
-    writeText(unknownVersionPath,
-              R"({"format":"daw.project","version":9,"ppq":960,"nextId":1,)"
-              R"("tempoMap":[{"tick":0,"microsecondsPerQuarter":500000}],)"
-              R"("timeSignatures":[{"tick":0,"numerator":4,"denominator":4}],)"
-              R"("tracks":[]})");
-    const auto invalidProjectPath = dir / "render_invalid_project.json";
-    writeText(invalidProjectPath,
-              R"({"format":"daw.project","version":2,"ppq":960,"tracks":[]})");
-    const auto missingPath = dir / "render_missing_input.json";
-    std::filesystem::remove(missingPath);
-
-    const Case cases[] = {
-        {"unknown instrument", unknownInstrumentPath},
-        {"invalid json", invalidJsonPath},
-        {"unknown version", unknownVersionPath},
-        {"invalid project", invalidProjectPath},
-        {"missing input", missingPath},
-    };
-    for (const Case& testCase : cases) {
-        std::filesystem::remove(outPath);
-        const CapturedOutput run =
-            runCliCapturingBoth({"daw_cli", "render", testCase.input.string(), outPath.string()});
-        if (run.exitCode != 1) {
-            throw Failure(std::string("expected exit code 1 for: ") + testCase.label);
-        }
-        CHECK(run.stdoutText.empty());
-        CHECK(run.stderrText.rfind("error: ", 0) == 0);
-        CHECK(!std::filesystem::exists(outPath));
-    }
-
-    // Unknown instrument reports the snapshot error message.
-    const CapturedOutput instrumentRun = runCliCapturingBoth(
-        {"daw_cli", "render", unknownInstrumentPath.string(), outPath.string()});
-    CHECK(instrumentRun.stderrText.find("unknown instrument") != std::string::npos);
-
-    // Unwritable output path: the parent directory does not exist.
-    const auto unwritablePath = dir / "render_no_such_dir" / "out.wav";
-    const CapturedOutput unwritable =
-        runCliCapturingBoth({"daw_cli", "render", goodPath.string(), unwritablePath.string()});
-    CHECK(unwritable.exitCode == 1);
-    CHECK(unwritable.stdoutText.empty());
-    CHECK(unwritable.stderrText.rfind("error: ", 0) == 0);
-    CHECK(!std::filesystem::exists(unwritablePath));
-    CHECK(!std::filesystem::exists(dir / "render_no_such_dir"));
-}
-
-TEST_CASE(cliRenderUsageErrorsExitWithCodeTwo) {
-    const CapturedRun noArgs = runCliCapturingStderr({"daw_cli", "render"});
-    CHECK(noArgs.exitCode == 2);
-    CHECK(noArgs.stderrText.find("daw_cli render <project.json> <out.wav>") != std::string::npos);
-
-    const CapturedRun oneArg = runCliCapturingStderr({"daw_cli", "render", "only_one"});
-    CHECK(oneArg.exitCode == 2);
-
-    const CapturedRun tooMany =
-        runCliCapturingStderr({"daw_cli", "render", "a.json", "b.wav", "extra"});
-    CHECK(tooMany.exitCode == 2);
-
-    const CapturedRun unknown = runCliCapturingStderr({"daw_cli", "bogus", "a", "b"});
-    CHECK(unknown.exitCode == 2);
-    CHECK(unknown.stderrText.rfind("unknown command: bogus", 0) == 0);
-}
-
-TEST_CASE(cliPlayUsageErrorsExitWithCodeTwo) {
-    const auto dir = tempDir();
-    const auto goodPath = dir / "play_usage_good.json";
-    daw::io::ProjectJson::save(makeRenderExampleProject(), goodPath);
-    const std::string project = goodPath.string();
-
-    // Every rejected form must fail on argument parsing before any project is loaded,
-    // so a bogus project path would not change the exit code.
-    const std::vector<std::vector<std::string>> badArgs = {
-        {"daw_cli", "play"},
-        {"daw_cli", "play", "p", "--seconds"},
-        {"daw_cli", "play", "p", "--seconds", "1", "extra"},
-        {"daw_cli", "play", "p", "--seconds", "1", "--seconds", "2"},
-        {"daw_cli", "play", "p", "--x", "1"},
-        {"daw_cli", "play", project, "--seconds", "abc"},
-        {"daw_cli", "play", project, "--seconds", "-1"},
-        {"daw_cli", "play", project, "--seconds", "0"},
-        {"daw_cli", "play", project, "--seconds", "1e999"},
-        {"daw_cli", "play", project, "--seconds", "1e-400"},
-        {"daw_cli", "play", project, "--seconds", "inf"},
-        {"daw_cli", "play", project, "--seconds", "nan"},
-        {"daw_cli", "play", project, "--seconds", "1s"},
-        {"daw_cli", "play", project, "--seconds", ""},
-        {"daw_cli", "play", "p", "--seconds", "-0"},
-    };
-    for (const auto& args : badArgs) {
-        const CapturedRun run = runCliCapturingStderr(args);
-        CHECK(run.exitCode == 2);
-        CHECK(run.stderrText.find("daw_cli play <project.json> [--seconds N]") !=
-              std::string::npos);
-    }
-
-    const CapturedRun unknown = runCliCapturingStderr({"daw_cli", "bogus", "a", "b"});
-    CHECK(unknown.exitCode == 2);
-    CHECK(unknown.stderrText.rfind("unknown command: bogus", 0) == 0);
-}
-
-TEST_CASE(cliPlayRejectsInvalidProjectsBeforeOpeningADevice) {
-    const auto dir = tempDir();
-
-    // Valid core project but the instrument is not in the built-in synth table: fails in
-    // buildRenderSnapshot, before any audio device exists on either platform.
-    const auto unknownInstrumentPath = dir / "play_unknown_instrument.json";
-    {
-        daw::core::Project project = makeRenderExampleProject();
-        project.tracks[0].instrument = daw::core::Instrument{"missing.synth", "default"};
-        daw::io::ProjectJson::save(project, unknownInstrumentPath);
-    }
-    const auto invalidJsonPath = dir / "play_invalid_json.json";
-    writeText(invalidJsonPath, "{ not valid json");
-    const auto invalidProjectPath = dir / "play_invalid_project.json";
-    writeText(invalidProjectPath,
-              R"({"format":"daw.project","version":2,"ppq":960,"tracks":[]})");
-    const auto missingPath = dir / "play_missing_input.json";
-    std::filesystem::remove(missingPath);
-
-    struct Case {
-        const char* label;
-        std::filesystem::path input;
-    };
-    const Case cases[] = {
-        {"unknown instrument", unknownInstrumentPath},
-        {"invalid json", invalidJsonPath},
-        {"invalid project", invalidProjectPath},
-        {"missing input", missingPath},
-    };
-    for (const Case& testCase : cases) {
-        const CapturedOutput run =
-            runCliCapturingBoth({"daw_cli", "play", testCase.input.string()});
-        if (run.exitCode != 1) {
-            throw Failure(std::string("expected exit code 1 for: ") + testCase.label);
-        }
-        CHECK(run.stdoutText.empty());
-        CHECK(run.stderrText.rfind("error: ", 0) == 0);
-    }
-    const CapturedOutput instrumentRun =
-        runCliCapturingBoth({"daw_cli", "play", unknownInstrumentPath.string(), "--seconds", "1"});
-    CHECK(instrumentRun.exitCode == 1);
-    CHECK(instrumentRun.stdoutText.empty());
-    CHECK(instrumentRun.stderrText.find("unknown instrument") != std::string::npos);
-}
-
-#ifndef _WIN32
-TEST_CASE(cliPlayReportsUnavailableAudioDevice) {
-    const auto dir = tempDir();
-    const auto projectPath = dir / "play_no_device.json";
-    daw::io::ProjectJson::save(makeRenderExampleProject(), projectPath);
-
-    // Non-Windows has no audio backend: createDefaultAudioDevice throws after the
-    // snapshot is built, and the CLI reports it as a runtime error.
-    const CapturedOutput run =
-        runCliCapturingBoth({"daw_cli", "play", projectPath.string()});
-    CHECK(run.exitCode == 1);
-    CHECK(run.stdoutText.empty());
-    CHECK(run.stderrText.rfind("error: ", 0) == 0);
-    CHECK(run.stderrText.find("no audio backend") != std::string::npos);
-}
-#endif
-
-namespace {
-
-// docs/data-models.md 11.5 oracle project: 1 track, 1 clip, 2 notes, 0 control events.
-daw::core::Project makeSessionProject() {
-    daw::core::Project project;
-    project.tempoMap = {daw::core::TempoEvent{0, 500000}};
-    project.timeSignatures = {daw::core::TimeSignatureEvent{0, 4, 4}};
-    daw::core::Track track;
-    track.id = "t1";
-    track.name = "Piano";
-    daw::core::Clip clip;
-    clip.id = "c2";
-    clip.startTick = 0;
-    clip.lengthTicks = 480;
-    clip.notes = {
-        daw::core::Note{"n3", 60, 100, 0, 0, 240},
-        daw::core::Note{"n4", 64, 90, 0, 240, 120},
-    };
-    track.clips = {clip};
-    project.tracks = {track};
-    project.nextId = 5;
-    return project;
-}
-
-// Same shape as makeSessionProject() but with one gain automation lane on t1.
-daw::core::Project makeSessionAutomationProject() {
-    daw::core::Project project = makeSessionProject();
-    project.tracks[0].automation = {
-        daw::core::AutomationLane{"a6", "gain", {{0, 1.0}, {480, 0.5}}},
-    };
-    project.nextId = 7;
-    return project;
-}
-
-// docs/data-models.md 11.5 frozen help text, including the trailing newline.
-std::string frozenHelpText() {
-    return "commands:\n"
-           "  batch <commands.json>   apply one transaction\n"
-           "  undo | redo\n"
-           "  status\n"
-           "  notes <clipId>\n"
-           "  controls <clipId>\n"
-           "  automation <trackId>\n"
-           "  show\n"
-           "  play                    start realtime playback\n"
-           "  stop                    stop realtime playback\n"
-           "  loop <startTick> <endTick>   set loop region\n"
-           "  loop off                clear loop region\n"
-           "  loop                    print loop state\n"
-           "  metronome on|off        enable/disable metronome\n"
-           "  metronome               print metronome state\n"
-           "  save <project.json>\n"
-           "  help\n"
-           "  quit\n";
-}
-
-// A factory that must never be called by the editing/query commands: Q-3 has no
-// playback capability, so creating a device would be a bug.
-daw::cli::AudioDeviceFactory forbiddenFactory(int& calls) {
-    return [&calls]() -> std::unique_ptr<daw::platform::AudioDevice> {
-        ++calls;
-        throw std::runtime_error("unexpected device");
-    };
-}
-
-struct SessionRun {
-    int exitCode = -1;
-    std::string outText;
-    std::string errText;
-    int factoryCalls = 0;
-};
-
-SessionRun runSessionText(const daw::core::Project& project, const std::string& script) {
-    daw::core::Editor editor(project);
-    std::istringstream in(script);
-    std::ostringstream out;
-    std::ostringstream err;
-    SessionRun result;
-    result.exitCode = daw::cli::runSession(editor, in, out, err,
-                                           forbiddenFactory(result.factoryCalls));
-    result.outText = out.str();
-    result.errText = err.str();
-    return result;
-}
-
-std::vector<std::string> linesOf(const std::string& text) {
-    std::vector<std::string> lines;
-    if (!text.empty()) CHECK(text.back() == '\n');
-    std::istringstream in(text);
-    std::string line;
-    while (std::getline(in, line)) lines.push_back(line);
-    return lines;
-}
-
-}  // namespace
-
-TEST_CASE(cliSessionRunsFrozenOracleScript) {
-    const auto dir = tempDir();
-    const auto projectPath = dir / "session_oracle_in.json";
-    const auto validPath = dir / "session_oracle_valid.json";
-    const auto outPath = dir / "session_oracle_out.json";
-    const auto editOutPath = dir / "session_oracle_edit.json";
-    std::filesystem::remove(outPath);
-    std::filesystem::remove(editOutPath);
-    daw::io::ProjectJson::save(makeSessionProject(), projectPath);
-    writeText(validPath, R"({"schema":1,"baseVersion":0,"commands":[
-        {"op":"set_track_name","args":{"trackId":"t1","name":"Renamed"}}]})");
-
-    const std::string script = "status\n"
-                               "batch " + validPath.string() + "\n"
-                               "status\n"
-                               "undo\n"
-                               "status\n"
-                               "redo\n"
-                               "status\n"
-                               "save " + outPath.string() + "\n"
-                               "quit\n";
-    const SessionRun run = runSessionText(makeSessionProject(), script);
-    CHECK(run.exitCode == 0);
-    CHECK(run.errText.empty());
-    CHECK(run.factoryCalls == 0);
-    const std::string expected =
-        "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
-        "playback: inactive loop=off metronome=off\n"
-        "applied: tracks=1 notes=2 controlEvents=0 created=\n"
-        "version=1 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
-        "playback: inactive loop=off metronome=off\n"
-        "undo: ok\n"
-        "version=2 undoDepth=0 redoDepth=1 tracks=1 clips=1 notes=2 controlEvents=0\n"
-        "playback: inactive loop=off metronome=off\n"
-        "redo: ok\n"
-        "version=3 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
-        "playback: inactive loop=off metronome=off\n"
-        "saved: " + outPath.string() + "\n";
-    CHECK(run.outText == expected);
-    CHECK(linesOf(run.outText).size() == 12U);
-
-    // session save == edit output for the same batch.
-    const CapturedOutput edit = runCliCapturingBoth(
-        {"daw_cli", "edit", projectPath.string(), validPath.string(), editOutPath.string()});
-    CHECK(edit.exitCode == 0);
-    CHECK(std::filesystem::exists(outPath));
-    CHECK(readText(outPath) == readText(editOutPath));
-    CHECK(daw::io::ProjectJson::load(outPath).tracks[0].name == "Renamed");
-}
-
-TEST_CASE(cliSessionRejectsStaleBaseVersion) {
-    const auto dir = tempDir();
-    const auto validPath = dir / "session_stale_valid.json";
-    const auto stalePath = dir / "session_stale_old.json";
-    writeText(validPath, R"({"schema":1,"baseVersion":0,"commands":[
-        {"op":"set_track_name","args":{"trackId":"t1","name":"First"}}]})");
-    writeText(stalePath, R"({"schema":1,"baseVersion":0,"commands":[
-        {"op":"set_track_name","args":{"trackId":"t1","name":"Stale"}}]})");
-
-    const SessionRun run = runSessionText(makeSessionProject(),
-                                          "batch " + validPath.string() + "\n"
-                                          "batch " + stalePath.string() + "\n"
-                                          "status\n");
-    CHECK(run.exitCode == 0);
-    CHECK(run.factoryCalls == 0);
-    CHECK(run.outText ==
-          "applied: tracks=1 notes=2 controlEvents=0 created=\n"
-          "version=1 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
-          "playback: inactive loop=off metronome=off\n");
-    CHECK(run.errText == "error: baseVersion 0 does not match current version 1\n");
-}
-
-TEST_CASE(cliSessionErrorsKeepSessionAlive) {
-    const auto dir = tempDir();
-    const auto validPath = dir / "session_errors_valid.json";
-    const auto badJsonPath = dir / "session_errors_bad.json";
-    const auto unknownOpPath = dir / "session_errors_op.json";
-    const auto midFailPath = dir / "session_errors_mid.json";
-    const auto missingPath = dir / "session_errors_missing.json";
-    std::filesystem::remove(missingPath);
-    writeText(validPath, R"({"schema":1,"baseVersion":0,"commands":[
-        {"op":"set_track_name","args":{"trackId":"t1","name":"Toward"}}]})");
-    writeText(badJsonPath, R"({"schema":1,"baseVersion":0,"commands":[)");
-    writeText(unknownOpPath, R"({"schema":1,"baseVersion":0,"commands":[{"op":"bogus","args":{}}]})");
-    writeText(midFailPath, R"({"schema":1,"baseVersion":0,"commands":[
-        {"op":"add_track","args":{"name":"First"}},
-        {"op":"set_track_gain","args":{"trackId":"t999","value":0.5}}]})");
-
-    const std::string script = "bogus\n"
-                               "bogus arg\n"
-                               "batch\n"
-                               "batch " + badJsonPath.string() + "\n"
-                               "batch " + unknownOpPath.string() + "\n"
-                               "batch " + midFailPath.string() + "\n"
-                               "batch " + missingPath.string() + "\n"
-                               "undo\n"
-                               "redo\n"
-                               "notes\n"
-                               "controls\n"
-                               "automation\n"
-                               "save\n"
-                               "play\n"
-                               "stop\n"
-                               "loop 0 1920\n"
-                               "loop off\n"
-                               "loop\n"
-                               "metronome on\n"
-                               "metronome\n"
-                               "status\n";
-    const SessionRun run = runSessionText(makeSessionProject(), script);
-    CHECK(run.exitCode == 0);
-    CHECK(run.factoryCalls == 0);
-    CHECK(run.outText ==
-          "undo: nothing to undo\n"
-          "redo: nothing to redo\n"
-          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
-          "playback: inactive loop=off metronome=off\n");
-    const std::vector<std::string> errLines = linesOf(run.errText);
-    CHECK(errLines.size() == 18U);
-    CHECK(errLines[0] == "error: unknown command: bogus");
-    CHECK(errLines[1] == "error: unknown command: bogus");
-    CHECK(errLines[2] == "error: batch requires a commands file");
-    CHECK(errLines[3].rfind("error: Command JSON: ", 0) == 0);
-    CHECK(errLines[4].rfind("error: Command JSON: ", 0) == 0);
-    CHECK(errLines[5].rfind("error: track 't999' does not exist", 0) == 0);
-    CHECK(errLines[6].rfind("error: Command JSON: ", 0) == 0);
-    CHECK(errLines[7] == "error: notes requires a clip id");
-    CHECK(errLines[8] == "error: controls requires a clip id");
-    CHECK(errLines[9] == "error: automation requires a track id");
-    CHECK(errLines[10] == "error: save requires a path");
-    CHECK(errLines[11] == "error: unknown command: play");
-    CHECK(errLines[12] == "error: unknown command: stop");
-    CHECK(errLines[13] == "error: unknown command: loop");
-    CHECK(errLines[14] == "error: unknown command: loop");
-    CHECK(errLines[15] == "error: unknown command: loop");
-    CHECK(errLines[16] == "error: unknown command: metronome");
-    CHECK(errLines[17] == "error: unknown command: metronome");
-}
-
-TEST_CASE(cliSessionQueriesMatchTopLevelCommands) {
-    const auto dir = tempDir();
-    const auto projectPath = dir / "session_queries.json";
-    daw::io::ProjectJson::save(makeSessionAutomationProject(), projectPath);
-
-    const SessionRun run = runSessionText(makeSessionAutomationProject(),
-                                          "show\n"
-                                          "notes c2\n"
-                                          "controls c2\n"
-                                          "automation t1\n"
-                                          "notes c999\n"
-                                          "controls c999\n"
-                                          "automation t999\n"
-                                          "notes c2 extra\n");
-    CHECK(run.exitCode == 0);
-    CHECK(run.factoryCalls == 0);
-    const std::vector<std::string> outLines = linesOf(run.outText);
-    CHECK(outLines.size() == 4U);
-
-    const CapturedOutput topShow = runCliCapturingBoth({"daw_cli", "show", projectPath.string()});
-    const CapturedOutput topNotes =
-        runCliCapturingBoth({"daw_cli", "notes", projectPath.string(), "c2"});
-    const CapturedOutput topControls =
-        runCliCapturingBoth({"daw_cli", "controls", projectPath.string(), "c2"});
-    CHECK(topShow.exitCode == 0);
-    CHECK(topNotes.exitCode == 0);
-    CHECK(topControls.exitCode == 0);
-    CHECK(outLines[0] + "\n" == topShow.stdoutText);
-    CHECK(outLines[1] + "\n" == topNotes.stdoutText);
-    CHECK(outLines[2] + "\n" == topControls.stdoutText);
-    const auto lanes = daw::core::automationOfTrack(makeSessionAutomationProject(), "t1");
-    CHECK(lanes.has_value());
-    CHECK(outLines[3] + "\n" == daw::io::QueryJson::automation(*lanes) + "\n");
-    CHECK(outLines[3] ==
-          "[{\"id\":\"a6\",\"parameter\":\"gain\",\"points\":[{\"tick\":0,\"value\":1.0},"
-          "{\"tick\":480,\"value\":0.5}]}]");
-
-    CHECK(run.errText ==
-          "error: clip 'c999' does not exist\n"
-          "error: clip 'c999' does not exist\n"
-          "error: track 't999' does not exist\n"
-          "error: clip 'c2 extra' does not exist\n");
-}
-
-TEST_CASE(cliSessionLineParsingHandlesQuotesAndWhitespace) {
-    const auto dir = tempDir() / "session dir with spaces";
-    std::filesystem::create_directories(dir);
-    const auto quotedOut = dir / "quoted out.json";
-    const auto bareOut = dir / "bare out.json";
-    const auto singleQuotedOut = dir / "single out.json";
-    const auto validPath = dir / "commands file.json";
-    std::filesystem::remove(quotedOut);
-    std::filesystem::remove(bareOut);
-    std::filesystem::remove(singleQuotedOut);
-    writeText(validPath, R"({"schema":1,"baseVersion":0,"commands":[
-        {"op":"set_track_name","args":{"trackId":"t1","name":"Spaced"}}]})");
-
-    const std::string script =
-        "\n"
-        "   \t  \n"
-        "\tstatus\tignored trailing args  \r\n"
-        "batch \"" + validPath.string() + "\"\r\n"
-        "show extra\n"
-        "save '" + singleQuotedOut.string() + "'\n"
-        "save \"" + quotedOut.string() + "\"\n"
-        "save " + bareOut.string() + "\n"
-        "exit\n"
-        "status\n";
-    const SessionRun run = runSessionText(makeSessionProject(), script);
-    CHECK(run.exitCode == 0);
-    CHECK(run.errText.empty());
-    CHECK(run.factoryCalls == 0);
-    CHECK(run.outText ==
-          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
-          "playback: inactive loop=off metronome=off\n"
-          "applied: tracks=1 notes=2 controlEvents=0 created=\n"
-          "ppq=960 tracks=1 clips=1 notes=2 controlEvents=0\n"
-          "saved: " + singleQuotedOut.string() + "\n"
-          "saved: " + quotedOut.string() + "\n"
-          "saved: " + bareOut.string() + "\n");
-    for (const auto& path : {singleQuotedOut, quotedOut, bareOut}) {
-        CHECK(std::filesystem::exists(path));
-        CHECK(daw::io::ProjectJson::load(path).tracks[0].name == "Spaced");
-    }
-
-    // EOF without quit/exit also ends the session with exit code 0.
-    const SessionRun eofRun = runSessionText(makeSessionProject(), "undo\n");
-    CHECK(eofRun.exitCode == 0);
-    CHECK(eofRun.outText == "undo: nothing to undo\n");
-    CHECK(eofRun.errText.empty());
-}
-
-TEST_CASE(cliSessionHelpMatchesFrozenText) {
-    const SessionRun run = runSessionText(makeSessionProject(), "help\nquit\n");
-    CHECK(run.exitCode == 0);
-    CHECK(run.errText.empty());
-    CHECK(run.factoryCalls == 0);
-    CHECK(run.outText == frozenHelpText());
-
-    // Extra argument on help is ignored and help is a single multi-line output.
-    const SessionRun extra = runSessionText(makeSessionProject(), "help extra args\n");
-    CHECK(extra.exitCode == 0);
-    CHECK(extra.errText.empty());
-    CHECK(extra.outText == frozenHelpText());
-}
-
-TEST_CASE(cliSessionUsageErrorsAndMigrationNotice) {
-    const CapturedRun noArgs = runCliCapturingStderr({"daw_cli", "session"});
-    CHECK(noArgs.exitCode == 2);
-    CHECK(noArgs.stderrText.find("daw_cli session <project.json>") != std::string::npos);
-
-    const CapturedRun tooMany =
-        runCliCapturingStderr({"daw_cli", "session", "a.json", "extra"});
-    CHECK(tooMany.exitCode == 2);
-    CHECK(tooMany.stderrText.find("daw_cli session <project.json>") != std::string::npos);
-
-    const auto dir = tempDir();
-    const auto v1Path = dir / "session_v1.json";
-    writeText(v1Path, v1ProjectText());
-
-    std::istringstream script("show\nquit\n");
-    std::ostringstream out;
-    std::ostringstream err;
-    std::streambuf* originalIn = std::cin.rdbuf(script.rdbuf());
-    std::streambuf* originalOut = std::cout.rdbuf(out.rdbuf());
-    std::streambuf* originalErr = std::cerr.rdbuf(err.rdbuf());
-    int exitCode = -1;
-    try {
-        exitCode = runCli({"daw_cli", "session", v1Path.string()});
-    } catch (...) {
-        std::cin.rdbuf(originalIn);
-        std::cout.rdbuf(originalOut);
-        std::cerr.rdbuf(originalErr);
-        throw;
-    }
-    std::cin.rdbuf(originalIn);
-    std::cout.rdbuf(originalOut);
-    std::cerr.rdbuf(originalErr);
-    CHECK(exitCode == 0);
-    CHECK(err.str() == kMigrationNotice);
-    CHECK(out.str() == "ppq=960 tracks=1 clips=1 notes=1 controlEvents=0\n");
-}
+// docs/data-models.md 11.5 oracle project: 1 track, 1 clip, 2 notes, 0 control events.
+daw::core::Project makeSessionProject() {
+    daw::core::Project project;
+    project.tempoMap = {daw::core::TempoEvent{0, 500000}};
+    project.timeSignatures = {daw::core::TimeSignatureEvent{0, 4, 4}};
+    daw::core::Track track;
+    track.id = "t1";
+    track.name = "Piano";
+    daw::core::Clip clip;
+    clip.id = "c2";
+    clip.startTick = 0;
+    clip.lengthTicks = 480;
+    clip.notes = {
+        daw::core::Note{"n3", 60, 100, 0, 0, 240},
+        daw::core::Note{"n4", 64, 90, 0, 240, 120},
+    };
+    track.clips = {clip};
+    project.tracks = {track};
+    project.nextId = 5;
+    return project;
+}
+
+// Same shape as makeSessionProject() but with one gain automation lane on t1.
+daw::core::Project makeSessionAutomationProject() {
+    daw::core::Project project = makeSessionProject();
+    project.tracks[0].automation = {
+        daw::core::AutomationLane{"a6", "gain", {{0, 1.0}, {480, 0.5}}},
+    };
+    project.nextId = 7;
+    return project;
+}
+
+// docs/data-models.md 11.5 frozen help text, including the trailing newline.
+std::string frozenHelpText() {
+    return "commands:\n"
+           "  batch <commands.json>   apply one transaction\n"
+           "  undo | redo\n"
+           "  status\n"
+           "  notes <clipId>\n"
+           "  controls <clipId>\n"
+           "  automation <trackId>\n"
+           "  show\n"
+           "  play                    start realtime playback\n"
+           "  stop                    stop realtime playback\n"
+           "  loop <startTick> <endTick>   set loop region\n"
+           "  loop off                clear loop region\n"
+           "  loop                    print loop state\n"
+           "  metronome on|off        enable/disable metronome\n"
+           "  metronome               print metronome state\n"
+           "  save <project.json>\n"
+           "  help\n"
+           "  quit\n";
+}
+
+// A factory that must never be called by the editing/query commands: Q-3 has no
+// playback capability, so creating a device would be a bug.
+daw::cli::AudioDeviceFactory forbiddenFactory(int& calls) {
+    return [&calls]() -> std::unique_ptr<daw::platform::AudioDevice> {
+        ++calls;
+        throw std::runtime_error("unexpected device");
+    };
+}
+
+struct SessionRun {
+    int exitCode = -1;
+    std::string outText;
+    std::string errText;
+    int factoryCalls = 0;
+};
+
+SessionRun runSessionText(const daw::core::Project& project, const std::string& script) {
+    daw::core::Editor editor(project);
+    std::istringstream in(script);
+    std::ostringstream out;
+    std::ostringstream err;
+    SessionRun result;
+    result.exitCode = daw::cli::runSession(editor, in, out, err,
+                                           forbiddenFactory(result.factoryCalls));
+    result.outText = out.str();
+    result.errText = err.str();
+    return result;
+}
+
+std::vector<std::string> linesOf(const std::string& text) {
+    std::vector<std::string> lines;
+    if (!text.empty()) CHECK(text.back() == '\n');
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) lines.push_back(line);
+    return lines;
+}
+
+}  // namespace
+
+TEST_CASE(cliSessionRunsFrozenOracleScript) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "session_oracle_in.json";
+    const auto validPath = dir / "session_oracle_valid.json";
+    const auto outPath = dir / "session_oracle_out.json";
+    const auto editOutPath = dir / "session_oracle_edit.json";
+    std::filesystem::remove(outPath);
+    std::filesystem::remove(editOutPath);
+    daw::io::ProjectJson::save(makeSessionProject(), projectPath);
+    writeText(validPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"set_track_name","args":{"trackId":"t1","name":"Renamed"}}]})");
+
+    const std::string script = "status\n"
+                               "batch " + validPath.string() + "\n"
+                               "status\n"
+                               "undo\n"
+                               "status\n"
+                               "redo\n"
+                               "status\n"
+                               "save " + outPath.string() + "\n"
+                               "quit\n";
+    const SessionRun run = runSessionText(makeSessionProject(), script);
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(run.factoryCalls == 0);
+    const std::string expected =
+        "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
+        "playback: inactive loop=off metronome=off\n"
+        "applied: tracks=1 notes=2 controlEvents=0 created=\n"
+        "version=1 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
+        "playback: inactive loop=off metronome=off\n"
+        "undo: ok\n"
+        "version=2 undoDepth=0 redoDepth=1 tracks=1 clips=1 notes=2 controlEvents=0\n"
+        "playback: inactive loop=off metronome=off\n"
+        "redo: ok\n"
+        "version=3 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
+        "playback: inactive loop=off metronome=off\n"
+        "saved: " + outPath.string() + "\n";
+    CHECK(run.outText == expected);
+    CHECK(linesOf(run.outText).size() == 12U);
+
+    // session save == edit output for the same batch.
+    const CapturedOutput edit = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), validPath.string(), editOutPath.string()});
+    CHECK(edit.exitCode == 0);
+    CHECK(std::filesystem::exists(outPath));
+    CHECK(readText(outPath) == readText(editOutPath));
+    CHECK(daw::io::ProjectJson::load(outPath).tracks[0].name == "Renamed");
+}
+
+TEST_CASE(cliSessionRejectsStaleBaseVersion) {
+    const auto dir = tempDir();
+    const auto validPath = dir / "session_stale_valid.json";
+    const auto stalePath = dir / "session_stale_old.json";
+    writeText(validPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"set_track_name","args":{"trackId":"t1","name":"First"}}]})");
+    writeText(stalePath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"set_track_name","args":{"trackId":"t1","name":"Stale"}}]})");
+
+    const SessionRun run = runSessionText(makeSessionProject(),
+                                          "batch " + validPath.string() + "\n"
+                                          "batch " + stalePath.string() + "\n"
+                                          "status\n");
+    CHECK(run.exitCode == 0);
+    CHECK(run.factoryCalls == 0);
+    CHECK(run.outText ==
+          "applied: tracks=1 notes=2 controlEvents=0 created=\n"
+          "version=1 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
+          "playback: inactive loop=off metronome=off\n");
+    CHECK(run.errText == "error: baseVersion 0 does not match current version 1\n");
+}
+
+TEST_CASE(cliSessionErrorsKeepSessionAlive) {
+    const auto dir = tempDir();
+    const auto validPath = dir / "session_errors_valid.json";
+    const auto badJsonPath = dir / "session_errors_bad.json";
+    const auto unknownOpPath = dir / "session_errors_op.json";
+    const auto midFailPath = dir / "session_errors_mid.json";
+    const auto missingPath = dir / "session_errors_missing.json";
+    std::filesystem::remove(missingPath);
+    writeText(validPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"set_track_name","args":{"trackId":"t1","name":"Toward"}}]})");
+    writeText(badJsonPath, R"({"schema":1,"baseVersion":0,"commands":[)");
+    writeText(unknownOpPath, R"({"schema":1,"baseVersion":0,"commands":[{"op":"bogus","args":{}}]})");
+    writeText(midFailPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"add_track","args":{"name":"First"}},
+        {"op":"set_track_gain","args":{"trackId":"t999","value":0.5}}]})");
+
+    const std::string script = "bogus\n"
+                               "bogus arg\n"
+                               "batch\n"
+                               "batch " + badJsonPath.string() + "\n"
+                               "batch " + unknownOpPath.string() + "\n"
+                               "batch " + midFailPath.string() + "\n"
+                               "batch " + missingPath.string() + "\n"
+                               "undo\n"
+                               "redo\n"
+                               "notes\n"
+                               "controls\n"
+                               "automation\n"
+                               "save\n"
+                               "play\n"
+                               "stop\n"
+                               "loop 0 1920\n"
+                               "loop off\n"
+                               "loop\n"
+                               "metronome on\n"
+                               "metronome\n"
+                               "status\n";
+    const SessionRun run = runSessionText(makeSessionProject(), script);
+    CHECK(run.exitCode == 0);
+    CHECK(run.factoryCalls == 0);
+    CHECK(run.outText ==
+          "undo: nothing to undo\n"
+          "redo: nothing to redo\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
+          "playback: inactive loop=off metronome=off\n");
+    const std::vector<std::string> errLines = linesOf(run.errText);
+    CHECK(errLines.size() == 18U);
+    CHECK(errLines[0] == "error: unknown command: bogus");
+    CHECK(errLines[1] == "error: unknown command: bogus");
+    CHECK(errLines[2] == "error: batch requires a commands file");
+    CHECK(errLines[3].rfind("error: Command JSON: ", 0) == 0);
+    CHECK(errLines[4].rfind("error: Command JSON: ", 0) == 0);
+    CHECK(errLines[5].rfind("error: track 't999' does not exist", 0) == 0);
+    CHECK(errLines[6].rfind("error: Command JSON: ", 0) == 0);
+    CHECK(errLines[7] == "error: notes requires a clip id");
+    CHECK(errLines[8] == "error: controls requires a clip id");
+    CHECK(errLines[9] == "error: automation requires a track id");
+    CHECK(errLines[10] == "error: save requires a path");
+    CHECK(errLines[11] == "error: unknown command: play");
+    CHECK(errLines[12] == "error: unknown command: stop");
+    CHECK(errLines[13] == "error: unknown command: loop");
+    CHECK(errLines[14] == "error: unknown command: loop");
+    CHECK(errLines[15] == "error: unknown command: loop");
+    CHECK(errLines[16] == "error: unknown command: metronome");
+    CHECK(errLines[17] == "error: unknown command: metronome");
+}
+
+TEST_CASE(cliSessionQueriesMatchTopLevelCommands) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "session_queries.json";
+    daw::io::ProjectJson::save(makeSessionAutomationProject(), projectPath);
+
+    const SessionRun run = runSessionText(makeSessionAutomationProject(),
+                                          "show\n"
+                                          "notes c2\n"
+                                          "controls c2\n"
+                                          "automation t1\n"
+                                          "notes c999\n"
+                                          "controls c999\n"
+                                          "automation t999\n"
+                                          "notes c2 extra\n");
+    CHECK(run.exitCode == 0);
+    CHECK(run.factoryCalls == 0);
+    const std::vector<std::string> outLines = linesOf(run.outText);
+    CHECK(outLines.size() == 4U);
+
+    const CapturedOutput topShow = runCliCapturingBoth({"daw_cli", "show", projectPath.string()});
+    const CapturedOutput topNotes =
+        runCliCapturingBoth({"daw_cli", "notes", projectPath.string(), "c2"});
+    const CapturedOutput topControls =
+        runCliCapturingBoth({"daw_cli", "controls", projectPath.string(), "c2"});
+    CHECK(topShow.exitCode == 0);
+    CHECK(topNotes.exitCode == 0);
+    CHECK(topControls.exitCode == 0);
+    CHECK(outLines[0] + "\n" == topShow.stdoutText);
+    CHECK(outLines[1] + "\n" == topNotes.stdoutText);
+    CHECK(outLines[2] + "\n" == topControls.stdoutText);
+    const auto lanes = daw::core::automationOfTrack(makeSessionAutomationProject(), "t1");
+    CHECK(lanes.has_value());
+    CHECK(outLines[3] + "\n" == daw::io::QueryJson::automation(*lanes) + "\n");
+    CHECK(outLines[3] ==
+          "[{\"id\":\"a6\",\"parameter\":\"gain\",\"points\":[{\"tick\":0,\"value\":1.0},"
+          "{\"tick\":480,\"value\":0.5}]}]");
+
+    CHECK(run.errText ==
+          "error: clip 'c999' does not exist\n"
+          "error: clip 'c999' does not exist\n"
+          "error: track 't999' does not exist\n"
+          "error: clip 'c2 extra' does not exist\n");
+}
+
+TEST_CASE(cliSessionLineParsingHandlesQuotesAndWhitespace) {
+    const auto dir = tempDir() / "session dir with spaces";
+    std::filesystem::create_directories(dir);
+    const auto quotedOut = dir / "quoted out.json";
+    const auto bareOut = dir / "bare out.json";
+    const auto singleQuotedOut = dir / "single out.json";
+    const auto validPath = dir / "commands file.json";
+    std::filesystem::remove(quotedOut);
+    std::filesystem::remove(bareOut);
+    std::filesystem::remove(singleQuotedOut);
+    writeText(validPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"set_track_name","args":{"trackId":"t1","name":"Spaced"}}]})");
+
+    const std::string script =
+        "\n"
+        "   \t  \n"
+        "\tstatus\tignored trailing args  \r\n"
+        "batch \"" + validPath.string() + "\"\r\n"
+        "show extra\n"
+        "save '" + singleQuotedOut.string() + "'\n"
+        "save \"" + quotedOut.string() + "\"\n"
+        "save " + bareOut.string() + "\n"
+        "exit\n"
+        "status\n";
+    const SessionRun run = runSessionText(makeSessionProject(), script);
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(run.factoryCalls == 0);
+    CHECK(run.outText ==
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
+          "playback: inactive loop=off metronome=off\n"
+          "applied: tracks=1 notes=2 controlEvents=0 created=\n"
+          "ppq=960 tracks=1 clips=1 notes=2 controlEvents=0\n"
+          "saved: " + singleQuotedOut.string() + "\n"
+          "saved: " + quotedOut.string() + "\n"
+          "saved: " + bareOut.string() + "\n");
+    for (const auto& path : {singleQuotedOut, quotedOut, bareOut}) {
+        CHECK(std::filesystem::exists(path));
+        CHECK(daw::io::ProjectJson::load(path).tracks[0].name == "Spaced");
+    }
+
+    // EOF without quit/exit also ends the session with exit code 0.
+    const SessionRun eofRun = runSessionText(makeSessionProject(), "undo\n");
+    CHECK(eofRun.exitCode == 0);
+    CHECK(eofRun.outText == "undo: nothing to undo\n");
+    CHECK(eofRun.errText.empty());
+}
+
+TEST_CASE(cliSessionHelpMatchesFrozenText) {
+    const SessionRun run = runSessionText(makeSessionProject(), "help\nquit\n");
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(run.factoryCalls == 0);
+    CHECK(run.outText == frozenHelpText());
+
+    // Extra argument on help is ignored and help is a single multi-line output.
+    const SessionRun extra = runSessionText(makeSessionProject(), "help extra args\n");
+    CHECK(extra.exitCode == 0);
+    CHECK(extra.errText.empty());
+    CHECK(extra.outText == frozenHelpText());
+}
+
+TEST_CASE(cliSessionUsageErrorsAndMigrationNotice) {
+    const CapturedRun noArgs = runCliCapturingStderr({"daw_cli", "session"});
+    CHECK(noArgs.exitCode == 2);
+    CHECK(noArgs.stderrText.find("daw_cli session <project.json>") != std::string::npos);
+
+    const CapturedRun tooMany =
+        runCliCapturingStderr({"daw_cli", "session", "a.json", "extra"});
+    CHECK(tooMany.exitCode == 2);
+    CHECK(tooMany.stderrText.find("daw_cli session <project.json>") != std::string::npos);
+
+    const auto dir = tempDir();
+    const auto v1Path = dir / "session_v1.json";
+    writeText(v1Path, v1ProjectText());
+
+    std::istringstream script("show\nquit\n");
+    std::ostringstream out;
+    std::ostringstream err;
+    std::streambuf* originalIn = std::cin.rdbuf(script.rdbuf());
+    std::streambuf* originalOut = std::cout.rdbuf(out.rdbuf());
+    std::streambuf* originalErr = std::cerr.rdbuf(err.rdbuf());
+    int exitCode = -1;
+    try {
+        exitCode = runCli({"daw_cli", "session", v1Path.string()});
+    } catch (...) {
+        std::cin.rdbuf(originalIn);
+        std::cout.rdbuf(originalOut);
+        std::cerr.rdbuf(originalErr);
+        throw;
+    }
+    std::cin.rdbuf(originalIn);
+    std::cout.rdbuf(originalOut);
+    std::cerr.rdbuf(originalErr);
+    CHECK(exitCode == 0);
+    CHECK(err.str() == kMigrationNotice);
+    CHECK(out.str() == "ppq=960 tracks=1 clips=1 notes=1 controlEvents=0\n");
+}

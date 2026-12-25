@@ -23,6 +23,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -115,6 +116,8 @@ void printUsage(std::ostream& out) {
         << "  daw_cli controls <project.json> <clipId>\n"
         << "  daw_cli render <project.json> <out.wav>\n"
         << "  daw_cli play <project.json> [--seconds N]\n"
+        << "  daw_cli query <project.json> <query.json>\n"
+        << "  daw_cli automation <project.json> <trackId>\n"
         << "  daw_cli session <project.json>\n";
 }
 
@@ -234,6 +237,27 @@ int printControls(const std::filesystem::path& inPath, const std::string& clipId
     const auto events = daw::core::controlEventsOfClip(project, clipId);
     if (!events) throw std::runtime_error("clip '" + clipId + "' does not exist");
     std::cout << daw::io::QueryJson::controlEvents(*events) << '\n';
+    return 0;
+}
+
+// Reads a daw.query file and prints its result array. The project is loaded first so a
+// v1 migration notice is emitted even when the query file cannot be opened (docs/data-models.md
+// 11.4); the open failure has no JSON prefix because the file is not a project or command file.
+int runQueryFile(const std::filesystem::path& inPath, const std::filesystem::path& queryPath) {
+    const daw::core::Project project = loadProject(inPath);
+    std::ifstream input(queryPath, std::ios::binary);
+    if (!input) throw std::runtime_error("cannot open file: " + pathToUtf8(queryPath));
+    const std::string text((std::istreambuf_iterator<char>(input)),
+                           std::istreambuf_iterator<char>());
+    std::cout << daw::io::QueryJson::run(project, text) << '\n';
+    return 0;
+}
+
+int printAutomation(const std::filesystem::path& inPath, const std::string& trackId) {
+    const daw::core::Project project = loadProject(inPath);
+    const auto lanes = daw::core::automationOfTrack(project, trackId);
+    if (!lanes) throw std::runtime_error("track '" + trackId + "' does not exist");
+    std::cout << daw::io::QueryJson::automation(*lanes) << '\n';
     return 0;
 }
 
@@ -518,7 +542,8 @@ int run(int argc, char** argv) {
     const std::string& command = args[1];
     const bool known = command == "midi2json" || command == "json2midi" || command == "edit" ||
                        command == "show" || command == "notes" || command == "controls" ||
-                       command == "render" || command == "play" || command == "session";
+                       command == "render" || command == "play" || command == "query" ||
+                       command == "automation" || command == "session";
     if (!known) {
         std::cerr << "unknown command: " << command << '\n';
         printUsage(std::cerr);
@@ -566,6 +591,12 @@ int run(int argc, char** argv) {
         }
         if (command == "play") {
             return playProject(playOptions);
+        }
+        if (command == "query") {
+            return runQueryFile(pathFromUtf8(args[2]), pathFromUtf8(args[3]));
+        }
+        if (command == "automation") {
+            return printAutomation(pathFromUtf8(args[2]), args[3]);
         }
         if (command == "session") {
             daw::core::Editor editor(loadProject(pathFromUtf8(args[2])));

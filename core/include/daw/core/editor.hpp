@@ -27,6 +27,9 @@ public:
     bool canUndo() const { return !undo_.empty(); }
     bool canRedo() const { return !redo_.empty(); }
     std::size_t undoLimit() const { return undoLimit_; }
+    // Stack depths for the session status line (docs/data-models.md 11.5).
+    std::size_t undoDepth() const { return undo_.size(); }
+    std::size_t redoDepth() const { return redo_.size(); }
 
     // Runs commands as one transaction. baseVersion must equal version(), otherwise
     // CommandError is thrown before anything runs. Any command failure (CommandError or

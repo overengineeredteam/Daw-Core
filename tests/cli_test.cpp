@@ -3,16 +3,23 @@
 #include "test_framework.hpp"
 
 #include "daw/core/document.hpp"
+#include "daw/core/editor.hpp"
+#include "daw/core/query.hpp"
 #include "daw/io/project_json.hpp"
+#include "daw/io/query_json.hpp"
 #include "daw/io/smf_reader.hpp"
+#include "daw/platform/audio_device.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -852,3 +859,381 @@ TEST_CASE(cliPlayReportsUnavailableAudioDevice) {
     CHECK(run.stderrText.find("no audio backend") != std::string::npos);
 }
 #endif
+
+namespace {
+
+// docs/data-models.md 11.5 oracle project: 1 track, 1 clip, 2 notes, 0 control events.
+daw::core::Project makeSessionProject() {
+    daw::core::Project project;
+    project.tempoMap = {daw::core::TempoEvent{0, 500000}};
+    project.timeSignatures = {daw::core::TimeSignatureEvent{0, 4, 4}};
+    daw::core::Track track;
+    track.id = "t1";
+    track.name = "Piano";
+    daw::core::Clip clip;
+    clip.id = "c2";
+    clip.startTick = 0;
+    clip.lengthTicks = 480;
+    clip.notes = {
+        daw::core::Note{"n3", 60, 100, 0, 0, 240},
+        daw::core::Note{"n4", 64, 90, 0, 240, 120},
+    };
+    track.clips = {clip};
+    project.tracks = {track};
+    project.nextId = 5;
+    return project;
+}
+
+// Same shape as makeSessionProject() but with one gain automation lane on t1.
+daw::core::Project makeSessionAutomationProject() {
+    daw::core::Project project = makeSessionProject();
+    project.tracks[0].automation = {
+        daw::core::AutomationLane{"a6", "gain", {{0, 1.0}, {480, 0.5}}},
+    };
+    project.nextId = 7;
+    return project;
+}
+
+// docs/data-models.md 11.5 frozen help text, including the trailing newline.
+std::string frozenHelpText() {
+    return "commands:\n"
+           "  batch <commands.json>   apply one transaction\n"
+           "  undo | redo\n"
+           "  status\n"
+           "  notes <clipId>\n"
+           "  controls <clipId>\n"
+           "  automation <trackId>\n"
+           "  show\n"
+           "  play                    start realtime playback\n"
+           "  stop                    stop realtime playback\n"
+           "  loop <startTick> <endTick>   set loop region\n"
+           "  loop off                clear loop region\n"
+           "  loop                    print loop state\n"
+           "  metronome on|off        enable/disable metronome\n"
+           "  metronome               print metronome state\n"
+           "  save <project.json>\n"
+           "  help\n"
+           "  quit\n";
+}
+
+// A factory that must never be called by the editing/query commands: Q-3 has no
+// playback capability, so creating a device would be a bug.
+daw::cli::AudioDeviceFactory forbiddenFactory(int& calls) {
+    return [&calls]() -> std::unique_ptr<daw::platform::AudioDevice> {
+        ++calls;
+        throw std::runtime_error("unexpected device");
+    };
+}
+
+struct SessionRun {
+    int exitCode = -1;
+    std::string outText;
+    std::string errText;
+    int factoryCalls = 0;
+};
+
+SessionRun runSessionText(const daw::core::Project& project, const std::string& script) {
+    daw::core::Editor editor(project);
+    std::istringstream in(script);
+    std::ostringstream out;
+    std::ostringstream err;
+    SessionRun result;
+    result.exitCode = daw::cli::runSession(editor, in, out, err,
+                                           forbiddenFactory(result.factoryCalls));
+    result.outText = out.str();
+    result.errText = err.str();
+    return result;
+}
+
+std::vector<std::string> linesOf(const std::string& text) {
+    std::vector<std::string> lines;
+    if (!text.empty()) CHECK(text.back() == '\n');
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) lines.push_back(line);
+    return lines;
+}
+
+}  // namespace
+
+TEST_CASE(cliSessionRunsFrozenOracleScript) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "session_oracle_in.json";
+    const auto validPath = dir / "session_oracle_valid.json";
+    const auto outPath = dir / "session_oracle_out.json";
+    const auto editOutPath = dir / "session_oracle_edit.json";
+    std::filesystem::remove(outPath);
+    std::filesystem::remove(editOutPath);
+    daw::io::ProjectJson::save(makeSessionProject(), projectPath);
+    writeText(validPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"set_track_name","args":{"trackId":"t1","name":"Renamed"}}]})");
+
+    const std::string script = "status\n"
+                               "batch " + validPath.string() + "\n"
+                               "status\n"
+                               "undo\n"
+                               "status\n"
+                               "redo\n"
+                               "status\n"
+                               "save " + outPath.string() + "\n"
+                               "quit\n";
+    const SessionRun run = runSessionText(makeSessionProject(), script);
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(run.factoryCalls == 0);
+    const std::string expected =
+        "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
+        "playback: inactive loop=off metronome=off\n"
+        "applied: tracks=1 notes=2 controlEvents=0 created=\n"
+        "version=1 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
+        "playback: inactive loop=off metronome=off\n"
+        "undo: ok\n"
+        "version=2 undoDepth=0 redoDepth=1 tracks=1 clips=1 notes=2 controlEvents=0\n"
+        "playback: inactive loop=off metronome=off\n"
+        "redo: ok\n"
+        "version=3 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
+        "playback: inactive loop=off metronome=off\n"
+        "saved: " + outPath.string() + "\n";
+    CHECK(run.outText == expected);
+    CHECK(linesOf(run.outText).size() == 12U);
+
+    // session save == edit output for the same batch.
+    const CapturedOutput edit = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), validPath.string(), editOutPath.string()});
+    CHECK(edit.exitCode == 0);
+    CHECK(std::filesystem::exists(outPath));
+    CHECK(readText(outPath) == readText(editOutPath));
+    CHECK(daw::io::ProjectJson::load(outPath).tracks[0].name == "Renamed");
+}
+
+TEST_CASE(cliSessionRejectsStaleBaseVersion) {
+    const auto dir = tempDir();
+    const auto validPath = dir / "session_stale_valid.json";
+    const auto stalePath = dir / "session_stale_old.json";
+    writeText(validPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"set_track_name","args":{"trackId":"t1","name":"First"}}]})");
+    writeText(stalePath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"set_track_name","args":{"trackId":"t1","name":"Stale"}}]})");
+
+    const SessionRun run = runSessionText(makeSessionProject(),
+                                          "batch " + validPath.string() + "\n"
+                                          "batch " + stalePath.string() + "\n"
+                                          "status\n");
+    CHECK(run.exitCode == 0);
+    CHECK(run.factoryCalls == 0);
+    CHECK(run.outText ==
+          "applied: tracks=1 notes=2 controlEvents=0 created=\n"
+          "version=1 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
+          "playback: inactive loop=off metronome=off\n");
+    CHECK(run.errText == "error: baseVersion 0 does not match current version 1\n");
+}
+
+TEST_CASE(cliSessionErrorsKeepSessionAlive) {
+    const auto dir = tempDir();
+    const auto validPath = dir / "session_errors_valid.json";
+    const auto badJsonPath = dir / "session_errors_bad.json";
+    const auto unknownOpPath = dir / "session_errors_op.json";
+    const auto midFailPath = dir / "session_errors_mid.json";
+    const auto missingPath = dir / "session_errors_missing.json";
+    std::filesystem::remove(missingPath);
+    writeText(validPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"set_track_name","args":{"trackId":"t1","name":"Toward"}}]})");
+    writeText(badJsonPath, R"({"schema":1,"baseVersion":0,"commands":[)");
+    writeText(unknownOpPath, R"({"schema":1,"baseVersion":0,"commands":[{"op":"bogus","args":{}}]})");
+    writeText(midFailPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"add_track","args":{"name":"First"}},
+        {"op":"set_track_gain","args":{"trackId":"t999","value":0.5}}]})");
+
+    const std::string script = "bogus\n"
+                               "bogus arg\n"
+                               "batch\n"
+                               "batch " + badJsonPath.string() + "\n"
+                               "batch " + unknownOpPath.string() + "\n"
+                               "batch " + midFailPath.string() + "\n"
+                               "batch " + missingPath.string() + "\n"
+                               "undo\n"
+                               "redo\n"
+                               "notes\n"
+                               "controls\n"
+                               "automation\n"
+                               "save\n"
+                               "play\n"
+                               "stop\n"
+                               "loop 0 1920\n"
+                               "loop off\n"
+                               "loop\n"
+                               "metronome on\n"
+                               "metronome\n"
+                               "status\n";
+    const SessionRun run = runSessionText(makeSessionProject(), script);
+    CHECK(run.exitCode == 0);
+    CHECK(run.factoryCalls == 0);
+    CHECK(run.outText ==
+          "undo: nothing to undo\n"
+          "redo: nothing to redo\n"
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
+          "playback: inactive loop=off metronome=off\n");
+    const std::vector<std::string> errLines = linesOf(run.errText);
+    CHECK(errLines.size() == 18U);
+    CHECK(errLines[0] == "error: unknown command: bogus");
+    CHECK(errLines[1] == "error: unknown command: bogus");
+    CHECK(errLines[2] == "error: batch requires a commands file");
+    CHECK(errLines[3].rfind("error: Command JSON: ", 0) == 0);
+    CHECK(errLines[4].rfind("error: Command JSON: ", 0) == 0);
+    CHECK(errLines[5].rfind("error: track 't999' does not exist", 0) == 0);
+    CHECK(errLines[6].rfind("error: Command JSON: ", 0) == 0);
+    CHECK(errLines[7] == "error: notes requires a clip id");
+    CHECK(errLines[8] == "error: controls requires a clip id");
+    CHECK(errLines[9] == "error: automation requires a track id");
+    CHECK(errLines[10] == "error: save requires a path");
+    CHECK(errLines[11] == "error: unknown command: play");
+    CHECK(errLines[12] == "error: unknown command: stop");
+    CHECK(errLines[13] == "error: unknown command: loop");
+    CHECK(errLines[14] == "error: unknown command: loop");
+    CHECK(errLines[15] == "error: unknown command: loop");
+    CHECK(errLines[16] == "error: unknown command: metronome");
+    CHECK(errLines[17] == "error: unknown command: metronome");
+}
+
+TEST_CASE(cliSessionQueriesMatchTopLevelCommands) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "session_queries.json";
+    daw::io::ProjectJson::save(makeSessionAutomationProject(), projectPath);
+
+    const SessionRun run = runSessionText(makeSessionAutomationProject(),
+                                          "show\n"
+                                          "notes c2\n"
+                                          "controls c2\n"
+                                          "automation t1\n"
+                                          "notes c999\n"
+                                          "controls c999\n"
+                                          "automation t999\n"
+                                          "notes c2 extra\n");
+    CHECK(run.exitCode == 0);
+    CHECK(run.factoryCalls == 0);
+    const std::vector<std::string> outLines = linesOf(run.outText);
+    CHECK(outLines.size() == 4U);
+
+    const CapturedOutput topShow = runCliCapturingBoth({"daw_cli", "show", projectPath.string()});
+    const CapturedOutput topNotes =
+        runCliCapturingBoth({"daw_cli", "notes", projectPath.string(), "c2"});
+    const CapturedOutput topControls =
+        runCliCapturingBoth({"daw_cli", "controls", projectPath.string(), "c2"});
+    CHECK(topShow.exitCode == 0);
+    CHECK(topNotes.exitCode == 0);
+    CHECK(topControls.exitCode == 0);
+    CHECK(outLines[0] + "\n" == topShow.stdoutText);
+    CHECK(outLines[1] + "\n" == topNotes.stdoutText);
+    CHECK(outLines[2] + "\n" == topControls.stdoutText);
+    const auto lanes = daw::core::automationOfTrack(makeSessionAutomationProject(), "t1");
+    CHECK(lanes.has_value());
+    CHECK(outLines[3] + "\n" == daw::io::QueryJson::automation(*lanes) + "\n");
+    CHECK(outLines[3] ==
+          "[{\"id\":\"a6\",\"parameter\":\"gain\",\"points\":[{\"tick\":0,\"value\":1.0},"
+          "{\"tick\":480,\"value\":0.5}]}]");
+
+    CHECK(run.errText ==
+          "error: clip 'c999' does not exist\n"
+          "error: clip 'c999' does not exist\n"
+          "error: track 't999' does not exist\n"
+          "error: clip 'c2 extra' does not exist\n");
+}
+
+TEST_CASE(cliSessionLineParsingHandlesQuotesAndWhitespace) {
+    const auto dir = tempDir() / "session dir with spaces";
+    std::filesystem::create_directories(dir);
+    const auto quotedOut = dir / "quoted out.json";
+    const auto bareOut = dir / "bare out.json";
+    const auto singleQuotedOut = dir / "single out.json";
+    const auto validPath = dir / "commands file.json";
+    std::filesystem::remove(quotedOut);
+    std::filesystem::remove(bareOut);
+    std::filesystem::remove(singleQuotedOut);
+    writeText(validPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"set_track_name","args":{"trackId":"t1","name":"Spaced"}}]})");
+
+    const std::string script =
+        "\n"
+        "   \t  \n"
+        "\tstatus\tignored trailing args  \r\n"
+        "batch \"" + validPath.string() + "\"\r\n"
+        "show extra\n"
+        "save '" + singleQuotedOut.string() + "'\n"
+        "save \"" + quotedOut.string() + "\"\n"
+        "save " + bareOut.string() + "\n"
+        "exit\n"
+        "status\n";
+    const SessionRun run = runSessionText(makeSessionProject(), script);
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(run.factoryCalls == 0);
+    CHECK(run.outText ==
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
+          "playback: inactive loop=off metronome=off\n"
+          "applied: tracks=1 notes=2 controlEvents=0 created=\n"
+          "ppq=960 tracks=1 clips=1 notes=2 controlEvents=0\n"
+          "saved: " + singleQuotedOut.string() + "\n"
+          "saved: " + quotedOut.string() + "\n"
+          "saved: " + bareOut.string() + "\n");
+    for (const auto& path : {singleQuotedOut, quotedOut, bareOut}) {
+        CHECK(std::filesystem::exists(path));
+        CHECK(daw::io::ProjectJson::load(path).tracks[0].name == "Spaced");
+    }
+
+    // EOF without quit/exit also ends the session with exit code 0.
+    const SessionRun eofRun = runSessionText(makeSessionProject(), "undo\n");
+    CHECK(eofRun.exitCode == 0);
+    CHECK(eofRun.outText == "undo: nothing to undo\n");
+    CHECK(eofRun.errText.empty());
+}
+
+TEST_CASE(cliSessionHelpMatchesFrozenText) {
+    const SessionRun run = runSessionText(makeSessionProject(), "help\nquit\n");
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(run.factoryCalls == 0);
+    CHECK(run.outText == frozenHelpText());
+
+    // Extra argument on help is ignored and help is a single multi-line output.
+    const SessionRun extra = runSessionText(makeSessionProject(), "help extra args\n");
+    CHECK(extra.exitCode == 0);
+    CHECK(extra.errText.empty());
+    CHECK(extra.outText == frozenHelpText());
+}
+
+TEST_CASE(cliSessionUsageErrorsAndMigrationNotice) {
+    const CapturedRun noArgs = runCliCapturingStderr({"daw_cli", "session"});
+    CHECK(noArgs.exitCode == 2);
+    CHECK(noArgs.stderrText.find("daw_cli session <project.json>") != std::string::npos);
+
+    const CapturedRun tooMany =
+        runCliCapturingStderr({"daw_cli", "session", "a.json", "extra"});
+    CHECK(tooMany.exitCode == 2);
+    CHECK(tooMany.stderrText.find("daw_cli session <project.json>") != std::string::npos);
+
+    const auto dir = tempDir();
+    const auto v1Path = dir / "session_v1.json";
+    writeText(v1Path, v1ProjectText());
+
+    std::istringstream script("show\nquit\n");
+    std::ostringstream out;
+    std::ostringstream err;
+    std::streambuf* originalIn = std::cin.rdbuf(script.rdbuf());
+    std::streambuf* originalOut = std::cout.rdbuf(out.rdbuf());
+    std::streambuf* originalErr = std::cerr.rdbuf(err.rdbuf());
+    int exitCode = -1;
+    try {
+        exitCode = runCli({"daw_cli", "session", v1Path.string()});
+    } catch (...) {
+        std::cin.rdbuf(originalIn);
+        std::cout.rdbuf(originalOut);
+        std::cerr.rdbuf(originalErr);
+        throw;
+    }
+    std::cin.rdbuf(originalIn);
+    std::cout.rdbuf(originalOut);
+    std::cerr.rdbuf(originalErr);
+    CHECK(exitCode == 0);
+    CHECK(err.str() == kMigrationNotice);
+    CHECK(out.str() == "ppq=960 tracks=1 clips=1 notes=1 controlEvents=0\n");
+}

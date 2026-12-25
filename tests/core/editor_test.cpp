@@ -336,3 +336,46 @@ TEST_CASE(editorTenThousandNoteSnapshotUndoPerformance) {
     CHECK(redoMs < kGenerousLimitMs);
     CHECK(editor.version() == 3U);
 }
+
+TEST_CASE(editorDepthGettersTrackStacks) {
+    Editor editor;
+    CHECK(editor.undoDepth() == 0U);
+    CHECK(editor.redoDepth() == 0U);
+
+    editor.executeBatch(std::vector<EditCommand>{addTrack("One")}, 0);
+    CHECK(editor.undoDepth() == 1U);
+    CHECK(editor.redoDepth() == 0U);
+
+    CHECK(editor.undo());
+    CHECK(editor.undoDepth() == 0U);
+    CHECK(editor.redoDepth() == 1U);
+
+    CHECK(editor.redo());
+    CHECK(editor.undoDepth() == 1U);
+    CHECK(editor.redoDepth() == 0U);
+
+    editor.executeBatch(std::vector<EditCommand>{addTrack("Two")}, 3);
+    CHECK(editor.undoDepth() == 2U);
+    CHECK(editor.redoDepth() == 0U);
+    CHECK(editor.undo());
+    CHECK(editor.undoDepth() == 1U);
+    CHECK(editor.redoDepth() == 1U);
+
+    // A new successful batch clears the redo stack.
+    editor.executeBatch(std::vector<EditCommand>{addTrack("Three")}, 5);
+    CHECK(editor.undoDepth() == 2U);
+    CHECK(editor.redoDepth() == 0U);
+
+    // Undo stack cap: after more transactions than the limit, undoDepth stays at the limit.
+    Editor capped({}, 3);
+    for (int i = 0; i < 5; ++i) {
+        capped.executeBatch(std::vector<EditCommand>{addTrack("T" + std::to_string(i))},
+                            static_cast<std::uint64_t>(i));
+    }
+    CHECK(capped.undoDepth() == 3U);
+    CHECK(capped.redoDepth() == 0U);
+    while (capped.undo()) {
+    }
+    CHECK(capped.undoDepth() == 0U);
+    CHECK(capped.redoDepth() == 3U);
+}

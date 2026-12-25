@@ -117,7 +117,8 @@ void printUsage(std::ostream& out) {
         << "  daw_cli render <project.json> <out.wav>\n"
         << "  daw_cli play <project.json> [--seconds N]\n"
         << "  daw_cli query <project.json> <query.json>\n"
-        << "  daw_cli automation <project.json> <trackId>\n";
+        << "  daw_cli automation <project.json> <trackId>\n"
+        << "  daw_cli session <project.json>\n";
 }
 
 // Every command that reads a project goes through loadProject so the v1 migration notice
@@ -345,7 +346,189 @@ int playProject(const PlayOptions& options) {
     return 0;
 }
 
+// docs/data-models.md 11.5: fixed help text. Lines for play/stop/loop/metronome are
+// part of the frozen text even before those commands are handled.
+constexpr const char* kSessionHelp =
+    "commands:\n"
+    "  batch <commands.json>   apply one transaction\n"
+    "  undo | redo\n"
+    "  status\n"
+    "  notes <clipId>\n"
+    "  controls <clipId>\n"
+    "  automation <trackId>\n"
+    "  show\n"
+    "  play                    start realtime playback\n"
+    "  stop                    stop realtime playback\n"
+    "  loop <startTick> <endTick>   set loop region\n"
+    "  loop off                clear loop region\n"
+    "  loop                    print loop state\n"
+    "  metronome on|off        enable/disable metronome\n"
+    "  metronome               print metronome state\n"
+    "  save <project.json>\n"
+    "  help\n"
+    "  quit\n";
+
+// Session-level playback configuration; it lives outside the Project and survives
+// stop/play (docs/data-models.md 11.5). No command in this build changes it yet.
+struct SessionPlaybackConfig {
+    bool loopEnabled = false;
+    daw::core::Tick loopStart = 0;
+    daw::core::Tick loopEnd = 0;
+    bool metronomeEnabled = false;
+};
+
+// Second line of `status`: the inactive template of docs/data-models.md 11.5 rendered
+// from the session-layer loop/metronome configuration.
+std::string playbackStatusLine(const SessionPlaybackConfig& config) {
+    std::ostringstream line;
+    line << "playback: inactive loop=";
+    if (config.loopEnabled) {
+        line << "on " << config.loopStart << ".." << config.loopEnd;
+    } else {
+        line << "off";
+    }
+    line << " metronome=" << (config.metronomeEnabled ? "on" : "off");
+    return line.str();
+}
+
+void writeError(std::ostream& err, const std::string& message) {
+    err << "error: " << message << '\n';
+}
+
+// Splits one input line per docs/data-models.md 11.5: trim spaces/tabs and the CR of a
+// CRLF line end, ignore blank lines, split name at the first space/tab, trim the argument
+// again, and strip one pair of matching outer quotes. Returns false for blank lines.
+bool parseSessionLine(const std::string& raw, std::string& name, std::string& argument) {
+    const auto isTrimmed = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
+    std::size_t begin = 0;
+    std::size_t end = raw.size();
+    while (begin < end && isTrimmed(raw[begin])) ++begin;
+    while (end > begin && isTrimmed(raw[end - 1])) --end;
+    if (begin == end) return false;
+
+    std::size_t nameEnd = begin;
+    while (nameEnd < end && !isTrimmed(raw[nameEnd])) ++nameEnd;
+    name = raw.substr(begin, nameEnd - begin);
+    std::size_t argBegin = nameEnd;
+    while (argBegin < end && isTrimmed(raw[argBegin])) ++argBegin;
+    std::size_t argEnd = end;
+    while (argEnd > argBegin && isTrimmed(raw[argEnd - 1])) --argEnd;
+    argument = raw.substr(argBegin, argEnd - argBegin);
+    if (argument.size() >= 2 && argument.front() == argument.back() &&
+        (argument.front() == '"' || argument.front() == '\'')) {
+        argument = argument.substr(1, argument.size() - 2);
+    }
+    return true;
+}
+
 }  // namespace
+
+int runSession(daw::core::Editor& editor, std::istream& in, std::ostream& out,
+               std::ostream& err, AudioDeviceFactory deviceFactory) {
+    (void)deviceFactory;  // Playback commands are not handled yet (FR-5).
+    SessionPlaybackConfig playbackConfig;
+
+    std::string line;
+    while (std::getline(in, line)) {
+        std::string name;
+        std::string argument;
+        if (!parseSessionLine(line, name, argument)) continue;
+
+        if (name == "quit" || name == "exit") return 0;
+
+        if (name == "status") {
+            const daw::core::ProjectSummary summary =
+                daw::core::summarizeProject(editor.project());
+            out << "version=" << editor.version()
+                << " undoDepth=" << editor.undoDepth()
+                << " redoDepth=" << editor.redoDepth()
+                << " tracks=" << summary.tracks
+                << " clips=" << summary.clips
+                << " notes=" << summary.notes
+                << " controlEvents=" << summary.controlEvents << '\n';
+            out << playbackStatusLine(playbackConfig) << '\n';
+        } else if (name == "show") {
+            out << daw::io::QueryJson::showLine(daw::core::summarizeProject(editor.project()))
+                << '\n';
+        } else if (name == "undo") {
+            out << (editor.undo() ? "undo: ok\n" : "undo: nothing to undo\n");
+        } else if (name == "redo") {
+            out << (editor.redo() ? "redo: ok\n" : "redo: nothing to redo\n");
+        } else if (name == "help") {
+            out << kSessionHelp;
+        } else if (name == "batch") {
+            if (argument.empty()) {
+                writeError(err, "batch requires a commands file");
+                continue;
+            }
+            try {
+                const daw::io::CommandBatch batch =
+                    daw::io::CommandJson::loadFile(pathFromUtf8(argument));
+                const daw::core::CommandResult result =
+                    editor.executeBatch(batch.commands, batch.baseVersion);
+                const daw::core::ProjectSummary summary =
+                    daw::core::summarizeProject(editor.project());
+                out << "applied: tracks=" << summary.tracks
+                    << " notes=" << summary.notes
+                    << " controlEvents=" << summary.controlEvents << " created=";
+                for (std::size_t i = 0; i < result.createdIds.size(); ++i) {
+                    if (i > 0) out << ',';
+                    out << result.createdIds[i];
+                }
+                out << '\n';
+            } catch (const std::exception& error) {
+                writeError(err, error.what());
+            }
+        } else if (name == "notes") {
+            if (argument.empty()) {
+                writeError(err, "notes requires a clip id");
+                continue;
+            }
+            const auto notes = daw::core::notesOfClip(editor.project(), argument);
+            if (!notes) {
+                writeError(err, "clip '" + argument + "' does not exist");
+                continue;
+            }
+            out << daw::io::QueryJson::notes(*notes) << '\n';
+        } else if (name == "controls") {
+            if (argument.empty()) {
+                writeError(err, "controls requires a clip id");
+                continue;
+            }
+            const auto events = daw::core::controlEventsOfClip(editor.project(), argument);
+            if (!events) {
+                writeError(err, "clip '" + argument + "' does not exist");
+                continue;
+            }
+            out << daw::io::QueryJson::controlEvents(*events) << '\n';
+        } else if (name == "automation") {
+            if (argument.empty()) {
+                writeError(err, "automation requires a track id");
+                continue;
+            }
+            const auto lanes = daw::core::automationOfTrack(editor.project(), argument);
+            if (!lanes) {
+                writeError(err, "track '" + argument + "' does not exist");
+                continue;
+            }
+            out << daw::io::QueryJson::automation(*lanes) << '\n';
+        } else if (name == "save") {
+            if (argument.empty()) {
+                writeError(err, "save requires a path");
+                continue;
+            }
+            try {
+                daw::io::ProjectJson::save(editor.project(), pathFromUtf8(argument));
+                out << "saved: " << argument << '\n';
+            } catch (const std::exception& error) {
+                writeError(err, error.what());
+            }
+        } else {
+            writeError(err, "unknown command: " + name);
+        }
+    }
+    return 0;
+}
 
 int run(int argc, char** argv) {
     std::vector<std::string> args;
@@ -360,7 +543,7 @@ int run(int argc, char** argv) {
     const bool known = command == "midi2json" || command == "json2midi" || command == "edit" ||
                        command == "show" || command == "notes" || command == "controls" ||
                        command == "render" || command == "play" || command == "query" ||
-                       command == "automation";
+                       command == "automation" || command == "session";
     if (!known) {
         std::cerr << "unknown command: " << command << '\n';
         printUsage(std::cerr);
@@ -377,6 +560,8 @@ int run(int argc, char** argv) {
         if (command == "edit") {
             expectedArgs = 5;
         } else if (command == "show") {
+            expectedArgs = 3;
+        } else if (command == "session") {
             expectedArgs = 3;
         }
         if (args.size() != expectedArgs) {
@@ -412,6 +597,11 @@ int run(int argc, char** argv) {
         }
         if (command == "automation") {
             return printAutomation(pathFromUtf8(args[2]), args[3]);
+        }
+        if (command == "session") {
+            daw::core::Editor editor(loadProject(pathFromUtf8(args[2])));
+            return runSession(editor, std::cin, std::cout, std::cerr,
+                              &daw::platform::createDefaultAudioDevice);
         }
         return printControls(pathFromUtf8(args[2]), args[3]);
     } catch (const std::exception& error) {

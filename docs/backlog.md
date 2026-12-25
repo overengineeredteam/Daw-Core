@@ -57,7 +57,7 @@
 |---|---|---|---|---|
 | Q-1 | `io::QueryJson` 补齐与查询请求文件（改现有 `io/include/daw/io/query_json.hpp`、`io/src/query_json.cpp`）：`summary`/`tracks`/`automation`/`run`、`QueryJsonError`；`daw.query` schema 1 解析（8 个查询 op）与结果数组 | v0.5.0 FR-1, FR-2 | — | 完成 |
 | Q-2 | CLI `query` 与 `automation`：`query <project.json> <query.json>`（读文件失败 `cannot open file: <path>`）、`automation <project.json> <trackId>`、`printUsage`/`argv` 个数校验、v1 迁移提示 | v0.5.0 FR-3 | Q-1 | 完成 |
-| Q-3 | CLI `session` 编辑/查询命令：`Editor` 的 `undoDepth()`/`redoDepth()`、`runSession(Editor&, istream&, ostream&, ostream&, AudioDeviceFactory)` 入口与 `run` 装配、行协议、`batch`/`undo`/`redo`/`status`/`show`/`notes`/`controls`/`automation`/`save`/`help`/`quit` | v0.5.0 FR-4 | Q-1 | 待开始 |
+| Q-3 | CLI `session` 编辑/查询命令：`Editor` 的 `undoDepth()`/`redoDepth()`、`runSession(Editor&, istream&, ostream&, ostream&, AudioDeviceFactory)` 入口与 `run` 装配、行协议、`batch`/`undo`/`redo`/`status`/`show`/`notes`/`controls`/`automation`/`save`/`help`/`quit` | v0.5.0 FR-4 | Q-1 | 完成 |
 | Q-4 | CLI `session` 播放命令与 gateway 预留：`play`/`stop`/`loop`/`metronome`（使用 Q-3 的 `runSession` 入口 + `FakeDevice` 工厂测试）、播放中快照切换、`docs/decisions/0004`、路线图/文档同步 | v0.5.0 FR-5, FR-6 | Q-1, Q-3 | 待开始 |
 
 ## 后续版本

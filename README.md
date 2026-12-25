@@ -6,7 +6,7 @@
 
 **v0.4.0：实时播放**（已发布，2026-12-25：`platform` `AudioDevice` 与 WASAPI 后端、`Renderer` 实时扩展、`ClickTrack` 节拍器、`PlaybackSession` 走带/流式渲染/循环与快照切换、CLI `play`）
 
-**v0.5.0：命令/查询入口完善**（进行中：`daw.query` 与 `QueryJson::run`、CLI `query`/`automation` 已实现；`daw_cli session` 交互式会话待实现；gateway 边界已预留）
+**v0.5.0：命令/查询入口完善**（进行中：`daw.query` 与 `QueryJson::run`、CLI `query`/`automation`、`daw_cli session` 编辑/查询命令已实现；会话播放命令待实现；gateway 边界已预留）
 
 **v0.3.0：离线引擎**（已发布，2026-12-25：`engine` 渲染快照、`Renderer` 调度/合成/混音/automation、`io` `WavWriter`、CLI `render`、验收套件更新）
 

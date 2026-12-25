@@ -1070,7 +1070,7 @@ Windows 后端（`platform/src/audio_device_wasapi.cpp`，只在 Windows 编译�
 | `retiredHead_` | 退休栈栈头（原子指针） | `std::atomic<RenderProgram*>` | `nullptr` |
 | `locateRequest_` | 待生效定位请求的帧号（`kNoLocate = std::numeric_limits<std::uint64_t>::max()` 是保留哨兵，表示无请求；`locateFrame` 不会写入该值） | `std::atomic<std::uint64_t>` | `kNoLocate` |
 
-所有用于音频线程的原子量类型都必须 `is_always_lock_free`（`bool`、`int`、`std::uint64_t`、`core::Tick`、指针），不得用 `std::atomic<大结构体>`（会退化为内部锁）；代码中用 `static_assert` 固定。内存序记号：`acq_rel` 为获取-释放（acquire-release，保证本线程之前的读写对之后获得同一原子量的线程可见）；`release` 为释放；`relaxed` 为仅保证原子性、不做同步；控制线程用 `release` 或更强写入，音频线程 `exchange(acq_rel)` 取走。`setLoop` 的写入顺序：先写 `loopStartTick_`、`loopEndTick_`，再写 `loopEnabled_ = true`；`clearLoop` 先写 `loopEnabled_ = false`，再把两个 tick 清零；`loopStartTick()`/`loopEndTick()` 返回当前原子值（`clearLoop` 后为 0）。
+所有用于音频线程的原子量类型都必须 `is_always_lock_free`（`bool`、`int`、`std::uint64_t`、`core::Tick`、指针），不得用 `std::atomic<大结构体>`（会退化为内部锁）；代码中用 `static_assert` 固定。`setLoop` 依次写 `loopStartTick_`、`loopEndTick_`、`loopEnabled_` 三个原子量，音频线程在块边界分别读取，因此重设循环期间的一个块边界可能读到新旧混合的区间（旧起点配新终点）；这是允许的、下一个块边界自愈；`setLoop` 的返回值只看夹取后的 `endTick` 与 `startTick`。内存序记号：`acq_rel` 为获取-释放（acquire-release，保证本线程之前的读写对之后获得同一原子量的线程可见）；`release` 为释放；`relaxed` 为仅保证原子性、不做同步；控制线程用 `release` 或更强写入，音频线程 `exchange(acq_rel)` 取走。`setLoop` 的写入顺序：先写 `loopStartTick_`、`loopEndTick_`，再写 `loopEnabled_ = true`；`clearLoop` 先写 `loopEnabled_ = false`，再把两个 tick 清零；`loopStartTick()`/`loopEndTick()` 返回当前原子值（`clearLoop` 后为 0）。
 
 控制线程方法：
 
@@ -1129,7 +1129,7 @@ click 波形：对 `i = 0 .. clickFrames − 1`，`sample(i) = kClickAmplitude �
 
 - `beatTicks = max(1, kProjectPpq × 4 / denominator)`（一拍多少个 tick；`kProjectPpq = 960`，与 `Renderer` 内部 `TempoMap` 使用的 PPQ 一致；整数除法向下取整，`denominator > 3840` 时 `kProjectPpq × 4 / denominator` 为 0，取 1 作为退化值）；`barTicks = numerator × beatTicks`（一小节多少个 tick）。`numerator`（分子）与 `denominator`（分母）来自 `snapshot.timeSignatures`。
 - 每个拍号段的右边界是下一个 `TimeSignatureEvent` 的 tick（最后一段到 `snapshot.endTick`）；每个拍号段从段起点重新起拍：段起点以及距段起点为 `barTicks` 整倍数的拍点是强拍，其余拍点是弱拍。
-- 拍点 tick 从 0 开始，`tick < snapshot.endTick` 为止（`endTick` 是进入 `events` 的事件最大绝对 tick，释放尾巴期间不生成 click；`endTick == 0` 时没有拍点）；每个拍点用 `renderer.frameForTick(tick)` 换成绝对采样位置。拍点总数上限 `kMaxClicks = 1'000'000`：估算拍点数 `endTick / beatTicks` 超过该上限时 `prepare` 抛 `std::invalid_argument`（防止极小 `beatTicks` 与大 `endTick` 组合造成巨量分配）。
+- 拍点 tick 从 0 开始，`tick < snapshot.endTick` 为止（`endTick` 是进入 `events` 的事件最大绝对 tick，释放尾巴期间不生成 click；`endTick == 0` 时没有拍点）；每个拍点用 `renderer.frameForTick(tick)` 换成绝对采样位置。拍点总数上限 `kMaxClicks = 1'000'000`：估算拍点数为各拍号段拍点数之和（段内 `floor((段长 − 1) / beatTicks) + 1`；`段长` 为该拍号段右边界减左边界），超过 `kMaxClicks` 时 `prepare` 抛 `std::invalid_argument`（防止极小 `beatTicks` 与大 `endTick` 组合造成巨量分配）。
 
 方法：
 
@@ -1147,7 +1147,7 @@ click 波形：对 `i = 0 .. clickFrames − 1`，`sample(i) = kClickAmplitude �
 
 - **位置单位**：`positionFrames_` 与 `locateFrame(frame)` 用绝对采样位置（从工程开头第 0 个采样点算起）；循环区间用 tick（音乐时间），由当前程序 `Renderer::frameForTick` 换算。
 - **play / stop**：`play()` 只置请求（调用方在 `start` 后需调用 `play()` 才会开始播放），音频线程在块边界按当时的 `finished_` 处理：为 true 时重新开始（有效循环回到循环起点，否则定位到 0），否则从当前位置继续（保留 voice）。`stop()` 只停止推进、保留位置与 voice（不调用 `locate`）；再次 `play()` 从停止位置继续（voice 保留的是 `stop` 时的状态；在无前序尾音时与离线结果对应切片一致）。
-- **locate**：`locateFrame(frame)` 只存原样帧号；块边界截到 `totalFrames_` 后执行，立即截断（不做淡出）；不追音；voice 池、滤波器、automation 游标、节拍器游标全部复位。
+- **locate**：`locateFrame(frame)` 只存原样帧号；块边界截到 `totalFrames_` 后执行，立即截断（不做淡出）；不追音；voice 池、滤波器、automation 游标、节拍器游标全部复位。定位到 `>= totalFrames_` 时按第 7 步同一公式判定循环：循环有效则跳到 `startFrame`（`finished_ = false`、`playing_` 不变），无效才置 `finished_ = true`、`playing_ = false`。
 - **finished**：只由音频线程写：在到达 `totalFrames_` 无法继续时置 true 并停 `playing_`；之后 `render` 输出静音，直到 `play()` 触发的下一次块边界重新开始。空工程（`totalFrames == 0`）：`play()` 后下一次 `render` 的块边界（第 4 步）立即置 `finished_ = true`、`playing_ = false` 并输出静音。
 - **循环**：区间 `[startFrame, endFrame)`，`endFrame = min(frameForTick(endTick), totalFrames_)`（`endTick` 在 `setLoop` 时夹到 `kMaxTick`）；循环有效指 `startFrame < endFrame`。循环有效且播放中（`playing_ == true`）时：位置在区间外则块边界跳到 `startFrame`；到达 `endFrame` 回绕到 `startFrame`（`locate` + 节拍器 `reset`）；`finished_` 保持 false、`playing_` 保持 true；停止态（`playing_ == false`）下切循环不改 `playing_`；`clearLoop()` 后恢复正常结束语义；超出工程末尾的 `endTick` 由 `endFrame` 截到 `totalFrames_`。
 - **快照切换**：`updateSnapshot` 在控制线程准备新程序；块边界切换；保持 `positionFrames_`（不截断）；新程序 `locate` 到该位置；不追音、不做交叉淡化；切换后若 `positionFrames_ >= 新 totalFrames_`：新快照下循环有效时按第 7 步跳到 `startFrame`（`locate(startFrame)`、`positionFrames_ = startFrame`、`click.reset(startFrame)`、`finished_ = false`、`playing_` 不变），循环无效时才置 `finished_ = true`、`playing_ = false`；准备失败保留旧程序与原 `pending_`；多次更新合并为最后一个 pending；旧程序由 `collectRetired()` 释放。

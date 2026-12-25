@@ -486,7 +486,7 @@
 - 日期：2026-12-25
 - 设计依据：`docs/decisions/0003-realtime-playback-decisions.md`、`docs/data-models.md` 第 10 节。
 
-本节术语：WASAPI（Windows Audio Session API，Windows 音频会话接口）、共享模式（shared mode，不独占音频设备）、事件驱动（event-driven，等待设备事件再填充缓冲）、float32（32 位浮点数采样）、callback（回调，设备线程调用渲染函数）、click（节拍器提示音）、fade（淡入淡出）、note chase（定位后补触发正在进行的音符）、NDK（Android Native Development Kit，Android 原生开发工具包）、Oboe（Android 低延迟音频库）、AAudio（Android 原生音频 C API）。
+本节术语：WASAPI（Windows Audio Session API，Windows 音频会话接口）、共享模式（shared mode，不独占音频设备）、事件驱动（event-driven，等待设备事件再填充缓冲）、float32（32 位浮点数采样）、callback（回调，设备线程调用渲染函数）、click（节拍器提示音）、fade（淡入淡出）、note chase（定位后补触发正在进行的音符）、NDK（Android Native Development Kit，Android 原生开发工具包）、Oboe（Android 低延迟音频库）、AAudio（Android 原生音频 C API）、CI（持续集成，本项目在 `ubuntu-latest` 上运行）、CAS（compare-and-swap，比较并交换）、join（等待线程退出）。
 
 ## 目标
 
@@ -542,7 +542,7 @@
 ### FR-3 `PlaybackSession` 走带与流式渲染
 
 - `PlaybackSession(RenderSnapshot, const RenderConfig&)`；`play`/`stop`/`locateFrame`/`render`/`playing`/`finished`/`positionFrames`/`totalFrames`/`sampleRate`。构造失败抛 `std::invalid_argument`（非法 `RenderConfig`/非法快照）或 `std::bad_alloc`。
-- `render(float* interleaved, std::size_t frames)` 写满 `frames × 2` 个 float；停止/结束/无数据时补零；每段长度 `min(剩余帧, config.blockSize, endFrame − 当前位置, totalFrames − 当前位置)`；内部可多次调用 `renderBlock` 填满任意 `frames`。
+- `render(float* interleaved, std::size_t frames)` 写满 `frames × 2` 个 float；停止/结束/无数据时补零；每段长度 `min(剩余帧, config.blockSize, endFrame − 当前位置, totalFrames − 当前位置)`（循环无效时忽略 `endFrame` 项）；内部可多次调用 `renderBlock` 填满任意 `frames`。
 - `play()`/`stop()`/`locateFrame()` 只写原子请求，效果在下一次 `render` 块边界生效；`stop()` 不调用 `locate`，保留位置与 voice；`playing_`/`finished_` 只由音频线程写，`play()` 不改 `finished_`；音频线程在块边界按当时的 `finished_` 决定：为 true 时重新开始（有效循环回循环起点，否则定位 0），否则从当前位置继续。
 - 到达 `totalFrames` 后 `finished() == true`、`playing() == false`，后续 `render` 输出静音；`play()` 后的下一次 `render` 重新开始。
 - 走带状态不进 `Document`、undo、工程 JSON。
@@ -557,11 +557,11 @@
 ### FR-4 定位
 
 - `locateFrame(frame)` 只存原样帧号（不截断；`frame == kNoLocate`（`std::numeric_limits<std::uint64_t>::max()`）时存为 `kNoLocate − 1`，该值是保留哨兵；`locateRequest_.store(frame, release)`），音频线程在下一个 `render` 块边界截到 `totalFrames` 并执行；不追音；多次调用后者覆盖前者；块边界处理途中到达的请求由下一次 `render` 取走。
-- 块边界定位后：`positionFrames = 截断后帧`，节拍器 `reset(帧)`；`帧 >= totalFrames` 时 `finished = true`、`playing = false`，否则 `finished = false`。
+- 块边界定位后：`positionFrames = 截断后帧`，节拍器 `reset(帧)`；`帧 >= totalFrames` 时按 FR-5 的循环换算判定循环——循环有效则 `locate(startFrame)`、`positionFrames = startFrame`、节拍器 `reset(startFrame)`、`finished = false`（`playing` 不变），循环无效才 `finished = true`、`playing = false`；`帧 < totalFrames` 时 `finished = false`（若在循环区间外，按 FR-5 在块边界跳到 `startFrame`）。
 
 验收：
 - 播放中途 `locateFrame(24000)`：下一次 `render` 起从 24000 渲染，前后不混入旧 voice。
-- `locateFrame(totalFrames)` 后下一次 `render` 后 `finished() == true`；再 `locateFrame(0)` 后下一次 `render` 后 `finished() == false`，`play()` 可重新播放。
+- 无有效循环时，`locateFrame(totalFrames)` 后下一次 `render` 后 `finished() == true`；再 `locateFrame(0)` 后下一次 `render` 后 `finished() == false`，`play()` 可重新播放。
 - 连续两次 `locateFrame(1000)`、`locateFrame(2000)`：只生效 2000。
 - `locateFrame(帧号)` 大于当前 `totalFrames`：下一次 `render` 后 `finished()` 为 true（若循环有效则跳到循环起点、`finished()` 为 false，与快照切换规则一致）。
 
@@ -582,7 +582,7 @@
 
 ### FR-6 节拍器 `ClickTrack`
 
-- 拍点：`beatTicks = max(1, 960 × 4 / denominator)`（`kProjectPpq`，整数除法，分母大于 3840 时退化为 1 tick）、`barTicks = numerator × beatTicks`；估算拍点数 `endTick / beatTicks` 超过 `kMaxClicks = 1'000'000` 时 `prepare` 抛 `std::invalid_argument`；每个拍号段右边界为下一个 `TimeSignatureEvent` 的 tick（最后一段到 `snapshot.endTick`），从段起点重新起拍；段起点与距段起点 `barTicks` 整倍数的拍点为强拍，其余弱拍；拍点 tick 从 0 到 `< snapshot.endTick`（`endTick == 0` 时没有拍点）；click 帧 = `renderer.frameForTick(tick)`。
+- 拍点：`beatTicks = max(1, 960 × 4 / denominator)`（`kProjectPpq`，整数除法，分母大于 3840 时退化为 1 tick）、`barTicks = numerator × beatTicks`；估算拍点数为各拍号段拍点数之和（段内 `floor((段长 − 1) / beatTicks) + 1`），超过 `kMaxClicks = 1'000'000` 时 `prepare` 抛 `std::invalid_argument`；每个拍号段右边界为下一个 `TimeSignatureEvent` 的 tick（最后一段到 `snapshot.endTick`），从段起点重新起拍；段起点与距段起点 `barTicks` 整倍数的拍点为强拍，其余弱拍；拍点 tick 从 0 到 `< snapshot.endTick`（`endTick == 0` 时没有拍点）；click 帧 = `renderer.frameForTick(tick)`。
 - 波形：`kClickAmplitude × sin(2π f i / sampleRate) × (1 − i / clickFrames)`，强拍 1500 Hz、弱拍 1000 Hz，`kClickAmplitude = 0.25`，`clickFrames = llround(0.02 × sampleRate)`；同时响上限 `kMaxActiveClicks = 8`（满时丢弃新 click）。
 - `mix(interleaved, frames, startFrame)`：按绝对帧 `a` 求 `i = a − clickFrame` 取波形（跨段继续）；`reset(frame)` 清空全部正在响的 click，`nextClick` 指向第一个 `clickFrame >= frame` 的拍点（`frame` 及之后的拍点重新触发，`frame` 之前开始的丢弃）。
 - `setMetronomeEnabled(bool)` 默认 false；开启/停止/定位/回绕/重新开始/切换时对齐游标；关闭后不再混音；不改变 voice、`totalFrames`、音乐事件，不进离线输出；click 叠加直接相加、不做限幅。

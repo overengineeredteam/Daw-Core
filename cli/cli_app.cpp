@@ -369,7 +369,7 @@ constexpr const char* kSessionHelp =
     "  quit\n";
 
 // Session-level playback configuration; it lives outside the Project and survives
-// stop/play (docs/data-models.md 11.5). No command in this build changes it yet.
+// stop/play (docs/data-models.md 11.5).
 struct SessionPlaybackConfig {
     bool loopEnabled = false;
     daw::core::Tick loopStart = 0;
@@ -377,22 +377,176 @@ struct SessionPlaybackConfig {
     bool metronomeEnabled = false;
 };
 
-// Second line of `status`: the inactive template of docs/data-models.md 11.5 rendered
-// from the session-layer loop/metronome configuration.
-std::string playbackStatusLine(const SessionPlaybackConfig& config) {
-    std::ostringstream line;
-    line << "playback: inactive loop=";
-    if (config.loopEnabled) {
-        line << "on " << config.loopStart << ".." << config.loopEnd;
-    } else {
-        line << "off";
+void writeError(std::ostream& err, const std::string& message) {
+    err << "error: " << message << '\n';
+}
+
+// Session-layer playback state: `active` means the session holds a PlaybackSession whose
+// device->start() has been called (not PlaybackSession::playing(), which is only true
+// after the first render). Loop/metronome configuration stays in `config` so it survives
+// stop/play and is re-applied to the next PlaybackSession.
+struct SessionPlayback {
+    daw::cli::AudioDeviceFactory deviceFactory;
+    SessionPlaybackConfig config;
+    bool active = false;
+    std::unique_ptr<daw::platform::AudioDevice> device;
+    std::unique_ptr<daw::engine::PlaybackSession> session;
+
+    // Device first: stop() joins the audio thread before the PlaybackSession that the
+    // render callback points to is destroyed.
+    void stopPlayback() {
+        if (device != nullptr) device->stop();
+        session.reset();
+        device.reset();
+        active = false;
     }
-    line << " metronome=" << (config.metronomeEnabled ? "on" : "off");
+
+    ~SessionPlayback() { stopPlayback(); }
+
+    bool isActive() const { return active && session != nullptr; }
+};
+
+std::string_view trimSpaceTab(std::string_view text) {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) text.remove_suffix(1);
+    return text;
+}
+
+// Loop ticks are decimal integers with an optional single leading '+': no sign, no
+// hex, no decimal point, no other characters (docs/data-models.md 11.5).
+bool parseNonNegativeTick(std::string_view token, std::uint64_t& value) {
+    if (!token.empty() && token.front() == '+') token.remove_prefix(1);
+    if (token.empty()) return false;
+    for (const char c : token) {
+        if (c < '0' || c > '9') return false;
+    }
+    std::uint64_t parsed = 0;
+    const auto result = std::from_chars(token.data(), token.data() + token.size(), parsed);
+    if (result.ec != std::errc{} || result.ptr != token.data() + token.size()) return false;
+    value = parsed;
+    return true;
+}
+
+// Parses `loop <startTick> <endTick>` arguments: exactly two decimal tokens, then
+// session-layer validation `start >= 0`, `end > start`, `end <= kMaxTick`. Oversized end
+// ticks are rejected here instead of relying on PlaybackSession::setLoop's clamping.
+bool parseLoopRegion(std::string_view text, daw::core::Tick& start, daw::core::Tick& end) {
+    const std::string_view trimmed = trimSpaceTab(text);
+    std::vector<std::string_view> tokens;
+    std::size_t i = 0;
+    while (i < trimmed.size()) {
+        while (i < trimmed.size() && (trimmed[i] == ' ' || trimmed[i] == '\t')) ++i;
+        if (i >= trimmed.size()) break;
+        std::size_t j = i;
+        while (j < trimmed.size() && trimmed[j] != ' ' && trimmed[j] != '\t') ++j;
+        tokens.push_back(trimmed.substr(i, j - i));
+        i = j;
+    }
+    if (tokens.size() != 2) return false;
+    std::uint64_t parsedStart = 0;
+    std::uint64_t parsedEnd = 0;
+    if (!parseNonNegativeTick(tokens[0], parsedStart) ||
+        !parseNonNegativeTick(tokens[1], parsedEnd)) {
+        return false;
+    }
+    if (parsedEnd <= parsedStart ||
+        parsedEnd > static_cast<std::uint64_t>(daw::core::kMaxTick)) {
+        return false;
+    }
+    start = static_cast<daw::core::Tick>(parsedStart);
+    end = static_cast<daw::core::Tick>(parsedEnd);
+    return true;
+}
+
+std::string formatLoopState(bool enabled, daw::core::Tick start, daw::core::Tick end) {
+    if (!enabled) return "off";
+    return "on " + std::to_string(start) + ".." + std::to_string(end);
+}
+
+// Second line of `status`: the active template reads the live PlaybackSession getters,
+// the inactive template reads the session-layer configuration (docs/data-models.md 11.5).
+std::string playbackStatusLine(const SessionPlayback& playback) {
+    bool loopEnabled = false;
+    daw::core::Tick loopStart = 0;
+    daw::core::Tick loopEnd = 0;
+    bool metronomeEnabled = false;
+    std::ostringstream line;
+    if (playback.isActive()) {
+        line << "playback: active position=" << playback.session->positionFrames()
+             << '/' << playback.session->totalFrames() << " frames";
+        if (playback.session->finished()) line << " finished";
+        loopEnabled = playback.session->loopEnabled();
+        loopStart = playback.session->loopStartTick();
+        loopEnd = playback.session->loopEndTick();
+        metronomeEnabled = playback.session->metronomeEnabled();
+    } else {
+        line << "playback: inactive";
+        loopEnabled = playback.config.loopEnabled;
+        loopStart = playback.config.loopStart;
+        loopEnd = playback.config.loopEnd;
+        metronomeEnabled = playback.config.metronomeEnabled;
+    }
+    line << " loop=" << formatLoopState(loopEnabled, loopStart, loopEnd)
+         << " metronome=" << (metronomeEnabled ? "on" : "off");
     return line.str();
 }
 
-void writeError(std::ostream& err, const std::string& message) {
-    err << "error: " << message << '\n';
+void startPlayback(SessionPlayback& playback, daw::core::Editor& editor, std::ostream& out,
+                   std::ostream& err) {
+    if (playback.isActive() && !playback.session->finished()) {
+        writeError(err, "already playing");
+        return;
+    }
+    // A finished session is replaced silently: stop/destroy the old one without `stopped`
+    // and go through the normal start path again.
+    if (playback.isActive()) playback.stopPlayback();
+
+    std::unique_ptr<daw::platform::AudioDevice> device;
+    std::unique_ptr<daw::engine::PlaybackSession> session;
+    try {
+        device = playback.deviceFactory();
+        if (device == nullptr) {
+            writeError(err, "audio device factory returned null");
+            return;
+        }
+        const daw::platform::AudioDeviceInfo info = device->info();
+        daw::engine::RenderSnapshot snapshot = daw::engine::buildRenderSnapshot(editor.project());
+        // blockSize uses the pre-start request value, same as the top-level play command.
+        const daw::engine::RenderConfig config{info.sampleRate, info.bufferFrames};
+        session = std::make_unique<daw::engine::PlaybackSession>(std::move(snapshot), config);
+        if (playback.config.loopEnabled) {
+            session->setLoop(playback.config.loopStart, playback.config.loopEnd);
+        }
+        session->setMetronomeEnabled(playback.config.metronomeEnabled);
+        device->start(&daw::engine::PlaybackSession::renderCallback, session.get());
+        session->play();
+        out << "playing: frames=" << session->totalFrames()
+            << " sampleRate=" << info.sampleRate << '\n';
+    } catch (const std::exception& error) {
+        if (device != nullptr) device->stop();
+        session.reset();
+        device.reset();
+        writeError(err, error.what());
+        return;
+    }
+    playback.device = std::move(device);
+    playback.session = std::move(session);
+    playback.active = true;
+}
+
+// After a successful edit while playing: publish a new snapshot from the edited project
+// and release programs retired at the switch (docs/data-models.md 11.5).
+void refreshSnapshot(SessionPlayback& playback, daw::core::Editor& editor, std::ostream& out,
+                     std::ostream& err) {
+    if (!playback.isActive()) return;
+    try {
+        playback.session->updateSnapshot(daw::engine::buildRenderSnapshot(editor.project()));
+    } catch (const std::exception& error) {
+        writeError(err, "snapshot: " + std::string(error.what()));
+        return;
+    }
+    playback.session->collectRetired();
+    out << "snapshot: updated\n";
 }
 
 // Splits one input line per docs/data-models.md 11.5: trim spaces/tabs and the CR of a
@@ -425,8 +579,8 @@ bool parseSessionLine(const std::string& raw, std::string& name, std::string& ar
 
 int runSession(daw::core::Editor& editor, std::istream& in, std::ostream& out,
                std::ostream& err, AudioDeviceFactory deviceFactory) {
-    (void)deviceFactory;  // Playback commands are not handled yet (FR-5).
-    SessionPlaybackConfig playbackConfig;
+    SessionPlayback playback;
+    playback.deviceFactory = std::move(deviceFactory);
 
     std::string line;
     while (std::getline(in, line)) {
@@ -434,7 +588,10 @@ int runSession(daw::core::Editor& editor, std::istream& in, std::ostream& out,
         std::string argument;
         if (!parseSessionLine(line, name, argument)) continue;
 
-        if (name == "quit" || name == "exit") return 0;
+        if (name == "quit" || name == "exit") {
+            playback.stopPlayback();
+            return 0;
+        }
 
         if (name == "status") {
             const daw::core::ProjectSummary summary =
@@ -446,14 +603,75 @@ int runSession(daw::core::Editor& editor, std::istream& in, std::ostream& out,
                 << " clips=" << summary.clips
                 << " notes=" << summary.notes
                 << " controlEvents=" << summary.controlEvents << '\n';
-            out << playbackStatusLine(playbackConfig) << '\n';
+            out << playbackStatusLine(playback) << '\n';
         } else if (name == "show") {
             out << daw::io::QueryJson::showLine(daw::core::summarizeProject(editor.project()))
                 << '\n';
         } else if (name == "undo") {
-            out << (editor.undo() ? "undo: ok\n" : "undo: nothing to undo\n");
+            const bool undone = editor.undo();
+            out << (undone ? "undo: ok\n" : "undo: nothing to undo\n");
+            if (undone) refreshSnapshot(playback, editor, out, err);
         } else if (name == "redo") {
-            out << (editor.redo() ? "redo: ok\n" : "redo: nothing to redo\n");
+            const bool redone = editor.redo();
+            out << (redone ? "redo: ok\n" : "redo: nothing to redo\n");
+            if (redone) refreshSnapshot(playback, editor, out, err);
+        } else if (name == "play") {
+            startPlayback(playback, editor, out, err);
+        } else if (name == "stop") {
+            if (playback.isActive()) {
+                playback.stopPlayback();
+                out << "stopped\n";
+            } else {
+                out << "not playing\n";
+            }
+        } else if (name == "loop") {
+            const std::string_view trimmed = trimSpaceTab(argument);
+            if (trimmed.empty()) {
+                out << "loop: "
+                    << formatLoopState(playback.config.loopEnabled, playback.config.loopStart,
+                                       playback.config.loopEnd)
+                    << '\n';
+            } else if (trimmed == "off") {
+                playback.config.loopEnabled = false;
+                playback.config.loopStart = 0;
+                playback.config.loopEnd = 0;
+                if (playback.isActive()) playback.session->clearLoop();
+                out << "loop: off\n";
+            } else {
+                daw::core::Tick start = 0;
+                daw::core::Tick end = 0;
+                if (!parseLoopRegion(argument, start, end)) {
+                    writeError(err, "invalid loop region");
+                    continue;
+                }
+                // Saved first so a rejected setLoop (defensive: the session-layer checks
+                // already satisfy setLoop's preconditions) leaves the old configuration.
+                playback.config.loopEnabled = true;
+                playback.config.loopStart = start;
+                playback.config.loopEnd = end;
+                if (playback.isActive() &&
+                    !playback.session->setLoop(playback.config.loopStart,
+                                               playback.config.loopEnd)) {
+                    writeError(err, "invalid loop region");
+                    continue;
+                }
+                out << "loop: on " << start << ".." << end << '\n';
+            }
+        } else if (name == "metronome") {
+            const std::string_view trimmed = trimSpaceTab(argument);
+            if (trimmed.empty()) {
+                const bool enabled = playback.isActive()
+                                         ? playback.session->metronomeEnabled()
+                                         : playback.config.metronomeEnabled;
+                out << "metronome: " << (enabled ? "on" : "off") << '\n';
+            } else if (trimmed == "on" || trimmed == "off") {
+                const bool enabled = trimmed == "on";
+                playback.config.metronomeEnabled = enabled;
+                if (playback.isActive()) playback.session->setMetronomeEnabled(enabled);
+                out << "metronome: " << (enabled ? "on" : "off") << '\n';
+            } else {
+                writeError(err, "metronome requires on or off");
+            }
         } else if (name == "help") {
             out << kSessionHelp;
         } else if (name == "batch") {
@@ -476,6 +694,7 @@ int runSession(daw::core::Editor& editor, std::istream& in, std::ostream& out,
                     out << result.createdIds[i];
                 }
                 out << '\n';
+                refreshSnapshot(playback, editor, out, err);
             } catch (const std::exception& error) {
                 writeError(err, error.what());
             }
@@ -527,6 +746,7 @@ int runSession(daw::core::Editor& editor, std::istream& in, std::ostream& out,
             writeError(err, "unknown command: " + name);
         }
     }
+    playback.stopPlayback();
     return 0;
 }
 

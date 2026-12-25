@@ -46,6 +46,12 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
   - 超出 Issue 范围的改动要么删掉，要么在“评审备注”里明确说明原因。
 - **评审**：独立评审子 agent 核对 PR 描述与 diff 的一致性（描述里说的改动在 diff 里存在、diff 里的改动描述提到了、叙述无过程噪声），检查注释卫生，并做**脱离对话可读**检查：把一个从未看过对话的人放到仓库前，只靠仓库内文件能否读懂本次文档与描述。
 
+## 子 agent 使用
+
+- 派出的子 agent 在后台运行，**完成时系统会自动发通知并唤醒主会话**。等待子 agent 结果时不要用 `sleep` 轮询、不要反复查状态；结束当前回复、等自动通知即可。
+- 只有确实需要给运行中的子 agent 补充指令时才用 `SendMessage` 联系它。
+- 收到完成通知后再继续；不要把“还在运行”当成完成，也不要预判它的结果。
+
 ## 文档可读性
 
 文档是给没有当前对话上下文的人（未来的维护者、其他 agent、协作者）看的。
@@ -161,3 +167,4 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 - 2026-12-25：v0.4.0 的 `PlaybackSession` 走带与流式渲染（#41）实现：`playback.hpp/.cpp` 的请求标志与块边界处理、`RenderProgram`（`snapshot`→`click`→`renderer`）、流式 `render`、`finished` 语义、节拍器接线；测试 310 个。
 - 2026-12-25：v0.4.0 的 `PlaybackSession` 循环区间与快照切换（#42）实现：`setLoop`/`clearLoop`/`loopEnabled`/`loopStartTick`/`loopEndTick`、`render` 循环分支（区间外跳起点、回绕优先于结束、同块多次回绕、结束后按循环重播）、`updateSnapshot`（`pending_` exchange 合并、失败保留原状）、`collectRetired` 与 `detail::liveRenderProgramCount()` 测试钩子；测试 328 个。
 - 2026-12-25：v0.4.0 的 CLI `play`（#43）实现：`cli` 的 `play <project.json> [--seconds N]`（默认音频设备实时播放、`device:`/`playback:` 两行摘要、`--seconds` 限时、Ctrl+C 停止、`session.stop()` → `device->stop()` → 销毁的固定退出顺序）、`daw_cli_lib` 链接 `daw_platform`；测试 330 个。
+- 2026-12-26：v0.5.0 命令/查询入口完善设计文档冻结为已确认状态：`docs/requirements.md` v0.5.0 节、`docs/data-models.md` 第 11 节（`daw.query` 请求/结果模型、8 个查询 op、`QueryJson::run`、`session` 行协议）、`docs/decisions/0004-command-query-surface-decisions.md`、`docs/backlog.md` Q-1..Q-4；命令 JSON 保持 schema 1；gateway 只在 ADR 预留边界。

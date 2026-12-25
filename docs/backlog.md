@@ -51,7 +51,7 @@
 | P-5 | 循环区间与播放中快照切换：`setLoop`/`clearLoop`、区间外起播与回绕（段长 `endFrame` 项、回绕优先于结束）、`updateSnapshot`（`pending` exchange 所有权）、块边界切换（第 1 步）、退休栈 CAS 入栈、`collectRetired` | v0.4.0 FR-5, FR-7 | P-4 | 完成 |
 | P-6 | CLI `play <project.json> [--seconds N]` 与测试（假设备、流式与离线逐样本一致等） | v0.4.0 FR-8, NFR-1, NFR-3 | P-2, P-5 | 完成 |
 
-## v0.5.0：命令/查询入口完善（草案，待冻结）
+## v0.5.0：命令/查询入口完善（已冻结，待实现）
 
 | 编号 | 任务 | 需求 | 依赖 | 状态 |
 |---|---|---|---|---|

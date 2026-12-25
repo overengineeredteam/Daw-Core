@@ -1,6 +1,6 @@
 # 数据模型说明
 
-- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 草案）
+- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 冻结）
 - 日期：2026-12-22（第 9 节 2026-12-24；第 10 节 2026-12-25；第 11 节 2026-12-26）
 - 说明：v0.2.0 的模型与 JSON 见第 8 节；v0.3.0 离线引擎的模型见第 9 节；v0.4.0 实时播放的模型见第 10 节；v0.5.0 命令/查询入口的请求/响应模型见第 11 节；第 2、3 节保留为 v0.1.0 的历史格式（`version 1`），并可由 8.5 节迁移。
 
@@ -1181,7 +1181,7 @@ click 波形：对 `i = 0 .. clickFrames − 1`，`sample(i) = kClickAmplitude �
 
 ---
 
-## 11. v0.5.0：命令/查询入口数据模型（2026-12-26 草案）
+## 11. v0.5.0：命令/查询入口数据模型（2026-12-26 冻结）
 
 本节描述 v0.5.0「命令/查询入口完善」新增的**请求/响应模型**：查询请求文件 `daw.query`、查询结果 JSON、`daw_cli session` 的行协议。第 8 节的 `Project` 与第 9、10 节的渲染/实时模型是输入，本节不修改它们；命令 JSON（`schema 1` + `baseVersion` + `commands`，v0.2.0 FR-5）保持原形状不变。gateway（网关，把外部命令/查询接到 core 的边界层）本版本只在决策文档中定义边界，不建目录、不写代码。
 
@@ -1269,7 +1269,7 @@ click 波形：对 `i = 0 .. clickFrames − 1`，`sample(i) = kClickAmplitude �
   - 按第一个空白切成命令名 `name` 与参数部分 `argument`（`argument` 再去首尾空白）。
   - 若 `argument` 长度 ≥ 2 且首尾是同种引号（`"` 或 `'`），去掉最外层两个引号；否则按原文本处理（`argument` 是首个空白之后的整段原文，因此 `save a b.json` 的路径就是 `a b.json`，无引号也保留空格；引号只是可选的包裹，用于把路径显示成一段）。
   - 行内不解析转义。
-  - 无参数的读命令（`status`、`show`、`undo`、`redo`、`play`、`stop`、`help`、`quit`、`exit`）若带多余 `argument` → 忽略多余参数照常执行（不报错）；需要参数的命令把整个 `argument` 当作参数（如 `notes c2 extra` 的 clipId 是 `c2 extra`，查不到就按未知 clipId 报错）；`loop` 要求 `argument` 恰好 2 段（见下）。
+  - 无参数命令（`status`、`show`、`undo`、`redo`、`play`、`stop`、`help`、`quit`、`exit`）若带多余 `argument` → 忽略多余参数照常执行（不报错）；需要参数的命令把整个 `argument` 当作参数（如 `notes c2 extra` 的 clipId 是 `c2 extra`，查不到就按未知 clipId 报错）；`loop` 要求 `argument` 恰好 2 段（见下）。
 - 输出行一律以换行符结尾；错误一律写 `err`、格式 `error: <message>`，会话不中断；`quit`/`exit`/EOF 时先停止播放（若有），退出码 0。
 
 **版本与 `baseVersion`**：`Editor` 从 `version=0` 开始；每次成功的 `batch`、`undo`、`redo` 都使 `version` 加 1（`undo`/`redo` 不回退版本，`core/src/editor.cpp` 的语义）；`undoDepth` 为 undo 栈长度（上限 100），`redoDepth` 为 redo 栈长度；新的 `batch` 成功后 `redoDepth` 清零。`batch` 的命令文件顶层 `baseVersion` 必须等于执行前的 `version`，否则整批被拒，错误为 `CommandError` 原文（`baseVersion N does not match current version M`）。会话只经 `CommandJson::loadFile` + `Editor::executeBatch` 执行命令文件，不接受其他批处理 API。
@@ -1348,7 +1348,7 @@ commands:
   status
   save out.json
   quit
-stdout（13 行，按输入逐条对应）：
+stdout（12 行，按输入逐条对应）：
   version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0
   playback: inactive loop=off metronome=off
   applied: tracks=1 notes=2 controlEvents=0 created=
@@ -1368,15 +1368,15 @@ stdout（13 行，按输入逐条对应）：
 **播放命令语义**：
 
 - `active` 是会话层标记：会话持有非空 `PlaybackSession` 且 `device->start` 已被调用（**不**用 `PlaybackSession::playing()`，它要等下一次 `render` 才为 true）。`active` 时 `status` 的 `loop=`/`metronome=` 读 `PlaybackSession` 的 getter（因此能验证 `setLoop`/`setMetronomeEnabled` 在播放会话上生效）；`inactive` 时读会话层保存的配置。
-- 测试工厂约定（`tests/platform/fake_audio_device.hpp` 的 `daw::test::FakeDevice`）：工厂每次调用返回一个新实例（`FakeDevice` 只能 `start` 一次），且必须显式带非零 `AudioDeviceInfo`：`FakeDevice(AudioDeviceInfo{48000, 2, 1056})`（默认构造 `bufferFrames == 0` 会让 `RenderConfig.blockSize == 0`，`Renderer::prepare` 抛 `std::invalid_argument`）；测试在工厂里保留返回设备的裸指针（如 `auto* raw = new FakeDevice(info); return std::unique_ptr<AudioDevice>(raw);`）以便 `pump()`；`pump()` 每次推进 `info.bufferFrames` 帧，循环为 off 时 `pump()` 到 `finished()` 需 `ceil(totalFrames / bufferFrames)` 次（14400/1056 → 14 次）；`FakeDevice::pump` 要求 `running()`（`start` 后为 true）且 `frames <= info.bufferFrames`。
-- `play`：`active` 且未 `finished` → `error: already playing`；`active` 且 `finished` → 先 `device->stop()`、销毁旧会话与设备，再按下面流程重新开始（不报 `already playing`）；未 `active` → `device = deviceFactory()` → `info = device->info()` → `RenderConfig{info.sampleRate, info.bufferFrames}` → `PlaybackSession(buildRenderSnapshot(editor.project()), config)` → 应用会话 `loop`（若有，`setLoop`）与 `metronome`（`setMetronomeEnabled`）→ `device->start(&PlaybackSession::renderCallback, &session)` → `session.play()` → 输出 `playing: frames=<total> sampleRate=<sr>`、置 `active`（顺序同 v0.4 FR-8：先 `start` 后 `play`）。任何一步抛错：若设备已创建先 `device->stop()` 再销毁，`active` 保持 false，`error: <message>`。
+- 测试工厂约定（`tests/platform/fake_audio_device.hpp` 的 `daw::test::FakeDevice`）：工厂每次调用返回一个新实例（`FakeDevice` 只能 `start` 一次），且必须显式带非零 `AudioDeviceInfo`：`FakeDevice(AudioDeviceInfo{48000, 2, 1056})`（默认构造 `bufferFrames == 0` 会让 `RenderConfig.blockSize == 0`，`Renderer::prepare` 抛 `std::invalid_argument`）；测试在工厂里保留返回设备的裸指针（如 `auto* raw = new FakeDevice(info); return std::unique_ptr<AudioDevice>(raw);`）以便 `pump()`；`pump()` 每次推进 `info.bufferFrames` 帧，循环为 off 时 `pump()` 到 `finished()` 需 `ceil(totalFrames / bufferFrames)` 次（14400/1056 → 14 次）；`FakeDevice::pump` 要求 `running()`（`start` 后为 true）且 `1 <= frames <= info.bufferFrames`。
+- `play`：`active` 且未 `finished` → `error: already playing`；`active` 且 `finished` → 先 `device->stop()`、销毁旧会话与设备（不输出 `stopped`），再按下面流程重新开始（不报 `already playing`，只输出 `playing:` 行）；未 `active` → `device = deviceFactory()` → `info = device->info()` → `RenderConfig{info.sampleRate, info.bufferFrames}` → `PlaybackSession(buildRenderSnapshot(editor.project()), config)` → 应用会话 `loop`（若有，`setLoop`）与 `metronome`（`setMetronomeEnabled`）→ `device->start(&PlaybackSession::renderCallback, &session)` → `session.play()` → 输出 `playing: frames=<total> sampleRate=<sr>`、置 `active`（顺序同 v0.4 FR-8：先 `start` 后 `play`）。任何一步抛错：若设备已创建先 `device->stop()` 再销毁，`active` 保持 false，`error: <message>`。
 - `stop`：`active` → `device->stop()`、销毁 `PlaybackSession` 与设备、`active = false`、输出 `stopped`；否则输出 `not playing`。
-- `loop <startTick> <endTick>`：`argument` 按空白切分必须恰好 2 段，每段是十进制整数（可带一个前导 `+`，不允许 `-`、十六进制、小数点、其他字符）；会话层校验 `start >= 0`、`end > start`、`end <= 0x0FFFFFFF`（`core::kMaxTick`；超上限直接拒绝，不依赖 `setLoop` 的夹取）；校验通过后保存为会话循环配置；`active` 时调用 `playback.setLoop(start, end)`（会话层已校验通过的 `<start, end>` 必然满足 `setLoop` 的约束，返回 false 只是防御性分支 → `error: invalid loop region` 且保持原配置）；成功输出 `loop: on <start>..<end>`。`loop off`：清除配置（`active` 时 `clearLoop()`）→ `loop: off`。`loop`：输出 `loop: on <start>..<end>` 或 `loop: off`。
+- `loop <startTick> <endTick>`：`argument` 按空白切分必须恰好 2 段，每段是十进制整数（可带一个前导 `+`，不允许 `-`、十六进制、小数点、其他字符）；会话层校验 `start >= 0`、`end > start`、`end <= 0x0FFFFFFF`（`core::kMaxTick`；超上限直接拒绝，不依赖 `setLoop` 的夹取）；校验通过后先保存为会话循环配置、`active` 时再调用 `playback.setLoop(start, end)`（会话层已校验通过的 `<start, end>` 必然满足 `setLoop` 的约束，返回 false 只是不可达的防御性分支 → `error: invalid loop region`，不影响已保存的配置）；成功输出 `loop: on <start>..<end>`。`loop off`：清除配置（`active` 时 `clearLoop()`）→ `loop: off`。`loop`：输出 `loop: on <start>..<end>` 或 `loop: off`。
 - `metronome on|off`：设置开关；`active` 时调用 `playback.setMetronomeEnabled`；输出 `metronome: on|off`。`metronome`：输出当前状态。
 - `loop`/`metronome` 是会话层状态：`stop` 后保留，下次 `play` 重新应用（`setLoop`/`setMetronomeEnabled`）；不进入 `Project`、undo 与工程 JSON。
 - 播放中（`active`）的 `batch`/`undo`/`redo` 成功后在本次命令输出之后执行 `updateSnapshot(buildRenderSnapshot(editor.project()))` 再 `collectRetired()`：成功额外输出一行 `snapshot: updated`；失败 `err` 输出 `error: snapshot: <message>`、旧快照继续。
 
-### 11.6 设计点（2026-12-26 草案，待冻结）
+### 11.6 已确认的设计点（2026-12-26 冻结）
 
 1. 查询请求文件是独立格式 `daw.query`（`schema: 1` + `queries`），不并入命令文件；命令 JSON 保持 v0.2.0 的 `schema 1` 形状不变。
 2. 查询在请求层把未知 ID 当错误（与 CLI `notes`/`controls` 现有行为一致）；`core::query` 的 C++ 函数保持 `std::nullopt`/空序列语义不变。

@@ -1,6 +1,6 @@
 # 需求文档
 
-本文档按版本分节：v0.1.0（已发布）；v0.2.0（模型地基，已实现，2026-12-24 发布）；v0.3.0（离线引擎，已实现，2026-12-25 发布）；v0.4.0（实时播放，已实现，2026-12-25 发布）；v0.5.0（命令/查询入口完善，设计草案，2026-12-26）。
+本文档按版本分节：v0.1.0（已发布）；v0.2.0（模型地基，已实现，2026-12-24 发布）；v0.3.0（离线引擎，已实现，2026-12-25 发布）；v0.4.0（实时播放，已实现，2026-12-25 发布）；v0.5.0（命令/查询入口完善，设计已冻结，2026-12-26）。
 
 # v0.1.0：MIDI ↔ JSON 双向转换
 
@@ -644,7 +644,7 @@
 
 # 需求文档：命令/查询入口完善（v0.5.0）
 
-- 状态：草案（2026-12-26 第 2 稿，待评审确认后冻结；实现以此为准，变更需先改文档并说明原因）
+- 状态：已确认（2026-12-26 冻结；实现以此为准，变更需先改文档并说明原因）
 - 日期：2026-12-26
 - 设计依据：`docs/decisions/0004-command-query-surface-decisions.md`、`docs/data-models.md` 第 11 节。
 
@@ -731,7 +731,7 @@
 
 - 启动：`daw_cli session <project.json>`（`argv` 个数不是 3 则退出码 2、stderr usage）；加载工程（v1 迁移提示）→ 构造 `core::Editor`（内存 undo 历史）→ 逐行读 stdin 直到 EOF 或 `quit`/`exit`；退出码 0。
 - 可测试入口：`daw::cli::runSession(core::Editor& editor, std::istream& in, std::ostream& out, std::ostream& err, AudioDeviceFactory deviceFactory)`（声明在 `cli/cli_app.hpp`；`AudioDeviceFactory = std::function<std::unique_ptr<daw::platform::AudioDevice>()>`）。`daw::cli::run` 的 `session` 分支加载工程后调用它，传 `std::cin`/`std::cout`/`std::cerr` 与 `&daw::platform::createDefaultAudioDevice`。测试用 `std::istringstream`（脚本）、`std::ostringstream`（捕获 out/err）与返回 `FakeDevice` 的工厂直接调用 `runSession`，不打开真实设备（见 NFR-3）。
-- 行协议：每行去掉首尾空白（空白指空格 `' '` 与制表符 `'\t'`，行尾的 `\r` 也去掉）；空行忽略；按第一个空白切成命令名 `name` 与参数部分 `argument`（`argument` 再去首尾空白）；若 `argument` 以成对的双引号 `"` 或单引号 `'` 包住（长度 ≥ 2 且首尾同种引号）则去掉最外层的两个引号，否则按原文本处理（`argument` 是首个空白后的整段原文，路径可含空格，引号只是可选包裹）。**不打印提示符**（便于脚本与测试）。输出行一般单行、以换行符结尾（`help` 是唯一多行输出）；**错误**（`error: <message>`）写 `err`，**正常状态**（如 `undo: nothing to undo`、`redo: nothing to redo`、`not playing`）写 `out`；会话继续；EOF、`quit`/`exit` 时停止播放并以退出码 0 结束。
+- 行协议：每行去掉首尾空白（空白指空格 `' '` 与制表符 `'\t'`，行尾的 `\r` 也去掉）；空行忽略；按第一个空白切成命令名 `name` 与参数部分 `argument`（`argument` 再去首尾空白）；若 `argument` 以成对的双引号 `"` 或单引号 `'` 包住（长度 ≥ 2 且首尾同种引号）则去掉最外层的两个引号，否则按原文本处理（`argument` 是首个空白后的整段原文，路径可含空格，引号只是可选包裹）。无参数命令（`status`、`show`、`undo`、`redo`、`play`、`stop`、`help`、`quit`、`exit`）带多余参数时忽略多余参数照常执行；需要参数的命令把整个 `argument` 当作参数。**不打印提示符**（便于脚本与测试）。输出行一般单行、以换行符结尾（`help` 是唯一多行输出）；**错误**（`error: <message>`）写 `err`，**正常状态**（如 `undo: nothing to undo`、`redo: nothing to redo`、`not playing`）写 `out`；会话继续；EOF、`quit`/`exit` 时停止播放并以退出码 0 结束。
 - 版本与 `baseVersion` 语义（与 `core::Editor` 一致）：会话从 `version=0` 开始；每次成功的 `batch`、`undo`、`redo` 都使 `version` 加 1（`undo`/`redo` 不回退版本）；`undoDepth` 是 undo 栈长度（上限 100），`redoDepth` 是 redo 栈长度（`undo` 后 +1、新的 `batch` 成功后清空）；后续 `batch` 的命令文件顶层 `baseVersion` 必须等于当时 `status` 输出的 `version`，否则整批被拒（`CommandError` 原文：`baseVersion N does not match current version M`）。会话只接受既有 schema 1 命令文件（`CommandJson::loadFile` + `Editor::executeBatch`），不引入其他批处理 API。
 - 命令（编辑与查询）：
 
@@ -754,7 +754,7 @@
 - 编辑只改内存中的 `Editor`，不自动写盘；undo/redo 不自动写盘；`save` 显式写盘。测试断言见 `docs/data-models.md` 11.5 的“脚本 → 期望输出”对照。
 
 验收（`runSession` + `std::istringstream` 脚本驱动，不打开真实设备）：
-- 脚本 `status` → `batch valid.json`（`baseVersion: 0`）→ `status` → `undo` → `status` → `redo` → `status` → `save out.json` → `quit`：按 `docs/data-models.md` 11.5 的“脚本 → 期望输出对照”（9 条命令、13 行 stdout）逐行断言（四次 `status` 的 `version` 依次 0、1、2、3；`undoDepth`/`redoDepth` 依次 0/0、1/0、0/1、1/0）；`out.json` 内容与 `edit` 等价、退出码 0。
+- 脚本 `status` → `batch valid.json`（`baseVersion: 0`）→ `status` → `undo` → `status` → `redo` → `status` → `save out.json` → `quit`：按 `docs/data-models.md` 11.5 的“脚本 → 期望输出对照”（9 条命令、12 行 stdout）逐行断言（四次 `status` 的 `version` 依次 0、1、2、3；`undoDepth`/`redoDepth` 依次 0/0、1/0、0/1、1/0）；`out.json` 内容与 `edit` 等价、退出码 0。
 - `baseVersion` 不匹配的 `batch` 被拒（stderr `error:` 含 `does not match current version`），状态与版本不变。
 - 未知命令/缺参数/非法命令文件：stderr `error:`、会话继续、后续命令仍执行、退出码 0。
 - `notes`/`controls`/`automation`/`show` 与顶层命令输出一致；未知 ID 报错。
@@ -765,10 +765,10 @@
 ### FR-5 CLI `session` 播放命令（`play`/`stop`/`loop`/`metronome`）
 
 - 会话用 `AudioDeviceFactory` 创建设备（`run` 传 `createDefaultAudioDevice`；测试传返回 `FakeDevice` 的工厂）。`play` 时：
-  - 若会话已持有 `PlaybackSession` 且设备已 `start`（会话层标记 `active`，不用 `PlaybackSession::playing()`——它要等下一次 `render` 才为 true）：且**未** `finished()` → stderr `error: already playing`，状态不变；已经 `finished()` → 先停掉旧会话（见下条），不走 `already playing`。
+  - 若会话已持有 `PlaybackSession` 且设备已 `start`（会话层标记 `active`，不用 `PlaybackSession::playing()`——它要等下一次 `render` 才为 true）：且**未** `finished()` → stderr `error: already playing`，状态不变；已经 `finished()` → 先停掉旧会话（不输出 `stopped`），不走 `already playing`，只输出 `playing:` 行。
   - 否则：`device = factory()` → `info = device->info()` → `snapshot = buildRenderSnapshot(editor.project())` → `RenderConfig{info.sampleRate, info.bufferFrames}`（`blockSize` 取启动前请求值 `info.bufferFrames`，同 v0.4 FR-8）→ 构造 `PlaybackSession(std::move(snapshot), config)` → 应用会话当前 `loop`（若有，`setLoop`）与 `metronome` 状态（`setMetronomeEnabled`）→ `device->start(&PlaybackSession::renderCallback, &session)` → `session.play()`（顺序同 v0.4 FR-8：先 `start` 后 `play`）；成功输出 `playing: frames=<totalFrames> sampleRate=<info.sampleRate>` 并置 `active`。
   - 设备不可用/格式不满足/快照失败/工厂返回空指针 → stderr `error: <message>`，会话保持 `active == false`（不进入播放状态）；失败路径若设备已创建，先 `device->stop()` 再销毁。
-  - 已播完（`active` 且 `PlaybackSession::finished()`）时再次 `play`：同样先 `stop` 掉旧的（`device->stop()`、销毁会话与设备）再按上面的流程从头 `play`，不报 `already playing`。
+  - 已播完（`active` 且 `PlaybackSession::finished()`）时再次 `play`：同样先 `stop` 掉旧的（`device->stop()`、销毁会话与设备，不输出 `stopped`）再按上面的流程从头 `play`，不报 `already playing`（只输出 `playing:` 行）。
 - `stop`：`active` 时 → `device->stop()` 后销毁 `PlaybackSession` 与设备 → 输出 `stopped`、`active = false`；否则输出 `not playing`（输出到 out）。`loop`/`metronome` 配置保留到下次 `play`。
 - `loop <startTick> <endTick>`：`argument` 必须恰好由两个整数片段组成（按空格/制表符切分且片段数为 2；每段只允许十进制数字，可带一个前导 `+`；不允许负号、十六进制、小数点、多余字符）；会话层先校验 `startTick >= 0`、`endTick > startTick`、`endTick <= 0x0FFFFFFF`（`core::kMaxTick`；`endTick` 超上限直接拒绝，不依赖 `PlaybackSession::setLoop` 的夹取）；校验通过后作为会话的循环配置保存；播放中同时调用 `playback.setLoop(start, end)`（返回 false → stderr `error: invalid loop region`，保持原配置）；成功输出 `loop: on <start>..<end>`。`loop off`：清除配置（播放中调用 `clearLoop`）并输出 `loop: off`。`loop`（无参数）：输出 `loop: on <start>..<end>` 或 `loop: off`。参数非法/解析失败：stderr `error: invalid loop region`。
 - `metronome on` / `metronome off`：设置会话的节拍器开关；播放中同时调用 `playback.setMetronomeEnabled`；输出 `metronome: on` / `metronome: off`。`metronome`（无参数）：输出 `metronome: on` 或 `metronome: off`。其他参数：stderr `error: metronome requires on or off`。
@@ -778,8 +778,8 @@
 
 验收：
 - `runSession` + `FakeDevice` 工厂（`tests/platform/fake_audio_device.hpp`）：工厂每次返回新 `FakeDevice(AudioDeviceInfo{48000, 2, 1056})` 并保留裸指针供测试 `pump()`（默认构造 `bufferFrames == 0` 会让 `blockSize == 0` 抛错，必须显式配置）。`play` 成功 → `playing: frames=<n> sampleRate=<sr>`、`status` 第二行由 `playback: inactive` 变 `playback: active position=0/<total> frames`、`stop` → `stopped`、再 `stop` → `not playing`；`play` 两次（未 pump）→ 第二次 `error: already playing`。
-- `FakeDevice` 的 `pump()` 驱动到 `finished`（loop off；14400 帧工程、`bufferFrames=1056` 时第 14 次 `pump()` 后 `finished()` 为 true；`pump()` 要求设备 `running()` 且 `frames <= info.bufferFrames`）：`status` 第二行含 `finished`，再 `play` 成功（先停旧会话、新工厂实例，不报 `already playing`）。
-- 不依赖设备：`loop 0 1920` → `loop: on 0..1920`；`status` 播放行 `loop=on 0..1920`；`loop off` → `loop: off`；`loop` → `loop: off`；`loop x y`、`loop 10 10`、`loop 0 9999999999`、`loop -1 10`、`loop 0 10 20` → `error: invalid loop region`；`metronome on` / `metronome` / `metronome off` 输出与 `status` 一致。`status` 的 `loop=`/`metronome=` 在 `active` 时取自 `PlaybackSession` 的 getter（`loopEnabled()`/`loopStartTick()`/`loopEndTick()`/`metronomeEnabled()`），`inactive` 时取自会话层配置；因此 `stop` 后 `status` 仍显示保留的配置，再 `play` 后 `status` 显示 `PlaybackSession` 上重新应用后的值（`loop=on 0..1920`、`metronome=on`）；并可用 `FakeDevice` `pump` 验证：开启 loop 后 `pump` 超过 `totalFrames` 仍不出现 `finished`。
+- `FakeDevice` 的 `pump()` 驱动到 `finished`（loop off；14400 帧工程、`bufferFrames=1056` 时第 14 次 `pump()` 后 `finished()` 为 true；`pump()` 要求设备 `running()` 且 `1 <= frames <= info.bufferFrames`）：`status` 第二行含 `finished`，再 `play` 成功（先停旧会话、新工厂实例，不报 `already playing`）。
+- 不依赖设备：`loop 0 1920` → `loop: on 0..1920`；`status` 第二行 `playback: inactive loop=on 0..1920 metronome=off`；`loop off` → `loop: off`；`loop` → `loop: off`；`loop x y`、`loop 10 10`、`loop 0 9999999999`、`loop -1 10`、`loop 0 10 20` → `error: invalid loop region`；`metronome on` / `metronome` / `metronome off` 输出与 `status` 一致。`status` 的 `loop=`/`metronome=` 在 `active` 时取自 `PlaybackSession` 的 getter（`loopEnabled()`/`loopStartTick()`/`loopEndTick()`/`metronomeEnabled()`），`inactive` 时取自会话层配置；因此 `stop` 后 `status` 仍显示保留的配置，再 `play` 后 `status` 显示 `PlaybackSession` 上重新应用后的值（`loop=on 0..1920`、`metronome=on`）；并可用 `FakeDevice` `pump` 验证：开启 loop 后 `pump` 超过 `totalFrames` 仍不出现 `finished`。
 - 播放中 `batch` 成功输出 `snapshot: updated`。
 - 设备工厂抛错（模拟 Linux 无后端）：`play` → stderr `error: <message>`、`status` 仍为 `playback: inactive`、会话继续。
 - 真实音频设备上的听感（播放中快照切换、循环、节拍器）：Windows 开发机手工运行 `session` 验证（不写自动化测试）。
@@ -798,7 +798,7 @@
 - NFR-2 跨平台：Linux CI 与 Windows 开发机均通过；`session` 的 `play` 在 Linux 走设备不可用分支。
 - NFR-3 测试：每条 FR 验收有自动化测试；`session` 用 `runSession(Editor&, istream&, ostream&, ostream&, AudioDeviceFactory)` + `std::istringstream` 脚本与 `FakeDevice` 工厂测试，不打开真实设备；新测试追加到 `tests/cli_test.cpp` 或新建测试文件并在 `tests/CMakeLists.txt` 显式登记的源列表里加入；独立黑盒验收套件不更新（阶段 3 不扩展验收套件，v0.3.0 的 2288 检查仍通过）。
 - NFR-4 依赖：不新增第三方依赖。
-- NFR-5 兼容性：命令 JSON schema 1、`daw.project` v2、既有 CLI 命令的输出格式与退出码不变；既有测试断言不变。
+- NFR-5 兼容性：命令 JSON schema 1、`daw.project` v2、既有 CLI 命令的输出格式与退出码不变（唯一例外：`printUsage` 增加 `query`/`automation`/`session` 三行）；既有测试断言不变。
 - NFR-6 错误处理：非法查询文件、未知 op、未知 ID、设备不可用明确报错；失败不产生半成品文件；`session` 内命令错误不终止会话。
 
 ## 约束与假设

@@ -51,6 +51,15 @@
 | P-5 | 循环区间与播放中快照切换：`setLoop`/`clearLoop`、区间外起播与回绕（段长 `endFrame` 项、回绕优先于结束）、`updateSnapshot`（`pending` exchange 所有权）、块边界切换（第 1 步）、退休栈 CAS 入栈、`collectRetired` | v0.4.0 FR-5, FR-7 | P-4 | 完成 |
 | P-6 | CLI `play <project.json> [--seconds N]` 与测试（假设备、流式与离线逐样本一致等） | v0.4.0 FR-8, NFR-1, NFR-3 | P-2, P-5 | 完成 |
 
+## v0.5.0：命令/查询入口完善（已冻结，待实现）
+
+| 编号 | 任务 | 需求 | 依赖 | 状态 |
+|---|---|---|---|---|
+| Q-1 | `io::QueryJson` 补齐与查询请求文件：`summary`/`tracks`/`automation`/`run`、`QueryJsonError`；`daw.query` schema 1 解析（8 个查询 op）与结果数组 | v0.5.0 FR-1, FR-2 | — | 待开始 |
+| Q-2 | CLI `query` 与 `automation`：`query <project.json> <query.json>`、`automation <project.json> <trackId>`、`printUsage`/参数校验、v1 迁移提示 | v0.5.0 FR-3 | Q-1 | 待开始 |
+| Q-3 | CLI `session` 编辑/查询命令：`Editor` 的 `undoDepth()`/`redoDepth()`、行协议、`batch`/`undo`/`redo`/`status`/`show`/`notes`/`controls`/`automation`/`save`/`help`/`quit` | v0.5.0 FR-4 | — | 待开始 |
+| Q-4 | CLI `session` 播放命令与 Gateway 预留：`play`/`stop`/`loop`/`metronome`、播放中快照切换、`docs/decisions/0004`、路线图/文档同步 | v0.5.0 FR-5, FR-6 | Q-3 | 待开始 |
+
 ## 后续版本
 
 见 `docs/roadmap.md` 第 4 节阶段 1–8（1 离线引擎、2 实时播放、3 命令/查询入口完善、4 MIDI 语义补全、5 编辑增强、6 音频能力、7 效果与插件、8 Android 音频后端）；NDK 交叉编译与 Android 后端在阶段 8 一起做。

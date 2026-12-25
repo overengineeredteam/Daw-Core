@@ -6,6 +6,8 @@
 
 **v0.4.0：实时播放**（已发布，2026-12-25：`platform` `AudioDevice` 与 WASAPI 后端、`Renderer` 实时扩展、`ClickTrack` 节拍器、`PlaybackSession` 走带/流式渲染/循环与快照切换、CLI `play`）
 
+**v0.5.0：命令/查询入口完善**（设计已冻结，2026-12-26：查询请求文件 `daw.query` 与 `QueryJson::run`、CLI `query`/`automation`、`daw_cli session` 交互式会话、Gateway 边界预留；待实现）
+
 **v0.3.0：离线引擎**（已发布，2026-12-25：`engine` 渲染快照、`Renderer` 调度/合成/混音/automation、`io` `WavWriter`、CLI `render`、验收套件更新）
 
 **v0.2.0：模型地基**（已发布，2026-12-24：Project v2 模型、稳定 ID、JSON v2 与 v1 迁移、TempoMap 换算、Editor 事务与 undo/redo、命令集 A/B（全部 31 个编辑命令）、查询接口与命令 JSON、CLI `edit`/`show`/`notes`/`controls`、验收套件更新到 v2）
@@ -48,6 +50,7 @@ build/dev/bin/daw_cli.exe play project.json --seconds 5   # 实时播放（Windo
 - [ADR-0001：模型 v2 决策](docs/decisions/0001-model-v2-decisions.md)
 - [ADR-0002：离线引擎决策](docs/decisions/0002-offline-engine-decisions.md)
 - [ADR-0003：实时播放决策](docs/decisions/0003-realtime-playback-decisions.md)
+- [ADR-0004：命令/查询入口决策](docs/decisions/0004-command-query-surface-decisions.md)
 - [Backlog](docs/backlog.md)
 - [开发约束](CLAUDE.md)
 

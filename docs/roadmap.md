@@ -1,6 +1,6 @@
 # Daw-Core 路线图与仓库范围
 
-- 状态：已确认（2026-12-23 冻结；2026-12-25 当前状态更新，阶段 2 范围与 NDK 挪到阶段 8 为草案修改，待确认后冻结）
+- 状态：已确认（2026-12-23 冻结；2026-12-25 更新：阶段 2 范围与 NDK 挪到阶段 8 已确认）
 - 说明：本文档定义 `daw-core` 仓库的边界、整体功能范围与分阶段路线。单版本的可验收需求写入 `docs/requirements.md`。
 
 ## 1. 定位与边界
@@ -86,4 +86,4 @@
 - v0.1.0 已完成：MIDI ↔ JSON 双向转换（仅 I/O 基础层）。
 - v0.2.0 已完成（2026-12-24）：阶段 0 模型地基（Project v2、稳定 ID、JSON v2 与迁移、TempoMap、Editor、命令集 A/B、查询接口、命令 JSON、CLI、验收套件）。
 - v0.3.0 已完成（2026-12-25）：阶段 1 离线引擎（`engine` 渲染快照、`Renderer` 调度/合成/混音/automation、`io::WavWriter`、CLI `render`、验收套件 2288 检查 0 失败）。
-- 下一阶段：阶段 2 实时播放（v0.4.0，设计草案见 `docs/requirements.md` v0.4.0 节、`docs/data-models.md` 第 10 节、`docs/decisions/0003-realtime-playback-decisions.md`；Android NDK 交叉编译挪到阶段 8）。
+- 下一阶段：阶段 2 实时播放（v0.4.0，设计文档见 `docs/requirements.md` v0.4.0 节、`docs/data-models.md` 第 10 节、`docs/decisions/0003-realtime-playback-decisions.md`；需求、数据模型与决策均已冻结；Android NDK 交叉编译挪到阶段 8）。

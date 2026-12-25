@@ -40,7 +40,7 @@
 | E-4 | `io::WavWriter` 与 CLI `render <project.json> <out.wav>` | v0.3.0 FR-5, FR-6, NFR-6 | E-2 | 完成 |
 | E-5 | v0.3.0 验收测试：确定性、block size 无关、事件时序、混音、automation、Clip 窗口、空工程、WAV 头；错误处理与性能（NFR-5/NFR-6 由跨任务实现满足、E-5 验收）；跨平台与依赖由 Linux CI、开发机验证与构建检查覆盖（NFR-2/NFR-4） | v0.3.0 NFR-1, NFR-3, NFR-5 | E-2, E-3, E-4 | 完成 |
 
-## v0.4.0：实时播放（草案，待冻结）
+## v0.4.0：实时播放（已冻结，待实现）
 
 | 编号 | 任务 | 需求 | 依赖 | 状态 |
 |---|---|---|---|---|

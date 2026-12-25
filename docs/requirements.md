@@ -1,6 +1,6 @@
 # 需求文档
 
-本文档按版本分节：v0.1.0（已发布）；v0.2.0（模型地基，已实现，2026-12-24 发布）；v0.3.0（离线引擎，已实现，2026-12-25 发布）；v0.4.0（实时播放，已实现，2026-12-25 发布）；v0.5.0（命令/查询入口完善，设计已冻结，2026-12-26）。
+本文档按版本分节：v0.1.0（已发布）；v0.2.0（模型地基，已实现，2026-12-24 发布）；v0.3.0（离线引擎，已实现，2026-12-25 发布）；v0.4.0（实时播放，已实现，2026-12-25 发布）；v0.5.0（命令/查询入口完善，已实现，2026-12-26 发布）。
 
 # v0.1.0：MIDI ↔ JSON 双向转换
 
@@ -644,7 +644,7 @@
 
 # 需求文档：命令/查询入口完善（v0.5.0）
 
-- 状态：已确认（2026-12-26 冻结；实现以此为准，变更需先改文档并说明原因）
+- 状态：已实现并发布（v0.5.0，2026-12-26）；设计已确认（2026-12-26 冻结）
 - 日期：2026-12-26
 - 设计依据：`docs/decisions/0004-command-query-surface-decisions.md`、`docs/data-models.md` 第 11 节。
 
@@ -662,7 +662,7 @@
 - `io` 查询请求文件：`daw.query` schema 1（顶层 `schema: 1` + `queries` 数组，每项 `{op, args?}`）；解析与执行入口 `QueryJson::run(const core::Project&, std::string_view)` → 结果数组 JSON；错误类型 `QueryJsonError`。
 - `cli`：新增 `query <project.json> <query.json>`、`automation <project.json> <trackId>`、`session <project.json>`（交互式：编辑、查询、播放、循环、节拍器、保存、退出）；`session` 的 `play`/`stop`/`loop`/`metronome` 复用 `PlaybackSession` 与 `AudioDevice`。`session` 的实现拆出可测试入口 `daw::cli::runSession(core::Editor&, std::istream& in, std::ostream& out, std::ostream& err, AudioDeviceFactory deviceFactory)`（`cli/cli_app.hpp` 声明；`AudioDeviceFactory = std::function<std::unique_ptr<daw::platform::AudioDevice>()>`），`daw::cli::run` 的 `session` 分支只做“加载工程 + 构造 Editor + 传 `std::cin`/`std::cout`/`std::cerr` + `createDefaultAudioDevice`”的装配；测试用 `std::istringstream`/`std::ostringstream` 与 `FakeDevice` 工厂直接驱动 `runSession`（见 11.5）。
 - `core`：`Editor` 增加只读 `undoDepth()`、`redoDepth()`（供 `session status` 输出）。
-- 文档：`docs/decisions/0004-command-query-surface-decisions.md`、`docs/data-models.md` 第 11 节（`daw.query` 请求/响应模型、查询 op 表、错误表、`session` 行协议）、`docs/backlog.md` v0.5.0 表、`docs/roadmap.md` 阶段 3 与当前状态、`CLAUDE.md` 当前状态、`README.md` 文档列表与用法（`query`/`automation`/`session`，实现 PR 时补充）。
+- 文档：`docs/decisions/0004-command-query-surface-decisions.md`、`docs/data-models.md` 第 11 节（`daw.query` 请求/响应模型、查询 op 表、错误表、`session` 行协议）、`docs/backlog.md` v0.5.0 表、`docs/roadmap.md` 阶段 3 与当前状态、`CLAUDE.md` 当前状态、`README.md` 文档列表与用法（`query`/`automation`/`session`）。
 - 测试：查询请求解析/执行/错误、`QueryJson` 新函数、`Editor` 深度 getter、CLI `query`/`automation`/`session` 脚本驱动测试（不打开真实设备）。
 
 ### 不做（v0.5.0 非目标）

@@ -127,7 +127,7 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 
 ## 版本
 
-- 语义化版本（`MAJOR.MINOR.PATCH`）。`v0.1.0` 已于 2026-12-21 发布，`v0.2.0` 已于 2026-12-24 发布，`v0.3.0` 已于 2026-12-25 发布，`v0.4.0` 已于 2026-12-25 发布；下一阶段为路线图阶段 3 命令/查询入口完善。
+- 语义化版本（`MAJOR.MINOR.PATCH`）。`v0.1.0` 已于 2026-12-21 发布，`v0.2.0` 已于 2026-12-24 发布，`v0.3.0` 已于 2026-12-25 发布，`v0.4.0` 已于 2026-12-25 发布，`v0.5.0` 已于 2026-12-26 发布；下一阶段为路线图阶段 4 MIDI 语义补全。
 - 每次发布打 tag 并更新 `CHANGELOG.md`。
 - 发布 PR 前做一次全仓库一致性扫描（纯文档检查，写进发布 PR 的验证）：
   - `grep -rnE "待实现|进行中" README.md CLAUDE.md docs/` 除本条自身外应无命中；
@@ -159,7 +159,7 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 - 2026-12-25：v0.3.0 的 `io::WavWriter` 与 CLI `render`（#29）实现：`wav_writer.hpp/.cpp`（`WavFormat`、`serialize`/`save`、格式/溢出校验、16-bit PCM）、`cli` 的 `render <project.json> <out.wav>`（摘要行）；测试 250 个。
 - 2026-12-25：v0.3.0 的混音与 automation 渲染（#28）实现：`Renderer` 静态 `gain`/`pan`（balance law）、`audible` 归零、`gain`/`pan` automation 逐 sample 线性插值覆盖静态值（`AutomationCurve` 闭式求值、同 frame 去重、clamp、不限幅）；测试 261 个。
 - 2026-12-25：v0.3.0 的独立黑盒验收套件（#30）更新到 v0.3.0：`tests/acceptance/acceptance_test.cpp` 检查数 2288、0 失败，覆盖 `render` 示例、确定性、多段 tempo、v1 迁移、Clip 窗口、混音、automation、错误处理与性能（60 秒 8 轨 1000 音符实测约 1.0–1.2 s，< 5 s 预算）。
-- v0.2.0 全部 Issue（#9–#15）完成；v0.3.0 离线引擎 Issue（#26–#30）全部完成；v0.4.0 实时播放 Issue（#38–#43）全部完成；尚未实现：Android 后端、UI。
+- v0.2.0 全部 Issue（#9–#15）完成；v0.3.0 离线引擎 Issue（#26–#30）全部完成；v0.4.0 实时播放 Issue（#38–#43）全部完成；v0.5.0 命令/查询入口完善 Issue（#53–#56）全部完成；尚未实现：Android 后端、UI。
 - 2026-12-25：v0.4.0 实时播放设计文档冻结为已确认状态：`docs/requirements.md` v0.4.0 节、`docs/data-models.md` 第 10 节、`docs/decisions/0003-realtime-playback-decisions.md`、`docs/backlog.md` P-1..P-6；`platform` 模块、`PlaybackSession`/`ClickTrack` 与 `Renderer` 实时扩展为阶段 2（v0.4.0）范围。
 - 2026-12-25：v0.4.0 的 `platform` 模块与 `AudioDevice`（#39）实现：`daw_platform` 静态库、`audio_device.hpp`（`AudioDeviceInfo`、`AudioRenderCallback`、`AudioDevice`、`createDefaultAudioDevice`）、Windows WASAPI 共享模式事件驱动后端（`audio_device_wasapi.cpp`、`wasapi_format.hpp`）、非 Windows 抛错实现、`FakeDevice` 测试替身；测试 270 个。
 - 2026-12-25：v0.4.0 的 `Renderer` 实时扩展（#38）实现：`prepare` 保存 `TempoMap` 成员；`locate(frame)`、`frameForTick(tick)`、`positionFrames()` 与 `AutomationCurve` 游标复位；测试 283 个。
@@ -170,5 +170,5 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 - 2026-12-26：v0.5.0 命令/查询入口完善设计文档冻结为已确认状态：`docs/requirements.md` v0.5.0 节、`docs/data-models.md` 第 11 节（`daw.query` 请求/结果模型、8 个查询 op、`QueryJson::run`、`session` 行协议）、`docs/decisions/0004-command-query-surface-decisions.md`、`docs/backlog.md` Q-1..Q-4；命令 JSON 保持 schema 1；gateway 只在 ADR 预留边界。
 - 2026-12-26：v0.5.0 的 `io::QueryJson` 补齐与查询请求文件 `daw.query`（#53）实现：`query_json.hpp/.cpp` 的 `QueryJsonError`、`summary`/`tracks`/`automation`、`run`（8 个查询 op、错误前缀 `Query JSON: `、未知 ID 消息按 op 归属）；测试 341 个。
 - 2026-12-26：v0.5.0 的 CLI `query` 与 `automation`（#54）实现：`query <project.json> <query.json>`（`QueryJson::run`；读文件失败 `error: cannot open file: <path>`）、`automation <project.json> <trackId>`（`QueryJson::automation`；未知 trackId `error: track '<id>' does not exist`）、`printUsage` 两行；测试 349 个。
-- 2026-12-26：v0.5.0 的 CLI `session` 编辑/查询命令（#55）实现：`Editor::undoDepth()`/`redoDepth()`；`cli_app.hpp` 的 `runSession(Editor&, istream&, ostream&, ostream&, AudioDeviceFactory)` 入口与 `run` 的 `session` 装配；行协议（无提示符、空白/引号/空行、错误写 stderr 不中断）；`batch`/`undo`/`redo`/`status`/`show`/`notes`/`controls`/`automation`/`save`/`help`/`quit`/`exit`；11.5 脚本 oracle 12 行；`play`/`stop`/`loop`/`metronome` 本 issue 返回 unknown command（Q-4 接管）；测试 349 个。
+- 2026-12-26：v0.5.0 的 CLI `session` 编辑/查询命令（#55）实现：`Editor::undoDepth()`/`redoDepth()`；`cli_app.hpp` 的 `runSession(Editor&, istream&, ostream&, ostream&, AudioDeviceFactory)` 入口与 `run` 的 `session` 装配；行协议（无提示符、空白/引号/空行、错误写 stderr 不中断）；`batch`/`undo`/`redo`/`status`/`show`/`notes`/`controls`/`automation`/`save`/`help`/`quit`/`exit`；11.5 脚本 oracle 12 行；`play`/`stop`/`loop`/`metronome` 本 issue 返回 unknown command（Q-4 接管）；测试 357 个（与 Q-2 合并后）。
 - 2026-12-26：v0.5.0 的 CLI `session` 播放命令（#56）实现：`play`/`stop`/`loop`/`metronome`（`active` 会话层标记、`already playing` 条件、finished 后重开、会话层 loop 校验 `end <= 0x0FFFFFFF`、播放中 `updateSnapshot` + `collectRetired`、`status` 三种第二行模板）、`quit`/`exit`/EOF 静默停设备、`FakeDevice` 工厂测试；测试 369 个。

@@ -753,3 +753,102 @@ TEST_CASE(cliRenderUsageErrorsExitWithCodeTwo) {
     CHECK(unknown.exitCode == 2);
     CHECK(unknown.stderrText.rfind("unknown command: bogus", 0) == 0);
 }
+
+TEST_CASE(cliPlayUsageErrorsExitWithCodeTwo) {
+    const auto dir = tempDir();
+    const auto goodPath = dir / "play_usage_good.json";
+    daw::io::ProjectJson::save(makeRenderExampleProject(), goodPath);
+    const std::string project = goodPath.string();
+
+    // Every rejected form must fail on argument parsing before any project is loaded,
+    // so a bogus project path would not change the exit code.
+    const std::vector<std::vector<std::string>> badArgs = {
+        {"daw_cli", "play"},
+        {"daw_cli", "play", "p", "--seconds"},
+        {"daw_cli", "play", "p", "--seconds", "1", "extra"},
+        {"daw_cli", "play", "p", "--seconds", "1", "--seconds", "2"},
+        {"daw_cli", "play", "p", "--x", "1"},
+        {"daw_cli", "play", project, "--seconds", "abc"},
+        {"daw_cli", "play", project, "--seconds", "-1"},
+        {"daw_cli", "play", project, "--seconds", "0"},
+        {"daw_cli", "play", project, "--seconds", "1e999"},
+        {"daw_cli", "play", project, "--seconds", "1e-400"},
+        {"daw_cli", "play", project, "--seconds", "inf"},
+        {"daw_cli", "play", project, "--seconds", "nan"},
+        {"daw_cli", "play", project, "--seconds", "1s"},
+        {"daw_cli", "play", project, "--seconds", ""},
+        {"daw_cli", "play", "p", "--seconds", "-0"},
+    };
+    for (const auto& args : badArgs) {
+        const CapturedRun run = runCliCapturingStderr(args);
+        CHECK(run.exitCode == 2);
+        CHECK(run.stderrText.find("daw_cli play <project.json> [--seconds N]") !=
+              std::string::npos);
+    }
+
+    const CapturedRun unknown = runCliCapturingStderr({"daw_cli", "bogus", "a", "b"});
+    CHECK(unknown.exitCode == 2);
+    CHECK(unknown.stderrText.rfind("unknown command: bogus", 0) == 0);
+}
+
+TEST_CASE(cliPlayRejectsInvalidProjectsBeforeOpeningADevice) {
+    const auto dir = tempDir();
+
+    // Valid core project but the instrument is not in the built-in synth table: fails in
+    // buildRenderSnapshot, before any audio device exists on either platform.
+    const auto unknownInstrumentPath = dir / "play_unknown_instrument.json";
+    {
+        daw::core::Project project = makeRenderExampleProject();
+        project.tracks[0].instrument = daw::core::Instrument{"missing.synth", "default"};
+        daw::io::ProjectJson::save(project, unknownInstrumentPath);
+    }
+    const auto invalidJsonPath = dir / "play_invalid_json.json";
+    writeText(invalidJsonPath, "{ not valid json");
+    const auto invalidProjectPath = dir / "play_invalid_project.json";
+    writeText(invalidProjectPath,
+              R"({"format":"daw.project","version":2,"ppq":960,"tracks":[]})");
+    const auto missingPath = dir / "play_missing_input.json";
+    std::filesystem::remove(missingPath);
+
+    struct Case {
+        const char* label;
+        std::filesystem::path input;
+    };
+    const Case cases[] = {
+        {"unknown instrument", unknownInstrumentPath},
+        {"invalid json", invalidJsonPath},
+        {"invalid project", invalidProjectPath},
+        {"missing input", missingPath},
+    };
+    for (const Case& testCase : cases) {
+        const CapturedOutput run =
+            runCliCapturingBoth({"daw_cli", "play", testCase.input.string()});
+        if (run.exitCode != 1) {
+            throw Failure(std::string("expected exit code 1 for: ") + testCase.label);
+        }
+        CHECK(run.stdoutText.empty());
+        CHECK(run.stderrText.rfind("error: ", 0) == 0);
+    }
+    const CapturedOutput instrumentRun =
+        runCliCapturingBoth({"daw_cli", "play", unknownInstrumentPath.string(), "--seconds", "1"});
+    CHECK(instrumentRun.exitCode == 1);
+    CHECK(instrumentRun.stdoutText.empty());
+    CHECK(instrumentRun.stderrText.find("unknown instrument") != std::string::npos);
+}
+
+#ifndef _WIN32
+TEST_CASE(cliPlayReportsUnavailableAudioDevice) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "play_no_device.json";
+    daw::io::ProjectJson::save(makeRenderExampleProject(), projectPath);
+
+    // Non-Windows has no audio backend: createDefaultAudioDevice throws after the
+    // snapshot is built, and the CLI reports it as a runtime error.
+    const CapturedOutput run =
+        runCliCapturingBoth({"daw_cli", "play", projectPath.string()});
+    CHECK(run.exitCode == 1);
+    CHECK(run.stdoutText.empty());
+    CHECK(run.stderrText.rfind("error: ", 0) == 0);
+    CHECK(run.stderrText.find("no audio backend") != std::string::npos);
+}
+#endif

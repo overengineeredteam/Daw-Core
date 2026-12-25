@@ -9,6 +9,7 @@
 - `engine`：`ClickTrack` 节拍器（`click_track.hpp`/`click_track.cpp`）：拍点生成（`kProjectPpq`、拍号段、强拍/弱拍、`endTick` 截断、拍点上限 `kMaxClicks`）、强/弱 click 波形、`reset(frame)`、`mix(interleaved, frames, startFrame)`（绝对帧偏移、跨段继续、`kMaxActiveClicks = 8` 满时丢弃并推进）。
 - `engine`：`PlaybackSession`（`playback.hpp`/`playback.cpp`）：`play`/`stop`/`locateFrame`/`setMetronomeEnabled`/`renderCallback`/`render`（请求标志与块边界处理、`RenderProgram`（`snapshot`→`click`→`renderer`）、流式分段 `min(剩余, blockSize, totalFrames − 当前位置)`、`finished` 语义、节拍器 `click.reset`/`mix` 接线）；循环与播放中快照切换留给 P-5。
 - `engine`：`PlaybackSession` 循环区间与播放中快照切换（`playback.hpp`/`playback.cpp`）：`setLoop`（`endTick` 夹到 `kMaxTick`、校验失败保留原循环、写序 tick→enable 且 `release`）/`clearLoop`/`loopEnabled`/`loopStartTick`/`loopEndTick`；`render` 第 1/2/4/7/8 步循环分支（区间外跳起点、到达 `endFrame` 回绕且优先于结束、一次回调可多次回绕、播放结束后按循环有效与否从 `startFrame` 或 0 重播）；`updateSnapshot`（控制线程 `RenderProgram` 准备、`pending_` `exchange` 合并、失败保留原状）；`collectRetired`（取走并释放退休链）；测试钩子 `detail::liveRenderProgramCount()`。
+- `cli`：新增 `play <project.json> [--seconds N]`：经默认音频设备实时播放（`loadProject` → `buildRenderSnapshot` → `createDefaultAudioDevice` → `PlaybackSession` → `device->start` → `session.play`），stdout 输出 `device:`（采样率/声道/缓冲帧）与 `playback:`（总帧数/时长）两行摘要，`--seconds` 限时、Ctrl+C 停止；退出路径统一 `session.stop()` → `device->stop()` → 销毁；参数错误退出码 2、运行失败退出码 1。
 
 ## v0.3.0 - 2026-12-25
 

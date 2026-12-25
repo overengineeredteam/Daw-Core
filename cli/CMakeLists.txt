@@ -3,7 +3,7 @@ add_library(daw_cli_lib STATIC
 )
 
 target_include_directories(daw_cli_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(daw_cli_lib PUBLIC daw_io daw_core daw_engine)
+target_link_libraries(daw_cli_lib PUBLIC daw_io daw_core daw_engine daw_platform)
 target_compile_features(daw_cli_lib PUBLIC cxx_std_20)
 daw_set_warnings(daw_cli_lib)
 

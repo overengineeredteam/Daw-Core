@@ -6,7 +6,7 @@
 
 **v0.1.0：MIDI ↔ JSON 双向转换**（已发布）
 
-**v0.4.0：实时播放**（进行中：`platform` `AudioDevice` 与 WASAPI 后端、`Renderer` 实时扩展、`ClickTrack` 节拍器、`PlaybackSession` 走带/流式渲染/循环与快照切换已实现；CLI `play` 待实现）
+**v0.4.0：实时播放**（进行中：`platform` `AudioDevice` 与 WASAPI 后端、`Renderer` 实时扩展、`ClickTrack` 节拍器、`PlaybackSession` 走带/流式渲染/循环与快照切换、CLI `play` 已实现）
 
 **v0.3.0：离线引擎**（已发布，2026-12-25：`engine` 渲染快照、`Renderer` 调度/合成/混音/automation、`io` `WavWriter`、CLI `render`、验收套件更新）
 
@@ -16,7 +16,7 @@
 - MIDI → `Project`（`ImportReport` 记录转换结果与告警）
 - `Project` ↔ `daw.project` JSON v2（读取 v1 时自动迁移为 v2）；v2 含 Clip、稳定 ID、混音字段、instrument、automation lane
 - `Project` → SMF format 1 导出（`ExportReport`）
-- CLI：`daw_cli midi2json <in.mid> <out.json>`、`daw_cli json2midi <in.json> <out.mid>`；另有 `edit`/`show`/`notes`/`controls` 与离线渲染 `render <project.json> <out.wav>`
+- CLI：`daw_cli midi2json <in.mid> <out.json>`、`daw_cli json2midi <in.json> <out.mid>`；另有 `edit`/`show`/`notes`/`controls`、离线渲染 `render <project.json> <out.wav>` 与实时播放 `play <project.json> [--seconds N]`
 - 往返一致性：`MIDI → JSON → MIDI → JSON`、`JSON → MIDI → JSON` 语义逐字段相等
 
 ## 构建与测试
@@ -37,6 +37,7 @@ build/dev/bin/daw_cli.exe show project.json
 build/dev/bin/daw_cli.exe notes project.json <clipId>
 build/dev/bin/daw_cli.exe controls project.json <clipId>
 build/dev/bin/daw_cli.exe render project.json out.wav
+build/dev/bin/daw_cli.exe play project.json --seconds 5   # 实时播放（Windows WASAPI）
 ```
 
 ## 文档

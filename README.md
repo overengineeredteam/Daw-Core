@@ -6,7 +6,7 @@
 
 **v0.1.0：MIDI ↔ JSON 双向转换**（已发布）
 
-**v0.4.0：实时播放**（进行中：`Renderer` 实时扩展已实现；`platform` `AudioDevice`、`ClickTrack`、`PlaybackSession`、CLI `play` 待实现）
+**v0.4.0：实时播放**（进行中：`platform` `AudioDevice` 与 WASAPI 后端、`Renderer` 实时扩展已实现；`ClickTrack`、`PlaybackSession`、CLI `play` 待实现）
 
 **v0.3.0：离线引擎**（已发布，2026-12-25：`engine` 渲染快照、`Renderer` 调度/合成/混音/automation、`io` `WavWriter`、CLI `render`、验收套件更新）
 
@@ -52,7 +52,7 @@ build/dev/bin/daw_cli.exe render project.json out.wav
 
 ## 范围
 
-本仓库仅负责平台无关的 C++ 核心库。当前已有代码的模块是 `core/`、`io/`、`engine/`、`cli/`；`platform/` 为规划中模块，`gateway/` 更晚。Android 应用壳、UI 与语音前端不在本仓库。详见 [路线图](docs/roadmap.md)。
+本仓库仅负责平台无关的 C++ 核心库。当前已有代码的模块是 `core/`、`io/`、`engine/`、`platform/`、`cli/`；`gateway/` 更晚。Android 应用壳、UI 与语音前端不在本仓库。详见 [路线图](docs/roadmap.md)。
 
 ## 技术方向
 

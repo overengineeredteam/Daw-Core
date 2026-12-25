@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `platform`：新建 `daw_platform` 模块与 `AudioDevice` 抽象（`audio_device.hpp`：`AudioDeviceInfo`、`AudioRenderCallback`、`AudioDevice`、`createDefaultAudioDevice`）；Windows WASAPI 共享模式事件驱动后端（`audio_device_wasapi.cpp`、`wasapi_format.hpp` 混音格式校验）；非 Windows 的 `createDefaultAudioDevice` 抛 `std::runtime_error`。
+
 ## v0.3.0 - 2026-12-25
 
 ### Added

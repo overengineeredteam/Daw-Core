@@ -149,3 +149,4 @@ PR 描述的目的是给评审者和未来的读者一份**可追溯的事实说
 - 2026-12-25：v0.3.0 的独立黑盒验收套件（#30）更新到 v0.3.0：`tests/acceptance/acceptance_test.cpp` 检查数 2288、0 失败，覆盖 `render` 示例、确定性、多段 tempo、v1 迁移、Clip 窗口、混音、automation、错误处理与性能（60 秒 8 轨 1000 音符实测约 1.0–1.2 s，< 5 s 预算）。
 - v0.2.0 全部 Issue（#9–#15）完成；v0.3.0 离线引擎 Issue（#26–#30）全部完成；尚未实现：实时播放、Android 后端、UI。
 - 2026-12-25：v0.4.0 实时播放设计文档冻结为已确认状态：`docs/requirements.md` v0.4.0 节、`docs/data-models.md` 第 10 节、`docs/decisions/0003-realtime-playback-decisions.md`、`docs/backlog.md` P-1..P-6；`platform` 模块、`PlaybackSession`/`ClickTrack` 与 `Renderer` 实时扩展为阶段 2（v0.4.0）范围。
+- 2026-12-25：v0.4.0 的 `platform` 模块与 `AudioDevice`（#39）实现：`daw_platform` 静态库、`audio_device.hpp`（`AudioDeviceInfo`、`AudioRenderCallback`、`AudioDevice`、`createDefaultAudioDevice`）、Windows WASAPI 共享模式事件驱动后端（`audio_device_wasapi.cpp`、`wasapi_format.hpp`）、非 Windows 抛错实现、`FakeDevice` 测试替身；测试 270 个。

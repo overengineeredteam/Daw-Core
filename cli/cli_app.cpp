@@ -30,6 +30,16 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 
 namespace daw::cli {
 namespace {
@@ -38,9 +48,25 @@ namespace {
 // loop polls this flag and does all teardown on the control thread.
 volatile std::sig_atomic_t gStopRequested = 0;
 
+#ifndef _WIN32
 void handleInterrupt(int) {
     gStopRequested = 1;
 }
+#endif
+
+#ifdef _WIN32
+// MinGW's std::signal(SIGINT, ...) only covers the console Ctrl+C dispatcher; a
+// CTRL_BREAK sent to the process group (and console close) kills the process instead.
+// A console control handler catches all three and writes the same sig_atomic_t flag.
+BOOL WINAPI handleConsoleControl(DWORD controlType) {
+    if (controlType == CTRL_C_EVENT || controlType == CTRL_BREAK_EVENT ||
+        controlType == CTRL_CLOSE_EVENT) {
+        gStopRequested = 1;
+        return TRUE;
+    }
+    return FALSE;
+}
+#endif
 
 std::string pathToUtf8(const std::filesystem::path& path) {
     const std::u8string utf8 = path.u8string();
@@ -231,9 +257,10 @@ int renderProject(const std::filesystem::path& inPath, const std::filesystem::pa
     return 0;
 }
 
-// The callback context points at the session, so the device has to join its audio thread
-// before the session is destroyed: on a throw after device creation this guard stops the
-// device while the session (declared later) is still alive.
+// A local's destructor runs before locals declared earlier: C++ destroys locals in
+// reverse declaration order, so the guard is declared after the session to stop the
+// device (joining its audio thread) before the session the callback context points to
+// is destroyed on an exception path.
 struct DeviceStopGuard {
     daw::platform::AudioDevice* device = nullptr;
     ~DeviceStopGuard() {
@@ -246,13 +273,15 @@ int playProject(const PlayOptions& options) {
     const daw::core::Project project = loadProject(options.projectPath);
     daw::engine::RenderSnapshot snapshot = daw::engine::buildRenderSnapshot(project);
     const auto device = daw::platform::createDefaultAudioDevice();
-    const DeviceStopGuard stopGuard{device.get()};
 
     // blockSize comes from the pre-start request value; the session only needs it for
     // split sizes, the rendered frames do not depend on it (FR-8).
     const daw::platform::AudioDeviceInfo before = device->info();
     const daw::engine::RenderConfig config{before.sampleRate, before.bufferFrames};
     daw::engine::PlaybackSession session(std::move(snapshot), config);
+    // Declared after session so it is destroyed first: device->stop() then runs while
+    // session is still alive (see DeviceStopGuard).
+    const DeviceStopGuard stopGuard{device.get()};
 
     device->start(&daw::engine::PlaybackSession::renderCallback, &session);
     session.play();
@@ -268,7 +297,11 @@ int playProject(const PlayOptions& options) {
     std::cout << "playback: frames=" << totalFrames
               << " duration=" << duration.str() << "s\n";
 
-    std::signal(SIGINT, handleInterrupt);
+#ifdef _WIN32
+    const BOOL handlerInstalled = SetConsoleCtrlHandler(handleConsoleControl, TRUE);
+#else
+    const auto previousHandler = std::signal(SIGINT, handleInterrupt);
+#endif
     const auto start = std::chrono::steady_clock::now();
     while (!session.finished() && gStopRequested == 0) {
         if (options.hasSeconds) {
@@ -280,6 +313,11 @@ int playProject(const PlayOptions& options) {
 
     session.stop();
     device->stop();
+#ifdef _WIN32
+    if (handlerInstalled != FALSE) SetConsoleCtrlHandler(handleConsoleControl, FALSE);
+#else
+    if (previousHandler != SIG_ERR) std::signal(SIGINT, previousHandler);
+#endif
     return 0;
 }
 

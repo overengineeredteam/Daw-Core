@@ -66,7 +66,7 @@
 |---|---|---|---|---|
 | M-1 | `buildRenderSnapshot` 展开控制事件：clip 窗口内的 CC7/CC11/CC64 与 PitchBend → `RenderEvent`（`ControlChange`/`PitchBend`、`controller`/`value`、`channel`）；`tick`/`channel`/`value` 校验；其他控制事件忽略；事件排序改 `std::stable_sort`；`endTick` 含展开事件；更新两条既有“控制事件被排除”测试 | v0.6.0 FR-1, FR-6 | — | 待开始 |
 | M-2 | `Renderer` 通道增益：每通道 CC7/CC11 目标 + 5ms 一阶平滑；voice 混音乘通道增益；`locate` 恢复目标并直接置增益；通道隔离 | v0.6.0 FR-2 | M-1 | 待开始 |
-| M-3 | `Renderer` CC64 延音踏板：`pedalDown`、NoteOff 延音（sustained）、抬起释放该通道 sustained voice、未抬起兜底（`prepare` 追加合成 CC64=0）；总帧数 `hasRelease`/`lastRelease` 规则；`locate` 恢复踏板状态；同 sample 事件顺序组合测试 | v0.6.0 FR-3, FR-5 | M-1 | 待开始 |
+| M-3 | `Renderer` CC64 延音踏板：`pedalDown`、NoteOff 延音（sustained）、抬起释放该通道 sustained voice、未抬起兜底（`prepare` 追加合成 CC64=0）；总帧数 `hasRelease`/`lastRelease` 规则；`locate` 恢复踏板状态；同 tick 与折叠同 sample 事件顺序组合测试 | v0.6.0 FR-3, FR-5 | M-1 | 待开始 |
 | M-4 | `Renderer` Pitch Bend：每通道弯音比率（±2 半音，分母 8192），相位逐采样点乘比率；`locate` 恢复；`ScheduledEvent` 加 `controller`/`value` 与 `prepare` 全事件校验；回归与 block size/确定性 | v0.6.0 FR-4, FR-6 | M-1 | 待开始 |
 
 ## 后续版本

@@ -1525,7 +1525,7 @@ stdout（12 行，按输入逐条对应）：
 3. 通道增益 = `(CC7 / 127.0) × (CC11 / 127.0)`，5ms 一阶平滑（`gainSmoothing = 1 − exp(−1 / (0.005 × sampleRate))`，每采样点 `channelGain += gainSmoothing × (target − channelGain)`）；`locate(f)` 直接把 `channelGain` 设为 `channelGainTarget`（不重建平滑历史；平滑过渡期间 `locate` 后与离线切片不逐样本一致，这是有意的）。
 4. 踏板阈值 `>= 64` 为按下；不做半踏板；踏板未抬起时由 `prepare` 在 `scheduled_` 末尾追加合成 `ControlChange(64, 0)`（`sample = projectEndSample`，不入快照）兜底，渲染与总帧数两条路径一致。
 5. Pitch Bend 固定 ±2 半音，公式 `ratio = 2^(((value − 8192) / 8192) × 2 / 12)`（分母 8192；`value = 16383` 时为 `2^(0.999877…×2/12) ≈ 1.1224462`，不是恰好 `2^(2/12)`；中心 8192 → 1.0）；相位逐采样点乘 `bendRatio`。
-6. 同 tick 事件顺序 `ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`（沿用 9.2 枚举数值顺序）；`buildRenderSnapshot` 排序改为稳定排序保证同 tick 同 kind 控制事件保持插入顺序；`prepare` 的 `scheduled_` 只按 `sample` 稳定排序，所以同 sample 的事件按快照 `events` 顺序（`tick` 升序、同 tick 按 `kind`）处理；不同 `tick` 折叠到同一 sample 时按 `tick` 先后。
+6. 同 tick 事件顺序 `ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`（沿用 9.2 枚举数值顺序）；两处稳定排序：① `buildRenderSnapshot` 的 `events` 稳定排序（同 tick 同 kind 保持插入顺序）；② `prepare` 的 `scheduled_` 稳定排序只以 `sample` 为键（同 sample 保持快照 `events` 顺序 = `tick` 升序、同 tick 按 kind），因此不同 `tick` 折叠到同一 sample 时按 `tick` 先后处理。
 7. 总帧数按 12.4 的 `hasRelease[t]`/`lastRelease[t]` 规则（显式布尔量，不用 0 哨兵）；无 CC64 时与 v0.3.0 一致。
 8. `endTick` 扩大（含控制事件）只影响 `ClickTrack` 的拍点范围与数量（可能因拍点数超过 `kMaxClicks` 使 `ClickTrack::prepare` 抛错），不影响 `totalFrames` 与循环终点；不含控制事件的工程输出与 v0.5.0 逐字节一致，含控制事件的工程按新语义输出（预期语义变化）。
 9. 不改 `Project`/`ControlEvent` 模型、工程 JSON v2、命令 JSON、命令集、CLI、合成器参数（`SynthPreset` 字段不变）；`ScheduledEvent`（`Renderer` 内部）新增 `controller`/`value` 字段；`Renderer::prepare` 校验进入 `scheduled_` 的所有事件（`trackIndex`、`channel`、`controller`、`value`）。

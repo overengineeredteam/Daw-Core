@@ -46,7 +46,7 @@
 - 理由：±2 半音是 MIDI 默认范围（RPN 0 可改，但本仓库不做 RPN）；立即生效符合弯音轮直觉。
 - 被否方案：让 preset/轨道配置弯音范围（引入新模型字段与命令，超出本阶段）；平滑弯音（与 MIDI 弯音轮即时响应不符）；把分母改成 8191 以让 16383 恰为 `2^(2/12)`（破坏中心 8192 与 0..16383 范围的不对称，且与常见实现不一致）。
 
-## 决策 6：事件顺序沿用枚举数值；总帧数按 `lastRelease` 规则
+## 决策 6：事件顺序沿用枚举数值；总帧数按 `hasRelease`/`lastRelease` 规则
 
 - 同一 **tick** 的处理顺序：`ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`（`RenderEventKind` 数值 0..3 已定义）；`prepare` 的 `scheduled_` 只按 `sample` 稳定排序，所以同一 sample 内保持快照 `events` 顺序（`tick` 升序、同 tick 按 kind）；不同 tick 的事件被取整折叠到同一 sample 时按 tick 先后处理。
 - 总帧数：按 12.4 的 `hasRelease[t]`/`lastRelease[t]` 规则：NoteOff 若被踏板延音不更新 `lastRelease`/`hasRelease`；踏板抬起时更新该轨 `lastRelease`/`hasRelease`；踏板未抬起时由 `prepare` 追加合成 `ControlChange(64, 0)`（`sample = 工程最后一个 NoteOff 的 sample`，不入快照）兜底，渲染与总帧数都走同一路径；`totalFrames = max over t with hasRelease[t] of (lastRelease[t] + releaseSamples)`；没有任何 NoteOff 的工程为 0。显式布尔量 `hasRelease` 不用 0 哨兵（避免 NoteOff 恰在 sample 0 时被误判）。

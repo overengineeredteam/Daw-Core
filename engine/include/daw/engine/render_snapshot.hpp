@@ -60,8 +60,9 @@ struct RenderSnapshot {
 };
 
 // Runs on the control thread: may allocate and throws std::invalid_argument when a
-// track's gain/pan or instrument reference is invalid. All values are copied so the
-// snapshot stays valid if the Project changes later.
+// track's gain/pan or instrument reference is invalid, or when an expanded control event
+// (CC7/CC11/CC64 or PitchBend) has an out-of-range tick, channel or value. All values are
+// copied so the snapshot stays valid if the Project changes later.
 RenderSnapshot buildRenderSnapshot(const core::Project& project);
 
 }  // namespace daw::engine

@@ -16,6 +16,10 @@
 
 - `tests`：`tests/engine/renderer_control_test.cpp` 追加 17 个 CC64 用例（延音与释放、阈值 64/63、同 sample 多条 CC64 `127→0→127`、通道隔离与跨轨道共享通道、未抬起兜底、多音延音、`locate` 按下/事件 sample/抬起后/合成点、同 tick 与折叠同 sample 顺序、`hasRelease` 规则（含 sample 0 的 NoteOff、flat preset 100 帧）、block size 与确定性、无踏板回归）。
 
+- `engine`：`Renderer` 消费 Pitch Bend 并补全控制事件回归（`renderer.cpp`）：每通道 `bendRatio_`（初值 1.0），`bendRatio = std::exp2(((value − 8192) / 8192) × 2 / 12)`（±2 半音、分母 8192、立即生效，同 sample 最后一条为准），voice 相位推进改为 `phase += phaseIncrement × bendRatio[voice.channel]`（比值 1.0 时逐位不变）；`prepare` 构建每通道 `BendPoint` 点表（同 sample 保留最后一条）并重置 `bendRatio_`；`locate(frame)` 按严格小于 `position` 的最后 `BendPoint` 恢复 `bendRatio`（无则 1.0）。四类控制事件（CC7/CC11/CC64/Pitch Bend）至此全部消费。
+
+- `tests`：`tests/engine/renderer_control_test.cpp` 追加 16 个 Pitch Bend 用例（中心值 8192 与无弯音一致、16383/0 公式与 `2^(2/12)` 差异、立即生效与新起 voice、同 sample 最后一条、通道隔离与跨轨道共享、`totalFrames`/包络/振幅不变、`locate` 严格小于与事件 sample/多次事件、两个方向快照切换、四类控制事件组合 block size 32/64/512 与两次渲染逐字节、12.7 例子 events/totalFrames 20400/释放对比与 `locate(15000)` 恢复）；M-2 两条回归用例的输入 PitchBend 改为中心值 8192（断言未改）；独立黑盒验收套件 2288 检查 0 失败（未更新）。
+
 ## v0.5.0 - 2026-12-26
 
 ### Added

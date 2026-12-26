@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.6.0 - 2026-12-27
 
 ### Added
 
@@ -8,7 +8,7 @@
 
 - `tests`：新增 `tests/engine/render_snapshot_control_test.cpp`（展开字段、忽略类型、窗口、校验、同 tick/跨 clip 顺序、`endTick` 与 `ClickTrack` 拍点范围、无控制事件回归）；`render_snapshot_test.cpp` 两条控制事件用例按新语义更新。
 
-- `engine`：`Renderer` 消费 CC7/CC11（`renderer.cpp`）：`ScheduledEvent` 增加 `controller`/`value`，`prepare` 把 `ControlChange`/`PitchBend` 也放入 `scheduled_` 并校验全部事件（`trackIndex`、`channel` 0..15、`ControlChange` 的 `controller ∈ {7,11,64}` 与 `value` 0..127、`PitchBend` 的 `value` 0..16383；非法抛 `std::invalid_argument`，失败保留原有 prepared 状态）；每通道 `volume`/`expression`/`channelGainTarget`/`channelGain` 状态、5ms 一阶平滑 `gainSmoothing = 1 − exp(−1/(0.005·sampleRate))`、每采样点事件之后更新、混音 `voiceSample × trackLeft × channelGain[voice.channel]`（右声道同）；通道状态跨轨道共享（muted 轨道的控制事件仍改同通道状态）；`prepare` 构建每通道 `GainPoint` 点表（同 sample 的 CC7/CC11 合并，各字段保留最后一条），`locate(frame)` 按严格小于 `position` 的最后点恢复 `volume`/`expression` 并直接置 `channelGain = channelGainTarget`（不重建平滑历史）；`controller == 64` 与 `PitchBend` 分支留待 M-3/M-4。
+- `engine`：`Renderer` 消费 CC7/CC11（`renderer.cpp`）：`ScheduledEvent` 增加 `controller`/`value`，`prepare` 把 `ControlChange`/`PitchBend` 也放入 `scheduled_` 并校验全部事件（`trackIndex`、`channel` 0..15、`ControlChange` 的 `controller ∈ {7,11,64}` 与 `value` 0..127、`PitchBend` 的 `value` 0..16383；非法抛 `std::invalid_argument`，失败保留原有 prepared 状态）；每通道 `volume`/`expression`/`channelGainTarget`/`channelGain` 状态、5ms 一阶平滑 `gainSmoothing = 1 − exp(−1/(0.005·sampleRate))`、每采样点事件之后更新、混音 `voiceSample × trackLeft × channelGain[voice.channel]`（右声道同）；通道状态跨轨道共享（muted 轨道的控制事件仍改同通道状态）；`prepare` 构建每通道 `GainPoint` 点表（同 sample 的 CC7/CC11 合并，各字段保留最后一条），`locate(frame)` 按严格小于 `position` 的最后点恢复 `volume`/`expression` 并直接置 `channelGain = channelGainTarget`（不重建平滑历史）；`controller == 64` 与 `PitchBend` 分支此时为空（由后续条目实现）。
 
 - `tests`：新增 `tests/engine/renderer_control_test.cpp`（32 个用例：无控制事件回归、CC7/CC11 目标与组合、通道隔离、muted 轨道共享通道、平滑首步/收敛/采样率、同 sample 多条控制事件逐条处理、`locate` 各边界、快照切换恢复、`prepare` 校验与失败保留状态、block size 无关与确定性、总帧数不变）。
 
@@ -18,7 +18,7 @@
 
 - `engine`：`Renderer` 消费 Pitch Bend 并补全控制事件回归（`renderer.cpp`）：每通道 `bendRatio_`（初值 1.0），`bendRatio = std::exp2(((value − 8192) / 8192) × 2 / 12)`（±2 半音、分母 8192、立即生效，同 sample 最后一条为准），voice 相位推进改为 `phase += phaseIncrement × bendRatio[voice.channel]`（比值 1.0 时逐位不变）；`prepare` 构建每通道 `BendPoint` 点表（同 sample 保留最后一条）并重置 `bendRatio_`；`locate(frame)` 按严格小于 `position` 的最后 `BendPoint` 恢复 `bendRatio`（无则 1.0）。四类控制事件（CC7/CC11/CC64/Pitch Bend）至此全部消费。
 
-- `tests`：`tests/engine/renderer_control_test.cpp` 追加 16 个 Pitch Bend 用例（中心值 8192 与无弯音一致、16383/0 公式与 `2^(2/12)` 差异、立即生效与新起 voice、同 sample 最后一条、通道隔离与跨轨道共享、`totalFrames`/包络/振幅不变、`locate` 严格小于与事件 sample/多次事件、两个方向快照切换、四类控制事件组合 block size 32/64/512 与两次渲染逐字节、12.7 例子 events/totalFrames 20400/释放对比与 `locate(15000)` 恢复）；M-2 两条回归用例的输入 PitchBend 改为中心值 8192（断言未改）；独立黑盒验收套件 2288 检查 0 失败（未更新）。
+- `tests`：`tests/engine/renderer_control_test.cpp` 追加 16 个 Pitch Bend 用例（中心值 8192 与无弯音一致、16383/0 公式与 `2^(2/12)` 差异、立即生效与新起 voice、同 sample 最后一条、通道隔离与跨轨道共享、`totalFrames`/包络/振幅不变、`locate` 严格小于与事件 sample/多次事件、两个方向快照切换、四类控制事件组合 block size 32/64/512 与两次渲染逐字节、12.7 例子 events/totalFrames 20400/释放对比与 `locate(15000)` 恢复）；两条无 CC7/CC11 回归用例的输入 PitchBend 改为中心值 8192（断言未改）；独立黑盒验收套件 2288 检查 0 失败（未更新）。
 
 ## v0.5.0 - 2026-12-26
 

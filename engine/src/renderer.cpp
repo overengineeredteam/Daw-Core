@@ -43,6 +43,12 @@ struct GainPoint {
     double expression = 1.0;
 };
 
+// Last CC64 value per sample per channel; same-sample events keep the last `down`.
+struct PedalPoint {
+    std::size_t sample = 0;
+    bool down = false;
+};
+
 struct TrackVoiceParams {
     Waveform waveform = Waveform::Sine;
     std::size_t attackSamples = 0;
@@ -131,6 +137,8 @@ struct TrackMix {
 struct Voice {
     bool active = false;
     bool releasing = false;
+    // NoteOff arrived while the channel pedal was down; the lift releases it later.
+    bool sustained = false;
     std::uint32_t noteInstance = 0;
     std::size_t trackIndex = 0;
     int channel = 0;
@@ -281,6 +289,8 @@ struct Renderer::Impl {
     std::array<double, kMidiChannelCount> channelGain_{};
     double gainSmoothing_ = 0.0;
     std::array<std::vector<GainPoint>, kMidiChannelCount> gainPoints_;
+    std::array<bool, kMidiChannelCount> pedalDown_{};
+    std::array<std::vector<PedalPoint>, kMidiChannelCount> pedalPoints_;
 
     void startNoteOn(const ScheduledEvent& event) {
         Voice* slot = nullptr;
@@ -297,6 +307,7 @@ struct Renderer::Impl {
         const TrackVoiceParams& params = trackParams_[event.trackIndex];
         slot->active = true;
         slot->releasing = false;
+        slot->sustained = false;
         slot->noteInstance = event.noteInstance;
         slot->trackIndex = event.trackIndex;
         slot->channel = event.channel;
@@ -319,6 +330,16 @@ struct Renderer::Impl {
         slot->filterState = 0.0;
     }
 
+    void beginRelease(Voice& voice) {
+        voice.releaseStart = envelopeForAge(voice);
+        voice.releaseAge = 0;
+        voice.releasing = true;
+        voice.sustained = false;
+        if (voice.releaseSamples == 0) {
+            voice.active = false;
+        }
+    }
+
     void startNoteOff(const ScheduledEvent& event) {
         for (std::size_t i = 0; i < voices_.size(); ++i) {
             Voice& voice = voices_[i];
@@ -326,13 +347,35 @@ struct Renderer::Impl {
                 voice.noteInstance != event.noteInstance) {
                 continue;
             }
-            voice.releaseStart = envelopeForAge(voice);
-            voice.releaseAge = 0;
-            voice.releasing = true;
-            if (voice.releaseSamples == 0) {
-                voice.active = false;
+            if (pedalDown_[voice.channel]) {
+                voice.sustained = true;
+            } else {
+                beginRelease(voice);
             }
             return;
+        }
+    }
+
+    void startControlChange(const ScheduledEvent& event) {
+        const int channel = event.channel;
+        if (event.controller == 7) {
+            volume_[channel] = static_cast<double>(event.value) / 127.0;
+            channelGainTarget_[channel] = volume_[channel] * expression_[channel];
+        } else if (event.controller == 11) {
+            expression_[channel] = static_cast<double>(event.value) / 127.0;
+            channelGainTarget_[channel] = volume_[channel] * expression_[channel];
+        } else if (event.controller == 64) {
+            const bool down = event.value >= 64;
+            // A repeated press or a lift with the pedal already up is idempotent.
+            if (!down && pedalDown_[channel]) {
+                for (Voice& voice : voices_) {
+                    if (voice.active && !voice.releasing && voice.sustained &&
+                        voice.channel == channel) {
+                        beginRelease(voice);
+                    }
+                }
+            }
+            pedalDown_[channel] = down;
         }
     }
 
@@ -345,16 +388,7 @@ struct Renderer::Impl {
             } else if (event.kind == RenderEventKind::NoteOff) {
                 startNoteOff(event);
             } else if (event.kind == RenderEventKind::ControlChange) {
-                const int channel = event.channel;
-                if (event.controller == 7) {
-                    volume_[channel] = static_cast<double>(event.value) / 127.0;
-                    channelGainTarget_[channel] = volume_[channel] * expression_[channel];
-                } else if (event.controller == 11) {
-                    expression_[channel] = static_cast<double>(event.value) / 127.0;
-                    channelGainTarget_[channel] = volume_[channel] * expression_[channel];
-                } else if (event.controller == 64) {
-                    // Sustain pedal is consumed starting with M-3 (docs/data-models.md 12.3).
-                }
+                startControlChange(event);
             } else if (event.kind == RenderEventKind::PitchBend) {
                 // Pitch bend is consumed starting with M-4 (docs/data-models.md 12.3).
             }
@@ -515,19 +549,105 @@ void Renderer::prepare(const RenderConfig& config) {
                          return left.sample < right.sample;
                      });
 
-    impl.totalFrames_ = 0;
-    std::vector<std::size_t> lastNoteOff(impl.trackParams_.size(), 0);
-    std::vector<bool> hasNoteOff(impl.trackParams_.size(), false);
-    for (const ScheduledEvent& event : impl.scheduled_) {
-        if (event.kind != RenderEventKind::NoteOff) continue;
-        lastNoteOff[event.trackIndex] =
-            std::max(lastNoteOff[event.trackIndex], event.sample);
-        hasNoteOff[event.trackIndex] = true;
+    // Fallback scan: a pedal left down with held NoteOffs gets a synthetic lift at the
+    // last NoteOff sample so rendering and the totalFrames pass share one release path.
+    // The synthetic event lives only in scheduled_, never in the snapshot.
+    {
+        std::size_t projectEndSample = 0;
+        for (const ScheduledEvent& event : impl.scheduled_) {
+            if (event.kind == RenderEventKind::NoteOff) {
+                projectEndSample = std::max(projectEndSample, event.sample);
+            }
+        }
+        std::array<bool, kMidiChannelCount> pedalDown{};
+        const std::array<bool, kMidiChannelCount> noneHeld{};
+        std::vector<std::array<bool, kMidiChannelCount>> held(impl.trackParams_.size(), noneHeld);
+        for (const ScheduledEvent& event : impl.scheduled_) {
+            if (event.kind == RenderEventKind::ControlChange && event.controller == 64) {
+                const bool down = event.value >= 64;
+                if (!down && pedalDown[event.channel]) {
+                    for (auto& trackHeld : held) {
+                        trackHeld[event.channel] = false;
+                    }
+                }
+                pedalDown[event.channel] = down;
+            } else if (event.kind == RenderEventKind::NoteOff && pedalDown[event.channel]) {
+                held[event.trackIndex][event.channel] = true;
+            }
+        }
+        for (int channel = 0; channel < kMidiChannelCount; ++channel) {
+            if (!pedalDown[channel]) continue;
+            const bool anyHeld = std::any_of(
+                held.begin(), held.end(),
+                [channel](const std::array<bool, kMidiChannelCount>& trackHeld) {
+                    return trackHeld[channel];
+                });
+            if (!anyHeld) continue;
+            ScheduledEvent synthetic;
+            synthetic.kind = RenderEventKind::ControlChange;
+            synthetic.controller = 64;
+            synthetic.value = 0;
+            synthetic.channel = channel;
+            synthetic.sample = projectEndSample;
+            impl.scheduled_.push_back(synthetic);
+        }
+        std::stable_sort(impl.scheduled_.begin(), impl.scheduled_.end(),
+                         [](const ScheduledEvent& left, const ScheduledEvent& right) {
+                             return left.sample < right.sample;
+                         });
     }
-    for (std::size_t track = 0; track < impl.trackParams_.size(); ++track) {
-        if (!hasNoteOff[track]) continue;
-        impl.totalFrames_ = std::max(
-            impl.totalFrames_, lastNoteOff[track] + impl.trackParams_[track].releaseSamples);
+
+    impl.totalFrames_ = 0;
+    {
+        std::vector<bool> hasRelease(impl.trackParams_.size(), false);
+        std::vector<std::size_t> lastRelease(impl.trackParams_.size(), 0);
+        std::array<bool, kMidiChannelCount> pedalDown{};
+        const std::array<bool, kMidiChannelCount> noneHeld{};
+        std::vector<std::array<bool, kMidiChannelCount>> held(impl.trackParams_.size(), noneHeld);
+        for (const ScheduledEvent& event : impl.scheduled_) {
+            if (event.kind == RenderEventKind::ControlChange && event.controller == 64) {
+                const bool down = event.value >= 64;
+                if (!down && pedalDown[event.channel]) {
+                    for (std::size_t track = 0; track < held.size(); ++track) {
+                        if (!held[track][event.channel]) continue;
+                        lastRelease[track] = std::max(lastRelease[track], event.sample);
+                        hasRelease[track] = true;
+                        held[track][event.channel] = false;
+                    }
+                }
+                pedalDown[event.channel] = down;
+            } else if (event.kind == RenderEventKind::NoteOff) {
+                const std::size_t track = event.trackIndex;
+                if (pedalDown[event.channel]) {
+                    // Conservative upper bound: held even if no voice matches.
+                    held[track][event.channel] = true;
+                } else {
+                    lastRelease[track] = std::max(lastRelease[track], event.sample);
+                    hasRelease[track] = true;
+                }
+            }
+        }
+        for (std::size_t track = 0; track < impl.trackParams_.size(); ++track) {
+            if (!hasRelease[track]) continue;
+            impl.totalFrames_ = std::max(
+                impl.totalFrames_, lastRelease[track] + impl.trackParams_[track].releaseSamples);
+        }
+    }
+
+    // Pedal point table for locate() restoration; includes the synthetic lift above so
+    // locating past the project end sees the pedal up.
+    for (auto& points : impl.pedalPoints_) {
+        points.clear();
+    }
+    for (const ScheduledEvent& event : impl.scheduled_) {
+        if (event.kind != RenderEventKind::ControlChange || event.controller != 64) continue;
+        std::vector<PedalPoint>& points = impl.pedalPoints_[event.channel];
+        const bool down = event.value >= 64;
+        if (points.empty() || points.back().sample != event.sample) {
+            points.push_back(PedalPoint{event.sample, down});
+        } else {
+            points.back().down = down;
+        }
     }
 
     // Gain point tables for locate() restoration: volume/expression follow scheduled_ order;
@@ -563,6 +683,7 @@ void Renderer::prepare(const RenderConfig& config) {
     impl.channelGain_.fill(1.0);
     impl.gainSmoothing_ = 1.0 - std::exp(-1.0 / (kChannelGainSmoothingSeconds *
                                                  static_cast<double>(config.sampleRate)));
+    impl.pedalDown_.fill(false);
 
     impl.trackLeft_.assign(impl.trackParams_.size(), 0.0);
     impl.trackRight_.assign(impl.trackParams_.size(), 0.0);
@@ -641,6 +762,15 @@ void Renderer::locate(std::uint64_t frame) {
             impl.expression_[channel] = point.expression;
             impl.channelGainTarget_[channel] = point.volume * point.expression;
             impl.channelGain_[channel] = impl.channelGainTarget_[channel];
+        }
+        const std::vector<PedalPoint>& pedalPoints = impl.pedalPoints_[channel];
+        const auto pedalIt = std::lower_bound(
+            pedalPoints.begin(), pedalPoints.end(), position,
+            [](const PedalPoint& point, std::size_t sample) { return point.sample < sample; });
+        if (pedalPoints.empty() || pedalIt == pedalPoints.begin()) {
+            impl.pedalDown_[channel] = false;
+        } else {
+            impl.pedalDown_[channel] = (pedalIt - 1)->down;
         }
     }
 }

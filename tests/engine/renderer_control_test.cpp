@@ -1369,3 +1369,722 @@ TEST_CASE(rendererCc7ZeroOnNoteOnSampleThenRestoreBeforeNoteOff) {
     // The note's local frame at 23999 is 23999 - 6000 = 17999.
     checkClose(leftAt(result, 23999), flatVoice(17999, 60, 127, kSampleRate), 1e-7);
 }
+
+// --- CC64 sustain pedal ----------------------------------------------------------------
+
+// Built-in default preset: attack 240, decay 3840, sustain 0.70, release 2400 at 48 kHz.
+const SynthPreset kPedalPreset{Waveform::Sine, 0.005, 0.080, 0.70, 0.050, 0.0};
+constexpr std::size_t kPedalReleaseSamples = 2400;
+
+// Unreleased envelope of `preset` at voice age `age` (same ADSR as the renderer).
+double pedalEnvelope(std::size_t age, const SynthPreset& preset = kPedalPreset) {
+    const auto attack = static_cast<std::size_t>(std::llround(preset.attackSeconds * kSampleRate));
+    const auto decay = static_cast<std::size_t>(std::llround(preset.decaySeconds * kSampleRate));
+    if (age < attack) {
+        return static_cast<double>(age) / static_cast<double>(attack);
+    }
+    if (age < attack + decay) {
+        return 1.0 - (1.0 - preset.sustainLevel) * static_cast<double>(age - attack) /
+                         static_cast<double>(decay);
+    }
+    return preset.sustainLevel;
+}
+
+// Voice output while unreleased: absolute frame `frame`, voice onset `onsetFrame`.
+double pedalVoiceAt(std::size_t onsetFrame, std::size_t frame, int pitch, int velocity) {
+    const std::size_t age = frame - onsetFrame;
+    return std::sin(static_cast<double>(age) * phaseIncrement(pitch, kSampleRate)) *
+           (static_cast<double>(velocity) / 127.0 * 0.1) * pedalEnvelope(age);
+}
+
+// Voice output while releasing: release began at `releasePointFrame` with the envelope
+// level captured at that frame, and the stored release lasts kPedalReleaseSamples.
+double releasedVoiceAt(std::size_t onsetFrame, std::size_t releasePointFrame,
+                       std::size_t releaseAge, int pitch, int velocity) {
+    const double releaseStart = pedalEnvelope(releasePointFrame - onsetFrame);
+    const double envelope = releaseStart *
+                            static_cast<double>(kPedalReleaseSamples - releaseAge) /
+                            static_cast<double>(kPedalReleaseSamples);
+    return std::sin(static_cast<double>(releasePointFrame + releaseAge - onsetFrame) *
+                    phaseIncrement(pitch, kSampleRate)) *
+           (static_cast<double>(velocity) / 127.0 * 0.1) * envelope;
+}
+
+RenderEvent noteEventOn(int channel, Tick tick, RenderEventKind kind, std::size_t trackIndex,
+                        int pitch, int velocity, std::uint32_t noteInstance) {
+    RenderEvent event = noteEvent(tick, kind, trackIndex, pitch, velocity, noteInstance);
+    event.channel = channel;
+    return event;
+}
+
+// Prepares a renderer, locates to startFrame and drains it; locate restores pedal state
+// from the point table, which a plain renderOffline would not expose separately.
+std::vector<float> renderFrom(const RenderSnapshot& snapshot, std::size_t startFrame) {
+    Renderer renderer(snapshot);
+    renderer.prepare({kSampleRate, kBlockSize});
+    renderer.locate(startFrame);
+    return drainRenderer(renderer, kBlockSize);
+}
+
+TEST_CASE(rendererPedalSustainsNoteOffUntilReleased) {
+    // CC64=127 at tick 240 (frame 6000), NoteOff at tick 480 (frame 12000), CC64=0 at tick
+    // 720 (frame 18000). The sustained voice keeps its age-based envelope past the NoteOff
+    // and then releases for 2400 samples to 20400 (docs/data-models.md 12.7).
+    const RenderSnapshot released = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        controlEvent(240, 0, 0, 64, 127),
+        noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        controlEvent(720, 0, 0, 64, 0),
+    }, kPedalPreset);
+    const RenderSnapshot unpedaled = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    }, kPedalPreset);
+    const OfflineRenderResult withPedal = renderOffline(released, {kSampleRate, kBlockSize});
+    const OfflineRenderResult plain = renderOffline(unpedaled, {kSampleRate, kBlockSize});
+    CHECK(withPedal.frameCount == 18000 + kPedalReleaseSamples);
+    CHECK(plain.frameCount == 12000 + kPedalReleaseSamples);
+    for (std::size_t frame = 0; frame < 12000; ++frame) {
+        CHECK(withPedal.interleaved[frame * 2] == plain.interleaved[frame * 2]);
+    }
+    // From the sample after NoteOff on the pedal render differs from the unpedaled one and
+    // keeps sounding up to the release point (at the NoteOff sample both still hold the
+    // same captured envelope level).
+    CHECK(withPedal.interleaved[12000 * 2] == plain.interleaved[12000 * 2]);
+    CHECK(withPedal.interleaved[12001 * 2] != plain.interleaved[12001 * 2]);
+    checkClose(leftAt(withPedal, 12000), pedalVoiceAt(0, 12000, 60, 127), 1e-7);
+    checkClose(leftAt(withPedal, 17000), pedalVoiceAt(0, 17000, 60, 127), 1e-7);
+    for (std::size_t frame = 14400; frame < plain.frameCount; ++frame) {
+        CHECK(plain.interleaved[frame * 2] == 0.0f);
+    }
+    checkClose(leftAt(withPedal, 18000), releasedVoiceAt(0, 18000, 0, 60, 127), 1e-7);
+    checkClose(leftAt(withPedal, 19200), releasedVoiceAt(0, 18000, 1200, 60, 127), 1e-7);
+    CHECK(leftAt(withPedal, 18000 + kPedalReleaseSamples - 1) != 0.0);
+    CHECK(rightAt(withPedal, 17000) == static_cast<float>(leftAt(withPedal, 17000)));
+}
+
+TEST_CASE(rendererPedalThresholdIsSixtyFour) {
+    const auto renderPress = [](int pressValue) {
+        return renderOffline(
+            singleTrackSnapshot({
+                noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+                controlEvent(240, 0, 0, 64, pressValue),
+                noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+                controlEvent(720, 0, 0, 64, 0),
+            }, kPedalPreset),
+            {kSampleRate, kBlockSize});
+    };
+    // value 64 presses: the NoteOff at 12000 is sustained to the release at 18000.
+    const OfflineRenderResult down = renderPress(64);
+    CHECK(down.frameCount == 18000 + kPedalReleaseSamples);
+    checkClose(leftAt(down, 15000), pedalVoiceAt(0, 15000, 60, 127), 1e-7);
+    // value 63 does not press: the NoteOff at 12000 releases normally.
+    const OfflineRenderResult up = renderPress(63);
+    CHECK(up.frameCount == 12000 + kPedalReleaseSamples);
+    checkClose(leftAt(up, 13000), releasedVoiceAt(0, 12000, 1000, 60, 127), 1e-7);
+
+    // A later CC64=64 does not release a down pedal; only a value below 64 lifts it.
+    const OfflineRenderResult stillDown = renderOffline(
+        singleTrackSnapshot({
+            noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            controlEvent(240, 0, 0, 64, 127),
+            controlEvent(360, 0, 0, 64, 64),
+            noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+            controlEvent(720, 0, 0, 64, 63),
+        }, kPedalPreset),
+        {kSampleRate, kBlockSize});
+    CHECK(stillDown.frameCount == 18000 + kPedalReleaseSamples);
+    checkClose(leftAt(stillDown, 15000), pedalVoiceAt(0, 15000, 60, 127), 1e-7);
+}
+
+TEST_CASE(rendererPedalSameSampleEventsAppliedInOrderNotMerged) {
+    // Hand-built order [127, 0, 127] at tick 600 (frame 15000): the NoteOff at 12000 was
+    // held by the press at tick 0. First 127 keeps it down; the 0 settles the held NoteOff
+    // at 15000 (releasing the voice, lastRelease = 15000); the final 127 presses again with
+    // nothing held, so the fallback scan adds no synthetic event.
+    RenderSnapshot snapshot = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        controlEvent(0, 0, 0, 64, 127),
+        noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        controlEvent(600, 0, 0, 64, 127),
+        controlEvent(600, 0, 0, 64, 0),
+        controlEvent(600, 0, 0, 64, 127),
+    }, kPedalPreset);
+    Renderer renderer(snapshot);
+    renderer.prepare({kSampleRate, kBlockSize});
+    CHECK(renderer.totalFrames() == 15000 + kPedalReleaseSamples);
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(result.frameCount == 15000 + kPedalReleaseSamples);
+    // Kept sounding up to 15000 (the NoteOff at 12000 was sustained).
+    checkClose(leftAt(result, 14999), pedalVoiceAt(0, 14999, 60, 127), 1e-7);
+    // The 0 releases the sustained voice at 15000.
+    checkClose(leftAt(result, 15000), releasedVoiceAt(0, 15000, 0, 60, 127), 1e-7);
+    checkClose(leftAt(result, 16000), releasedVoiceAt(0, 15000, 1000, 60, 127), 1e-7);
+
+    // The final 127 leaves pedalDown true: a NoteOn at 15001 and NoteOff at 18000 are
+    // sustained beyond 18000 (no lift follows), and the fallback lift lands at 18000.
+    RenderSnapshot afterSequence = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        controlEvent(0, 0, 0, 64, 127),
+        noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        controlEvent(600, 0, 0, 64, 127),
+        controlEvent(600, 0, 0, 64, 0),
+        controlEvent(600, 0, 0, 64, 127),
+        noteEvent(601, RenderEventKind::NoteOn, 0, 67, 127, 2),
+        noteEvent(720, RenderEventKind::NoteOff, 0, 67, 127, 2),
+    }, kPedalPreset);
+    Renderer afterRenderer(afterSequence);
+    afterRenderer.prepare({kSampleRate, kBlockSize});
+    CHECK(afterRenderer.totalFrames() == 18000 + kPedalReleaseSamples);
+    const OfflineRenderResult after = renderOffline(afterSequence, {kSampleRate, kBlockSize});
+    // The first voice's release ends at 17400; from there only the second voice remains,
+    // held (unreleased envelope) until the synthetic lift at 18000.
+    checkClose(leftAt(after, 17500), pedalVoiceAt(15025, 17500, 67, 127), 1e-7);
+    checkClose(leftAt(after, 18000), releasedVoiceAt(15025, 18000, 0, 67, 127), 1e-7);
+}
+
+TEST_CASE(rendererPedalChannelIsolation) {
+    // Channel 0: CC64=127@6000 holds its NoteOff@12000 until CC64=0@18000. Channel 1 has
+    // no pedal press, so its NoteOff@12000 releases normally.
+    const RenderSnapshot snapshot = makeSnapshot(
+        {makeTrack(1.0, 0.0, true, kPedalPreset)},
+        {
+            noteEventOn(0, 0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEventOn(1, 0, RenderEventKind::NoteOn, 0, 69, 127, 2),
+            controlEvent(240, 0, 0, 64, 127),
+            noteEventOn(0, 480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+            noteEventOn(1, 480, RenderEventKind::NoteOff, 0, 69, 127, 2),
+            controlEvent(720, 0, 0, 64, 0),
+        });
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(result.frameCount == 18000 + kPedalReleaseSamples);
+    // At 13000 channel 0 is still sustained while channel 1 is releasing.
+    checkClose(leftAt(result, 13000),
+               pedalVoiceAt(0, 13000, 60, 127) + releasedVoiceAt(0, 12000, 1000, 69, 127),
+               1e-7);
+    // Channel 1's release ends at 14400; after that only the sustained channel 0 voice.
+    checkClose(leftAt(result, 15000), pedalVoiceAt(0, 15000, 60, 127), 1e-7);
+    checkClose(leftAt(result, 18000), releasedVoiceAt(0, 18000, 0, 60, 127), 1e-7);
+
+    // Channel 0's pedal press does not sustain a NoteOff on channel 1: totalFrames and
+    // the release point follow channel 1's NoteOff at 12000.
+    const RenderSnapshot other = singleTrackSnapshot({
+        noteEventOn(1, 0, RenderEventKind::NoteOn, 0, 69, 127, 1),
+        controlEvent(240, 0, 0, 64, 127),
+        noteEventOn(1, 480, RenderEventKind::NoteOff, 0, 69, 127, 1),
+    }, kPedalPreset);
+    const OfflineRenderResult isolated = renderOffline(other, {kSampleRate, kBlockSize});
+    CHECK(isolated.frameCount == 12000 + kPedalReleaseSamples);
+    checkClose(leftAt(isolated, 12000), releasedVoiceAt(0, 12000, 0, 69, 127), 1e-7);
+    checkClose(leftAt(isolated, 13000), releasedVoiceAt(0, 12000, 1000, 69, 127), 1e-7);
+}
+
+TEST_CASE(rendererPedalSharedAcrossTracksOnSameChannel) {
+    // Track 0 holds the CC64 events, track 1 the notes on the same channel: channel state
+    // is shared, so the NoteOff on track 1 is sustained until track 0 lifts the pedal.
+    const RenderSnapshot snapshot = makeSnapshot(
+        {makeTrack(1.0, 0.0, true, kFlatPreset), makeTrack(1.0, 0.0, true, kFlatPreset)},
+        {
+            noteEventOn(0, 0, RenderEventKind::NoteOn, 1, 60, 127, 2),
+            controlEvent(240, 0, 0, 64, 127),
+            noteEventOn(0, 480, RenderEventKind::NoteOff, 1, 60, 127, 2),
+            controlEvent(720, 0, 0, 64, 0),
+        });
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    // Flat preset: releaseSamples is 0, so the lift at 18000 ends the voice and the run.
+    CHECK(result.frameCount == 18000);
+    checkClose(leftAt(result, 17000), flatVoice(17000, 60, 127, kSampleRate), 1e-7);
+    CHECK(leftAt(result, 18000 - 1) != 0.0f);
+}
+
+TEST_CASE(rendererPedalNeverReleasedUsesProjectEndSample) {
+    // Pedal pressed at 6000, never released; the last NoteOff is at tick 480 (frame 12000).
+    // prepare treats 12000 as the release point: totalFrames = 12000 + releaseSamples and
+    // the voice releases from there instead of being cut off.
+    const RenderSnapshot snapshot = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        controlEvent(240, 0, 0, 64, 127),
+        noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    }, kPedalPreset);
+    Renderer renderer(snapshot);
+    renderer.prepare({kSampleRate, kBlockSize});
+    CHECK(renderer.totalFrames() == 12000 + kPedalReleaseSamples);
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(result.frameCount == 12000 + kPedalReleaseSamples);
+    checkClose(leftAt(result, 12000), releasedVoiceAt(0, 12000, 0, 60, 127), 1e-7);
+    checkClose(leftAt(result, 13000), releasedVoiceAt(0, 12000, 1000, 60, 127), 1e-7);
+    checkClose(leftAt(result, 14399), releasedVoiceAt(0, 12000, 2399, 60, 127), 1e-7);
+    CHECK(leftAt(result, 14000) != 0.0);
+
+    // A later NoteOff (tick 960, frame 24000) sets the project-end sample.
+    const RenderSnapshot later = singleTrackSnapshot({
+        noteEventOn(0, 0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        controlEvent(240, 0, 0, 64, 127),
+        noteEventOn(0, 480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        noteEventOn(0, 0, RenderEventKind::NoteOn, 0, 69, 127, 2),
+        noteEventOn(0, 960, RenderEventKind::NoteOff, 0, 69, 127, 2),
+    }, kPedalPreset);
+    Renderer laterRenderer(later);
+    laterRenderer.prepare({kSampleRate, kBlockSize});
+    CHECK(laterRenderer.totalFrames() == 24000 + kPedalReleaseSamples);
+}
+
+TEST_CASE(rendererPedalNeverReleasedPerChannelFallback) {
+    // Channel 0 latches its NoteOff at 12000 under the pedal; channel 1's NoteOff at 15000
+    // is not under any pedal. Only channel 0 gets a synthetic lift, at projectEndSample
+    // 15000 (the last NoteOff), so the run ends at 15000 + releaseSamples.
+    const RenderSnapshot snapshot = singleTrackSnapshot({
+        noteEventOn(0, 0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        controlEvent(240, 0, 0, 64, 127),
+        noteEventOn(0, 480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        noteEventOn(1, 0, RenderEventKind::NoteOn, 0, 69, 127, 2),
+        noteEventOn(1, 600, RenderEventKind::NoteOff, 0, 69, 127, 2),
+    }, kPedalPreset);
+    Renderer renderer(snapshot);
+    renderer.prepare({kSampleRate, kBlockSize});
+    CHECK(renderer.totalFrames() == 15000 + kPedalReleaseSamples);
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(result.frameCount == 15000 + kPedalReleaseSamples);
+    // Channel 0 still unreleased at 14999 (its NoteOff at 12000 was held).
+    checkClose(leftAt(result, 14999),
+               pedalVoiceAt(0, 14999, 60, 127) + pedalVoiceAt(0, 14999, 69, 127), 1e-7);
+    // Both channels release at 15000: channel 0 via the synthetic lift, channel 1 via its
+    // own NoteOff.
+    checkClose(leftAt(result, 16000),
+               releasedVoiceAt(0, 15000, 1000, 60, 127) +
+                   releasedVoiceAt(0, 15000, 1000, 69, 127),
+               1e-7);
+
+    // Both channels latch a NoteOff under their own pedal and never lift: prepare appends
+    // one synthetic release per channel at projectEndSample (12000), releasing both voices.
+    const RenderSnapshot both = singleTrackSnapshot({
+        noteEventOn(0, 0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEventOn(1, 0, RenderEventKind::NoteOn, 0, 69, 127, 2),
+        controlEvent(240, 0, 0, 64, 127),
+        controlEvent(240, 0, 1, 64, 127),
+        noteEventOn(0, 480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        noteEventOn(1, 480, RenderEventKind::NoteOff, 0, 69, 127, 2),
+    }, kPedalPreset);
+    const OfflineRenderResult released = renderOffline(both, {kSampleRate, kBlockSize});
+    CHECK(released.frameCount == 12000 + kPedalReleaseSamples);
+    checkClose(leftAt(released, 12000),
+               releasedVoiceAt(0, 12000, 0, 60, 127) + releasedVoiceAt(0, 12000, 0, 69, 127),
+               1e-7);
+    checkClose(leftAt(released, 13000),
+               releasedVoiceAt(0, 12000, 1000, 60, 127) +
+                   releasedVoiceAt(0, 12000, 1000, 69, 127),
+               1e-7);
+}
+
+TEST_CASE(rendererPedalSustainsMultipleVoicesAndReleasesAll) {
+    // Two notes on channel 0, onsets at ticks 0 and 240 (frames 0 and 6000). Both NoteOffs
+    // at tick 480 are sustained; the lift at tick 720 releases both voices.
+    const RenderSnapshot snapshot = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        controlEvent(120, 0, 0, 64, 127),
+        noteEvent(240, RenderEventKind::NoteOn, 0, 67, 127, 2),
+        noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        noteEvent(480, RenderEventKind::NoteOff, 0, 67, 127, 2),
+        controlEvent(720, 0, 0, 64, 0),
+    }, kPedalPreset);
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(result.frameCount == 18000 + kPedalReleaseSamples);
+    checkClose(leftAt(result, 15000),
+               pedalVoiceAt(0, 15000, 60, 127) + pedalVoiceAt(6000, 15000, 67, 127), 1e-7);
+    checkClose(leftAt(result, 18000),
+               releasedVoiceAt(0, 18000, 0, 60, 127) +
+                   releasedVoiceAt(6000, 18000, 0, 67, 127),
+               1e-7);
+    checkClose(leftAt(result, 19000),
+               releasedVoiceAt(0, 18000, 1000, 60, 127) +
+                   releasedVoiceAt(6000, 18000, 1000, 67, 127),
+               1e-7);
+}
+
+TEST_CASE(rendererPedalLocateRestoresPressedState) {
+    // CC64=127@6000, NoteOff@12000, CC64=0@18000, plus a note from tick 520 (13000) to
+    // tick 560 (14000). Locating at 13000 restores the pedal as pressed, so the NoteOff at
+    // 14000 is sustained and the voice only releases at 18000.
+    const RenderSnapshot snapshot = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        controlEvent(240, 0, 0, 64, 127),
+        noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        noteEvent(520, RenderEventKind::NoteOn, 0, 69, 127, 2),
+        noteEvent(560, RenderEventKind::NoteOff, 0, 69, 127, 2),
+        controlEvent(720, 0, 0, 64, 0),
+    }, kPedalPreset);
+    const std::vector<float> after = renderFrom(snapshot, 13000);
+    CHECK(after.size() == static_cast<std::size_t>(18000 + kPedalReleaseSamples - 13000) * 2);
+    // Local 0 is the pending NoteOn at 13000 (phase 0); the NoteOff at 14000 is held.
+    CHECK(after[0] == 0.0f);
+    checkClose(leftAt(after, 17000 - 13000), pedalVoiceAt(13000, 17000, 69, 127), 1e-7);
+    checkClose(leftAt(after, 18000 - 13000), releasedVoiceAt(13000, 18000, 0, 69, 127), 1e-7);
+    checkClose(leftAt(after, 19000 - 13000), releasedVoiceAt(13000, 18000, 1000, 69, 127),
+               1e-7);
+}
+
+TEST_CASE(rendererPedalLocateAtEventSampleLeavesEventPending) {
+    // CC64=127 and NoteOn at the same tick 240 (frame 6000). locate(6000) restores the
+    // state strictly before 6000 (pedal up) and leaves both events pending; the slice from
+    // 6000 therefore equals the offline render sliced at 6000, with the NoteOff at 12000
+    // sustained by the pending press and released at 18000.
+    const RenderSnapshot snapshot = singleTrackSnapshot({
+        controlEvent(240, 0, 0, 64, 127),
+        noteEvent(240, RenderEventKind::NoteOn, 0, 69, 127, 1),
+        noteEvent(480, RenderEventKind::NoteOff, 0, 69, 127, 1),
+        controlEvent(720, 0, 0, 64, 0),
+    }, kPedalPreset);
+    const OfflineRenderResult offline = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(offline.frameCount == 18000 + kPedalReleaseSamples);
+    const std::vector<float> actual = renderFrom(snapshot, 6000);
+    const std::vector<float> expected(offline.interleaved.begin() + 6000 * 2,
+                                      offline.interleaved.end());
+    checkVectorEquals(actual, expected);
+    checkClose(leftAt(actual, 15000 - 6000), pedalVoiceAt(6000, 15000, 69, 127), 1e-7);
+
+    // Hand-built same-sample order [NoteOn, NoteOff, CC64=127] at tick 240 (frame 6000),
+    // with no prior press: locate(6000) restores pedal up (the point at 6000 is not yet
+    // applied), so the pending NoteOff releases the new voice at age 0 instead of
+    // sustaining it, and the trailing press has nothing left to hold. A wrongly restored
+    // "down" would keep the voice sounding past 6000.
+    const RenderSnapshot handBuilt = singleTrackSnapshot({
+        noteEvent(240, RenderEventKind::NoteOn, 0, 60, 127, 2),
+        noteEvent(240, RenderEventKind::NoteOff, 0, 60, 127, 2),
+        controlEvent(240, 0, 0, 64, 127),
+    }, kPedalPreset);
+    Renderer renderer(handBuilt);
+    renderer.prepare({kSampleRate, kBlockSize});
+    CHECK(renderer.totalFrames() == 6000 + kPedalReleaseSamples);
+    renderer.locate(6000);
+    const std::vector<float> released = drainRenderer(renderer, kBlockSize);
+    CHECK(released.size() == static_cast<std::size_t>(kPedalReleaseSamples) * 2);
+    for (const float sample : released) {
+        CHECK(sample == 0.0f);
+    }
+
+    // Locating exactly at the CC64=0 sample 18000 clears the voice pool and leaves the
+    // lift pending; nothing sounds from 18000 to totalFrames.
+    const RenderSnapshot lifted = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        controlEvent(240, 0, 0, 64, 127),
+        noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        controlEvent(720, 0, 0, 64, 0),
+    }, kPedalPreset);
+    const std::vector<float> atRelease = renderFrom(lifted, 18000);
+    CHECK(atRelease.size() == static_cast<std::size_t>(kPedalReleaseSamples) * 2);
+    for (const float sample : atRelease) {
+        CHECK(sample == 0.0f);
+    }
+    const std::vector<float> afterRelease = renderFrom(lifted, 18001);
+    CHECK(afterRelease.size() == static_cast<std::size_t>(kPedalReleaseSamples - 1) * 2);
+    for (const float sample : afterRelease) {
+        CHECK(sample == 0.0f);
+    }
+}
+
+TEST_CASE(rendererPedalLocateAfterReleaseRestoresUp) {
+    // CC64=127@6000, NoteOff@12000, CC64=0@18000, then a note from tick 721 (18025) to
+    // tick 960 (24000). locate(18001) is strictly after the lift, so the pedal is up and
+    // the NoteOff at 24000 releases the voice immediately.
+    const RenderSnapshot snapshot = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        controlEvent(240, 0, 0, 64, 127),
+        noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        controlEvent(720, 0, 0, 64, 0),
+        noteEvent(721, RenderEventKind::NoteOn, 0, 69, 127, 2),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 69, 127, 2),
+    }, kPedalPreset);
+    const OfflineRenderResult offline = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(offline.frameCount == 24000 + kPedalReleaseSamples);
+    const std::vector<float> located = renderFrom(snapshot, 18001);
+    CHECK(located.size() ==
+          static_cast<std::size_t>(24000 + kPedalReleaseSamples - 18001) * 2);
+    checkClose(leftAt(located, 24000 - 18001), releasedVoiceAt(18025, 24000, 0, 69, 127),
+               1e-7);
+    checkClose(leftAt(located, 25000 - 18001), releasedVoiceAt(18025, 24000, 1000, 69, 127),
+               1e-7);
+    const std::size_t probe = 25000 - 18001;
+    CHECK(std::fabs(leftAt(located, probe) - pedalVoiceAt(18025, 25000, 69, 127)) > 1e-2);
+}
+
+TEST_CASE(rendererPedalLocateIncludesFallbackSyntheticPoint) {
+    // Pedal pressed at 6000, NoteOff at 12000, never lifted: prepare appends a synthetic
+    // CC64=0 at projectEndSample 12000, so totalFrames = 12000 + releaseSamples. Locating
+    // past that synthetic point restores pedal up and yields no voice through totalFrames.
+    const RenderSnapshot snapshot = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        controlEvent(240, 0, 0, 64, 127),
+        noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        noteEvent(280, RenderEventKind::NoteOn, 0, 69, 127, 2),
+    }, kPedalPreset);
+    Renderer renderer(snapshot);
+    renderer.prepare({kSampleRate, kBlockSize});
+    CHECK(renderer.totalFrames() == 12000 + kPedalReleaseSamples);
+    renderer.locate(12001);
+    CHECK(renderer.positionFrames() == 12001);
+    const std::vector<float> located = drainRenderer(renderer, kBlockSize);
+    CHECK(located.size() == static_cast<std::size_t>(kPedalReleaseSamples - 1) * 2);
+    for (const float sample : located) {
+        CHECK(sample == 0.0f);
+    }
+    renderer.locate(0);
+    const std::vector<float> replay = drainRenderer(renderer, kBlockSize);
+    checkVectorEquals(replay, renderOffline(snapshot, {kSampleRate, kBlockSize}).interleaved);
+}
+
+TEST_CASE(rendererPedalSameTickOrderControlChangeBeforeNoteOff) {
+    // Same tick: ControlChange sorts before NoteOff.
+    // Release at the same tick as NoteOff: CC64=0 first -> pedal up -> NoteOff releases.
+    const RenderSnapshot release = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        controlEvent(240, 0, 0, 64, 127),
+        controlEvent(480, 0, 0, 64, 0),
+        noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    }, kPedalPreset);
+    Renderer releaseRenderer(release);
+    releaseRenderer.prepare({kSampleRate, kBlockSize});
+    CHECK(releaseRenderer.totalFrames() == 12000 + kPedalReleaseSamples);
+    const OfflineRenderResult releaseResult = renderOffline(release, {kSampleRate, kBlockSize});
+    checkClose(leftAt(releaseResult, 12000), releasedVoiceAt(0, 12000, 0, 60, 127), 1e-7);
+
+    // Press at the same tick as NoteOff: CC64=127 first -> pedal down -> NoteOff sustained.
+    // A later lift at tick 720 (frame 18000) releases it, so totalFrames grows to
+    // 18000 + releaseSamples and the voice is still unreleased at 15000.
+    const RenderSnapshot press = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        controlEvent(480, 0, 0, 64, 127),
+        noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        controlEvent(720, 0, 0, 64, 0),
+    }, kPedalPreset);
+    Renderer pressRenderer(press);
+    pressRenderer.prepare({kSampleRate, kBlockSize});
+    CHECK(pressRenderer.totalFrames() == 18000 + kPedalReleaseSamples);
+    const OfflineRenderResult pressResult = renderOffline(press, {kSampleRate, kBlockSize});
+    CHECK(pressResult.frameCount == 18000 + kPedalReleaseSamples);
+    checkClose(leftAt(pressResult, 15000), pedalVoiceAt(0, 15000, 60, 127), 1e-7);
+    checkClose(leftAt(pressResult, 18000), releasedVoiceAt(0, 18000, 0, 60, 127), 1e-7);
+
+    // Through buildRenderSnapshot the tick-480 order is explicit: CC64 before NoteOff.
+    Project project;
+    project.tempoMap = {{0, 500000}};
+    project.timeSignatures = {{0, 4, 4}};
+    Track track = makeCoreTrack("t1", "Track");
+    Clip clip;
+    clip.id = "c1";
+    clip.lengthTicks = 1920;
+    clip.notes = {Note{"n1", 60, 127, 0, 0, 480}};
+    clip.controlEvents = {
+        ControlEvent{"e1", 240, ControlEventType::ControlChange, 0, 64, 127, 0},
+        ControlEvent{"e2", 480, ControlEventType::ControlChange, 0, 64, 0, 0},
+    };
+    track.clips = {clip};
+    project.tracks = {track};
+    project.nextId = 4;
+    const RenderSnapshot built = buildRenderSnapshot(project);
+    const auto tick480 = std::find_if(built.events.begin(), built.events.end(),
+                                      [](const RenderEvent& event) { return event.tick == 480; });
+    CHECK(tick480 != built.events.end());
+    CHECK(tick480->kind == RenderEventKind::ControlChange);
+    CHECK(tick480->controller == 64);
+    CHECK(tick480->value == 0);
+    Renderer builtRenderer(built);
+    builtRenderer.prepare({kSampleRate, kBlockSize});
+    CHECK(builtRenderer.totalFrames() == 12000 + kPedalReleaseSamples);
+    const OfflineRenderResult builtResult = renderOffline(built, {kSampleRate, kBlockSize});
+    checkClose(leftAt(builtResult, 12000), releasedVoiceAt(0, 12000, 0, 60, 127), 1e-7);
+}
+
+TEST_CASE(rendererPedalFoldedSameSampleFollowsTickOrder) {
+    // Tempo 4000 us/quarter at 48 kHz: 1 tick = 0.2 sample, so ticks 960 and 961 both
+    // round to sample 192 (docs/requirements.md FR-5). Order follows tick, not kind.
+    const std::vector<TempoEvent> fastTempo = {{0, 4000}};
+    constexpr std::size_t kFoldSample = 192;
+    // a) NoteOff@960 then CC64=0@961 while down: the NoteOff is still sustained and the
+    // late lift settles at 192 -> totalFrames = 192 + releaseSamples.
+    {
+        const RenderSnapshot snapshot = makeSnapshot(
+            {makeTrack(1.0, 0.0, true, kPedalPreset)},
+            {
+                noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+                controlEvent(0, 0, 0, 64, 127),
+                noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+                controlEvent(961, 0, 0, 64, 0),
+            },
+            fastTempo);
+        Renderer renderer(snapshot);
+        renderer.prepare({kSampleRate, kBlockSize});
+        CHECK(renderer.totalFrames() == kFoldSample + kPedalReleaseSamples);
+        const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+        CHECK(result.frameCount == kFoldSample + kPedalReleaseSamples);
+        checkClose(leftAt(result, kFoldSample), releasedVoiceAt(0, kFoldSample, 0, 60, 127),
+                   1e-7);
+        checkClose(leftAt(result, kFoldSample + 100),
+                   releasedVoiceAt(0, kFoldSample, 100, 60, 127), 1e-7);
+    }
+    // b) NoteOff@960 then CC64=127@961 with the pedal up: the NoteOff releases first and
+    // the later press changes nothing -> totalFrames = 192 + releaseSamples. The release
+    // begins at 192 (age 192), not at the press, so frame 192 already decays (the press
+    // at 192 after the NoteOff does not hold it).
+    {
+        const RenderSnapshot snapshot = makeSnapshot(
+            {makeTrack(1.0, 0.0, true, kPedalPreset)},
+            {
+                noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+                noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+                controlEvent(961, 0, 0, 64, 127),
+            },
+            fastTempo);
+        Renderer renderer(snapshot);
+        renderer.prepare({kSampleRate, kBlockSize});
+        CHECK(renderer.totalFrames() == kFoldSample + kPedalReleaseSamples);
+        const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+        CHECK(result.frameCount == kFoldSample + kPedalReleaseSamples);
+        checkClose(leftAt(result, kFoldSample), releasedVoiceAt(0, kFoldSample, 0, 60, 127),
+                   1e-7);
+        checkClose(leftAt(result, kFoldSample + 100),
+                   releasedVoiceAt(0, kFoldSample, 100, 60, 127), 1e-7);
+    }
+    // c) Press and NoteOff at tick 960 (same tick: CC64 before NoteOff) plus a lift at tick
+    // 961 that folds onto the same sample 192: the NoteOff is sustained and the lift
+    // releases it at sample 192 with the release starting from the folded sample.
+    {
+        const RenderSnapshot snapshot = makeSnapshot(
+            {makeTrack(1.0, 0.0, true, kPedalPreset)},
+            {
+                noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+                controlEvent(960, 0, 0, 64, 127),
+                noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+                controlEvent(961, 0, 0, 64, 0),
+            },
+            fastTempo);
+        Renderer renderer(snapshot);
+        renderer.prepare({kSampleRate, kBlockSize});
+        CHECK(renderer.totalFrames() == kFoldSample + kPedalReleaseSamples);
+        const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+        checkClose(leftAt(result, kFoldSample), releasedVoiceAt(0, kFoldSample, 0, 60, 127),
+                   1e-7);
+        checkClose(leftAt(result, kFoldSample + 100),
+                   releasedVoiceAt(0, kFoldSample, 100, 60, 127), 1e-7);
+    }
+}
+
+TEST_CASE(rendererPedalTotalFramesRules) {
+    // Hand-built NoteOff at sample 0: hasRelease is explicit, so totalFrames is not
+    // swallowed by a lastRelease == 0 sentinel.
+    {
+        const RenderSnapshot snapshot = makeSnapshot(
+            {makeTrack(1.0, 0.0, true, kPedalPreset)},
+            {
+                noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+                noteEvent(0, RenderEventKind::NoteOff, 0, 60, 127, 1),
+            });
+        Renderer renderer(snapshot);
+        renderer.prepare({kSampleRate, kBlockSize});
+        CHECK(renderer.totalFrames() == kPedalReleaseSamples);
+    }
+    // NoteOff at sample 0 sustained by the pedal, lifted at sample 100 (tick 4 at 120 BPM)
+    // with the flat preset (releaseSamples 0): totalFrames = 100.
+    {
+        const RenderSnapshot snapshot = singleTrackSnapshot({
+            controlEvent(0, 0, 0, 64, 127),
+            noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEvent(0, RenderEventKind::NoteOff, 0, 60, 127, 1),
+            controlEvent(4, 0, 0, 64, 0),
+        }, kFlatPreset);
+        Renderer renderer(snapshot);
+        renderer.prepare({kSampleRate, kBlockSize});
+        CHECK(renderer.totalFrames() == 100);
+        const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+        CHECK(result.frameCount == 100);
+        checkClose(leftAt(result, 99), flatVoice(99, 60, 127, kSampleRate), 1e-7);
+    }
+    // Sustain lengthens the run: the lift at 18000 wins over the NoteOff at 12000.
+    {
+        const RenderSnapshot snapshot = singleTrackSnapshot({
+            noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            controlEvent(240, 0, 0, 64, 127),
+            noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+            controlEvent(720, 0, 0, 64, 0),
+        }, kPedalPreset);
+        Renderer renderer(snapshot);
+        renderer.prepare({kSampleRate, kBlockSize});
+        CHECK(renderer.totalFrames() == 18000 + kPedalReleaseSamples);
+        CHECK(renderer.totalFrames() > 12000 + kPedalReleaseSamples);
+    }
+    // Without CC64 the result matches the v0.3 rule (last NoteOff + releaseSamples).
+    {
+        const RenderSnapshot plain = singleTrackSnapshot({
+            noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        }, kPedalPreset);
+        Renderer renderer(plain);
+        renderer.prepare({kSampleRate, kBlockSize});
+        CHECK(renderer.totalFrames() == 12000 + kPedalReleaseSamples);
+    }
+    // Only CC64 events and no NoteOff anywhere: zero frames, no synthetic events.
+    {
+        const RenderSnapshot controlsOnly = singleTrackSnapshot({
+            controlEvent(0, 0, 0, 64, 127),
+            controlEvent(240, 0, 0, 64, 0),
+        }, kPedalPreset);
+        Renderer renderer(controlsOnly);
+        renderer.prepare({kSampleRate, kBlockSize});
+        CHECK(renderer.totalFrames() == 0);
+    }
+}
+
+TEST_CASE(rendererPedalBlockSizeIndependentAndDeterministic) {
+    // Tempo 5000 us/quarter at 48 kHz: 1 tick = 0.25 sample, so ticks 960/961 fold onto
+    // sample 240 and tick 1440 is sample 360. Channel 0 has the folded release at 240;
+    // channel 1 keeps its pedal down with a held NoteOff at 360 (synthetic lift at 360).
+    const std::vector<TempoEvent> fastTempo = {{0, 5000}};
+    const RenderSnapshot snapshot = makeSnapshot(
+        {makeTrack(1.0, 0.0, true, kPedalPreset), makeTrack(0.5, 0.25, true, kPedalPreset)},
+        {
+            noteEventOn(0, 0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEventOn(1, 0, RenderEventKind::NoteOn, 1, 67, 100, 2),
+            controlEvent(0, 0, 0, 64, 127),
+            controlEvent(0, 0, 0, 64, 127),
+            controlEvent(0, 0, 1, 64, 127),
+            noteEventOn(0, 960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+            controlEvent(961, 0, 0, 64, 0),
+            noteEventOn(1, 1440, RenderEventKind::NoteOff, 1, 67, 100, 2),
+        },
+        fastTempo);
+    Renderer r32(snapshot);
+    r32.prepare({kSampleRate, 32});
+    Renderer r64(snapshot);
+    r64.prepare({kSampleRate, 64});
+    Renderer r512(snapshot);
+    r512.prepare({kSampleRate, 512});
+    CHECK(r32.totalFrames() == 360 + kPedalReleaseSamples);
+    CHECK(r64.totalFrames() == r32.totalFrames());
+    CHECK(r512.totalFrames() == r32.totalFrames());
+    const std::vector<float> out32 = drainRenderer(r32, 32);
+    const std::vector<float> out64 = drainRenderer(r64, 64);
+    const std::vector<float> out512 = drainRenderer(r512, 512);
+    checkVectorEquals(out32, out64);
+    checkVectorEquals(out64, out512);
+    const OfflineRenderResult first = renderOffline(snapshot, {kSampleRate, 512});
+    const OfflineRenderResult second = renderOffline(snapshot, {kSampleRate, 512});
+    CHECK(first.frameCount == r512.totalFrames());
+    CHECK(first.interleaved == out512);
+    CHECK(std::memcmp(first.interleaved.data(), second.interleaved.data(),
+                      first.interleaved.size() * sizeof(float)) == 0);
+}
+
+TEST_CASE(rendererPedalNonSustainedRegressionMatchesPlainSnapshot) {
+    // A press after every NoteOff (nothing held) changes neither frames nor audio.
+    const RenderSnapshot plain = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    }, kPedalPreset);
+    RenderSnapshot withTailPress = plain;
+    withTailPress.events.push_back(controlEvent(600, 0, 0, 64, 127));
+    const OfflineRenderResult a = renderOffline(plain, {kSampleRate, kBlockSize});
+    const OfflineRenderResult b = renderOffline(withTailPress, {kSampleRate, kBlockSize});
+    CHECK(a.frameCount == 12000 + kPedalReleaseSamples);
+    CHECK(b.frameCount == a.frameCount);
+    CHECK(std::memcmp(a.interleaved.data(), b.interleaved.data(),
+                      a.interleaved.size() * sizeof(float)) == 0);
+}

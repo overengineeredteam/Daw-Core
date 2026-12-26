@@ -773,7 +773,7 @@ RenderSnapshot
    └─ RenderEvent
       ├─ tick / kind / trackIndex
       ├─ pitch / velocity / noteInstance / channel
-      └─ controller / value（预留）
+      └─ controller / value（v0.6.0 起使用）
 ```
 
 | 结构 | 字段（英文） | 中文说明 | 类型 | 例子 |
@@ -803,12 +803,12 @@ RenderSnapshot
 
 `RenderEventKind`（事件种类枚举；**数值顺序是排序语义**，同 tick 排序用）：
 
-| 枚举值 | 数值 | 中文说明 | v0.3 |
+| 枚举值 | 数值 | 中文说明 | v0.3 / v0.6.0 |
 |---|---|---|---|
-| `ControlChange` | 0 | 控制器变化（v0.6.0 起由 12.1 展开 CC7/CC11/CC64） | 不产生（v0.3）；v0.6 起产生 |
-| `PitchBend` | 1 | 弯音（v0.6.0 起由 12.1 展开） | 不产生（v0.3）；v0.6 起产生 |
-| `NoteOff` | 2 | 松开音符 | 使用 |
-| `NoteOn` | 3 | 按下音符 | 使用 |
+| `ControlChange` | 0 | 控制器变化（v0.6.0 起由 12.1 展开 CC7/CC11/CC64） | 不产生 / 产生 |
+| `PitchBend` | 1 | 弯音（v0.6.0 起由 12.1 展开） | 不产生 / 产生 |
+| `NoteOff` | 2 | 松开音符 | 使用 / 使用 |
+| `NoteOn` | 3 | 按下音符 | 使用 / 使用 |
 
 `SynthPreset`（音色预设参数）：
 
@@ -1429,7 +1429,7 @@ stdout（12 行，按输入逐条对应）：
 - 展开的 `RenderEvent`：`tick` = 绝对 tick；`kind` 如上表；`trackIndex` = 所属轨道下标；`channel` = `ControlEvent.channel`；`pitch`/`velocity`/`noteInstance` 为 0；`controller`/`value` 如上表。
 - 排序：`tick` 升序 → `kind` 数值升序（`ControlChange` 0 → `PitchBend` 1 → `NoteOff` 2 → `NoteOn` 3）→ `noteInstance` 升序。**`buildRenderSnapshot` 的事件排序从 `std::sort` 改为 `std::stable_sort`**（同 tick、同 kind、同 `noteInstance` 的元素保持插入顺序）：控制事件的 `noteInstance` 都是 0，因此同 tick 同 kind 的多条控制事件保持插入顺序，等于该 clip 的 `controlEvents` 规范顺序（8.2：`tick` → 类型顺序 → `channel` → `number` → `value` → `program`）遍历顺序；音符的 `noteInstance` 唯一，稳定排序不改变其原有排序结果。
 - `endTick` = 所有进入 `events` 的事件（含展开的控制事件）的最大绝对 tick；`events` 为空时为 0。
-- **`endTick` 扩大的副作用（需在验收与测试中体现）**：`ClickTrack::prepare` 用 `endTick` 决定拍点范围与数量上限（10.5），实时播放的循环终点也按 `totalFrames` 截断；含控制事件的工程在 v0.6.0 的 `endTick` 可能大于 v0.5.0（v0.5.0 根本不展开控制事件），从而多出拍点或使 `totalFrames` 变大。这是预期语义变化：不含控制事件的工程 `endTick` 不变、输出与 v0.5.0 逐字节一致；含控制事件的工程按新语义输出。
+- **`endTick` 扩大的副作用（需在验收与测试中体现）**：`endTick` 的唯一消费点是 `ClickTrack::prepare`（10.5：拍点范围与数量上限 `kMaxClicks`）；实时播放的循环终点由用户 `loopEndTick` 经 `frameForTick` 得到并只按 `totalFrames` 截断（10.4），`totalFrames` 由 12.4 的 NoteOff/释放规则决定（9.2 也写明 `endTick` 仅参考、不决定总时长）。因此 `endTick` 扩大只影响 `ClickTrack` 的拍点范围与数量（可能因拍点数超过 `kMaxClicks` 使 `ClickTrack::prepare` 抛错），不影响 `totalFrames` 与循环终点。含控制事件的工程在 v0.6.0 的 `endTick` 可能大于 v0.5.0（v0.5.0 不展开控制事件）→ 节拍器拍点可能变多（预期语义变化）；不含控制事件的工程 `endTick` 不变、输出与 v0.5.0 逐字节一致；含控制事件的工程按新语义输出。
 
 ### 12.2 `Renderer` 的每通道状态（内部）
 
@@ -1448,7 +1448,7 @@ stdout（12 行，按输入逐条对应）：
 - `sustained` 是 `Voice` 的一个布尔字段（`active && !releasing` 时被 NoteOff 标记）：表示该 voice 的 NoteOff 已到但被踏板延住。
 - 通道状态**跨轨道共享**：同一通道上的所有轨道（含 muted 轨道产生的控制事件）都改同一个通道状态；`muted` 轨道的控制事件仍影响同通道的 audible 轨道。
 - `prepare` 重置：`pedalDown = false`、`bendRatio = 1.0`、`volume = expression = channelGainTarget = channelGain = 1.0`、所有 voice 清除（含 `sustained`）。
-- `Renderer::Impl::ScheduledEvent` 新增 `controller`（int，默认 0）与 `value`（int，默认 0）字段（9.3）；`prepare` 把 `NoteOn`/`NoteOff`/`ControlChange`/`PitchBend` 都放进 `scheduled_`，对每个事件校验：`trackIndex < snapshot_.tracks.size()`、`channel` 0..15、`kind == ControlChange` 时 `controller ∈ {7, 11, 64}` 且 `value` 0..127、`kind == PitchBend` 时 `value` 0..16383；非法抛 `std::invalid_argument`（防御手工构造的 `RenderSnapshot`；与现有 `RenderConfig` 校验同风格）。`scheduled_` 的 `stable_sort` 只以 `sample` 为键（同 sample 保持快照 `events` 的 `tick`→`kind`→`noteInstance` 顺序，即 12.1 的顺序）。
+- `Renderer::Impl::ScheduledEvent` 新增 `controller`（int，默认 0）与 `value`（int，默认 0）字段（9.3）；`prepare` 把 `NoteOn`/`NoteOff`/`ControlChange`/`PitchBend` 都放进 `scheduled_`，对每个事件校验：`trackIndex < snapshot_.tracks.size()`、`channel` 0..15、`kind == ControlChange` 时 `controller ∈ {7, 11, 64}` 且 `value` 0..127、`kind == PitchBend` 时 `value` 0..16383；非法抛 `std::invalid_argument`（防御手工构造的 `RenderSnapshot`；与现有 `RenderConfig` 校验同风格）。`scheduled_` 的 `stable_sort` 只以 `sample` 为键（同 sample 保持快照 `events` 的 `tick`→`kind`→`noteInstance` 顺序，即 12.1 的顺序）。 防御边界：手工构造的 `RenderSnapshot` 若 `events` 未按 12.1 顺序排序，`prepare` 不做重排（`stable_sort` 只按 `sample`）；`prepare` 只校验字段范围（见前句）。`buildRenderSnapshot` 的输出总是已按 12.1 排序。
 
 ### 12.3 事件处理（`renderBlock` 逐采样点）
 
@@ -1465,7 +1465,10 @@ stdout（12 行，按输入逐条对应）：
 - 每采样点（事件处理之后、计算 voice 输出之前）：对全部 16 个通道 `channelGain[ch] += gainSmoothing × (channelGainTarget[ch] − channelGain[ch])`。因此事件所在 sample 的平滑步使用新目标。
 - 混音：`voiceSample × trackLeft × channelGain[voice.channel]`（右声道同；`channelGain` 为 `double`）；`audible == false` 轨道贡献 0；求和顺序不变（voice 池下标升序、轨道 `trackIndex` 升序）。
 - 相位：每采样点 `phase += phaseIncrement × bendRatio[voice.channel]`（所有 voice 每采样点乘其通道的 `bendRatio`；`bendRatio == 1.0` 时与 9.5 的 `phase += phaseIncrement` 逐位一致，`x × 1.0` 对有限浮点数精确）。
-- **兜底：踏板一直未抬起**。`prepare`（控制线程）在构建 `scheduled_` 之后执行：对每个通道 `ch`，若遍历到 `scheduled_` 结束时 `pedalDown[ch]` 仍为 true 且存在某轨道 `held[t][ch]` 为 true（见 12.4），则在 `scheduled_` 追加一条**合成** `ControlChange(controller 64, value 0, channel ch)`，`sample = projectEndSample`（所有 `NoteOff` 的 sample 最大值；无 `NoteOff` 时为 0），再 `stable_sort`（同 12.2）。合成事件只存在于 `scheduled_`，**不进入 `snapshot.events`**（不改快照）；`renderBlock` 走正常的「CC64 抬起 → 释放 sustained voice」路径，`locate` 的点表（12.5）也包含它。因此「踏板未抬起」的渲染结果 = 「在 `projectEndSample` 视为抬起」的结果（从该 sample 起按 `releaseSamples` 释放）。
+- **兜底：踏板一直未抬起**。分两遍（都在 `prepare`，控制线程）：
+  1. **扫描遍**：对尚未加入合成事件的 `scheduled_`，按与 12.4 相同的初值（每通道 `pedalDown[ch] = false`、每轨每通道 `held[t][ch] = false`）和逐事件规则（同 sample 按 `kind` 数值顺序）遍历一遍；结束时对每个满足「`pedalDown[ch]` 仍为 true 且存在某轨道 `t` 使 `held[t][ch]` 为 true」的通道 `ch`，向 `scheduled_` 追加一条**合成** `ControlChange(controller 64, value 0, channel ch, trackIndex 0, sample = projectEndSample)`（`projectEndSample` = 所有 `NoteOff` 的 sample 最大值；无 `NoteOff` 时为 0；此时没有 `held`，不会追加任何合成事件），然后对 `scheduled_` 重新 `stable_sort`（同 12.2，以 `sample` 为唯一键）。
+  2. **正式遍历**：12.4 在含合成事件的 `scheduled_` 上遍历一遍计算 `hasRelease`/`lastRelease`/`totalFrames`。
+  合成事件只存在于 `scheduled_`，**不进入 `snapshot.events`**（不改快照）；`renderBlock` 走正常的「CC64 抬起 → 释放 sustained voice」路径，`locate` 的点表（12.5）也包含它。因此「踏板未抬起」的渲染结果 = 「在 `projectEndSample` 视为抬起」的结果（从该 sample 起按 `releaseSamples` 释放）。
 
 ### 12.4 延音与总帧数
 
@@ -1483,9 +1486,9 @@ stdout（12 行，按输入逐条对应）：
 
 ### 12.5 `locate(frame)` 状态恢复
 
-`locate(frame)`（音频线程，不分配、不抛）在清除 voice 池与复位 automation 游标之外，对每个通道 `ch`（0..15）用**严格小于 `frame`** 的控制事件点恢复（与 10.3 的事件游标口径一致：事件游标 `lower_bound` 到第一个 `sample >= frame` 的事件，`sample == frame` 的事件在下一次 `renderBlock` 处理，所以恢复的状态是 `frame` 之前已发生的事件的结果）：
+`locate(frame)`（音频线程，不分配、不抛；`position = min(frame, totalFrames)`，同 10.3）在清除 voice 池与复位 automation 游标之外，对每个通道 `ch`（0..15）用**严格小于 `position`** 的控制事件点恢复（与 10.3 的事件游标口径一致：事件游标 `lower_bound` 到第一个 `sample >= position` 的事件，`sample == position` 的事件在下一次 `renderBlock` 处理，所以恢复的状态是 `position` 之前已发生的事件的结果）：
 
-- `pedalDown[ch]`：定位点之前（`sample < frame`）最后一个 CC64 事件的 `value >= 64`；无则为 false。
+- `pedalDown[ch]`：定位点之前（`sample < position`）最后一个 CC64 事件的 `value >= 64`；无则为 false。
 - `bendRatio[ch]`：定位点之前最后一个 Pitch Bend 事件的比率；无则为 1.0。
 - `volume[ch]`/`expression[ch]`：定位点之前最后一个 CC7/CC11 事件的 `value / 127.0`；无则为 1.0；`channelGainTarget[ch] = volume × expression`；`channelGain[ch] = channelGainTarget[ch]`（不做平滑历史重建，见 12.8 设计点 3）。
 
@@ -1493,7 +1496,7 @@ stdout（12 行，按输入逐条对应）：
 - `PedalPoint{sample, down}`：遍历 `scheduled_`（含兜底合成事件）中的 CC64 事件；同 `sample` 多条按 `scheduled_` 顺序覆盖（保留最后一条的 `down`）。
 - `BendPoint{sample, ratio}`：遍历 `PitchBend` 事件；同 `sample` 多条保留最后一条的 `ratio`。
 - `GainPoint{sample, volume, expression}`：遍历 CC7/CC11 事件；同 `sample` 的 CC7/CC11 合并成一条 `GainPoint`，各自保留该 sample 最后一条的值（CC7 与 CC11 互不覆盖；同 sample 只有 CC7 时 `expression` 沿用此前值，反之亦然）。
-- `locate` 用 `std::lower_bound(points, frame)` 取 `prev(it)`；`points` 为空或落点在第一个点之前时取初值（`pedalDown=false`、`bendRatio=1.0`、`volume=expression=1.0`）。
+- `locate` 的点表查找：先按 10.3 把 `frame` 截到 `totalFrames`（`position = min(frame, totalFrames)`）；对每通道点表做 `it = std::lower_bound(points.begin(), points.end(), position, 按 sample 比较)`：若 `points` 为空或 `it == points.begin()`（含第一个点的 `sample == position`，也含落点在第一个点之前）→ 取初值（`pedalDown=false`、`bendRatio=1.0`、`volume=expression=1.0`）；否则取 `std::prev(it)`（严格小于 `position` 的最后一个点）。即恢复的永远是 `sample < position` 的最后状态，`sample == position` 的事件留给下一次 `renderBlock` 处理。
 - 点表只用于 `locate` 恢复；`renderBlock` 仍按 12.3 逐条处理 `scheduled_` 里的全部事件。
 - `locate(f)` 之后下一次 `renderBlock` 对 `sample >= f` 使用恢复后的 `channelGain`，不再额外“立即平滑”；对 `sample == f` 的事件照常处理。
 - **已知差异**：CC7/CC11 的平滑过渡期间，`locate(f)` 之后的重放与“从 0 离线渲染到 f 再继续”不是逐样本相同（后者在 f 处 `channelGain` 处于平滑途中，`locate` 直接置为目标值）。这是有意的选择（12.8 设计点 3）：代价是平滑窗口内的定位不连续，收益是定位后的状态由目标值确定、不需要为每通道保存平滑轨迹。
@@ -1510,7 +1513,7 @@ stdout（12 行，按输入逐条对应）：
 
 工程：120 BPM、PPQ 960、48000 采样率（1 tick = 25 sample），轨道 `t1`（default preset，`releaseSamples = 2400`），clip `c2` `startTick 0`、`lengthTicks 1920`（48000 sample），音符 `n3` pitch 60、channel 0、startTick 0、durationTicks 480（NoteOn@0、NoteOff@12000），控制事件：CC64=127 @ tick 240（sample 6000）、CC7=64 @ tick 480（sample 12000）、CC64=0 @ tick 720（sample 18000）。
 
-- 快照 `events`（按 `tick` → `kind` → `noteInstance`，稳定排序）：`NoteOn@0`（`NoteOn`=3）、`ControlChange(64,127,ch0)@240`、`NoteOff@480`、`ControlChange(7,64,ch0)@480`（同 tick 480：`ControlChange`(0) 在 `NoteOff`(2) 前）、`ControlChange(64,0,ch0)@720`；`endTick 720`。
+- 快照 `events`（按 `tick` → `kind` → `noteInstance`，稳定排序）：`NoteOn@0`（`NoteOn`=3）、`ControlChange(64,127,ch0)@240`、`ControlChange(7,64,ch0)@480`、`NoteOff@480`（同 tick 480：`ControlChange`(0) 先于 `NoteOff`(2)）、`ControlChange(64,0,ch0)@720`；`endTick 720`。
 - 渲染：0..6000 踏板未按下；NoteOff@12000 时 `pedalDown[0] == true` → voice 被延音，不释放；18000 处 CC64=0 → 该 voice 释放 2400 样本至 20400 结束。`hasRelease[0] = true`、`lastRelease[0] = 18000` → `totalFrames = 18000 + 2400 = 20400`。
 - CC7=64 @12000 → `channelGainTarget[0] = 64/127 ≈ 0.50394`，从 12000 起每采样点 `channelGain[0] += gainSmoothing × (target − channelGain[0])`。
 - `locate(15000)`：`pedalDown[0]` = 按下（6000 处的 CC64=127 是 15000 之前最后一个），`bendRatio[0] = 1.0`，`channelGain[0] = channelGainTarget[0] = 64/127`（12000 处的 CC7=64 是之前最后一个）。
@@ -1524,5 +1527,5 @@ stdout（12 行，按输入逐条对应）：
 5. Pitch Bend 固定 ±2 半音，公式 `ratio = 2^(((value − 8192) / 8192) × 2 / 12)`（分母 8192；`value = 16383` 时为 `2^(0.999877…×2/12) ≈ 1.1224462`，不是恰好 `2^(2/12)`；中心 8192 → 1.0）；相位逐采样点乘 `bendRatio`。
 6. 同 sample 事件顺序 `ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`（沿用 9.2 枚举数值顺序）；`buildRenderSnapshot` 排序改为稳定排序保证同 tick 同 kind 控制事件保持插入顺序。
 7. 总帧数按 12.4 的 `hasRelease[t]`/`lastRelease[t]` 规则（显式布尔量，不用 0 哨兵）；无 CC64 时与 v0.3.0 一致。
-8. `endTick` 扩大（含控制事件）会改变含控制事件工程的 `ClickTrack` 拍点范围与循环终点（预期语义变化）；不含控制事件的工程输出与 v0.5.0 逐字节一致。
+8. `endTick` 扩大（含控制事件）只影响 `ClickTrack` 的拍点范围与数量（可能因拍点数超过 `kMaxClicks` 使 `ClickTrack::prepare` 抛错），不影响 `totalFrames` 与循环终点；不含控制事件的工程输出与 v0.5.0 逐字节一致，含控制事件的工程按新语义输出（预期语义变化）。
 9. 不改 `Project`/`ControlEvent` 模型、工程 JSON v2、命令 JSON、命令集、CLI、合成器参数（`SynthPreset` 字段不变）；`ScheduledEvent`（`Renderer` 内部）新增 `controller`/`value` 字段；`Renderer::prepare` 校验进入 `scheduled_` 的所有事件（`trackIndex`、`channel`、`controller`、`value`）。

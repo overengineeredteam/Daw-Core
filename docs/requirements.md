@@ -859,8 +859,8 @@
 - 校验（对上述四类事件，在窗口判断之前执行；与 `core::validateProject` 的控制事件规则一致；非法抛 `std::invalid_argument`，消息形如 `render snapshot: control event ...`）：`ControlEvent.tick < 0` 或 `clip.startTick + tick > core::kMaxTick`（`0x0FFFFFFF`）；`channel` 不在 0..15；CC `value` 不在 0..127；`pitch_bend` `value` 不在 0..16383。
 - 绝对 tick = `Clip.startTick + ControlEvent.tick`；只展开绝对 tick 在播放窗口 `[Clip.startTick, Clip.startTick + Clip.lengthTicks)` 内的事件（`absoluteTick >= windowEnd` 跳过）。
 - 每个展开的事件写一个 `RenderEvent`（按 9.2 表）：`tick` = 绝对 tick；`kind` = `ControlChange` 或 `PitchBend`；`trackIndex` = 所属轨道下标；`channel` = `ControlEvent.channel`；CC 事件 `controller` = `number`、`value` = `value`；PitchBend 事件 `controller` = 0、`value` = `value`；`pitch`/`velocity`/`noteInstance` 为 0。
-- 排序：`tick` 升序 → `kind` 数值升序（`ControlChange` 0 → `PitchBend` 1 → `NoteOff` 2 → `NoteOn` 3）→ `noteInstance` 升序；**`buildRenderSnapshot` 的事件排序从 `std::sort` 改为 `std::stable_sort`**，同 tick 同 kind 同 `noteInstance`（控制事件都是 0）保持插入顺序（= 该 clip `controlEvents` 的 8.2 规范顺序遍历）。
-- `endTick` = 所有进入 `events` 的事件（含展开的控制事件）的最大绝对 tick；`events` 为空时为 0。`endTick` 扩大是预期语义变化（影响 `ClickTrack` 拍点范围与循环终点，见 12.1）；不含控制事件的工程 `endTick` 不变。
+- 排序：`tick` 升序 → `kind` 数值升序（`ControlChange` 0 → `PitchBend` 1 → `NoteOff` 2 → `NoteOn` 3）→ `noteInstance` 升序；**`buildRenderSnapshot` 的事件排序从 `std::sort` 改为 `std::stable_sort`**，同 tick 同 kind 同 `noteInstance`（控制事件都是 0）保持插入顺序：插入顺序 = `tracks` 数组顺序 → 每轨 `clips` 规范顺序（8.2）→ clip 内先音符（8.2 规范顺序）后控制事件（8.2 规范顺序 `tick` → 类型顺序 → `channel` → `number` → `value` → `program`）。因此同 tick 同 kind 的跨 clip 顺序由 `tracks` → `clips` 的遍历顺序决定，同一 clip 内同 tick 同 kind 的控制事件保持其规范顺序。
+- `endTick` = 所有进入 `events` 的事件（含展开的控制事件）的最大绝对 tick；`events` 为空时为 0。`endTick` 的唯一消费点是 `ClickTrack::prepare`（10.5：拍点范围与数量上限 `kMaxClicks`）；它不影响 `totalFrames`（由 FR-5/12.4 的 NoteOff/释放规则决定）与循环终点（由用户 `loopEndTick` 经 `frameForTick` 得到、只按 `totalFrames` 截断）。因此 `endTick` 扩大（含控制事件）只可能使节拍器拍点变多（极端情况拍点数超过 `kMaxClicks` 时 `ClickTrack::prepare` 抛错）；不含控制事件的工程 `endTick` 不变。
 
 验收：
 - 只含 CC7/CC11/CC64/PitchBend 的工程：`events` 数量与 tick/kind/controller/value/channel 精确断言。
@@ -868,8 +868,8 @@
 - 控制事件在 clip 窗口外（绝对 tick 在 `startTick + lengthTicks` 及之后）被丢弃；窗口内保留。
 - 非法值（`channel` 越界、CC `value > 127`、PitchBend `value > 16383`、`tick < 0`、绝对 tick 超 `kMaxTick`）在 `buildRenderSnapshot` 抛 `std::invalid_argument`。
 - 同 tick 顺序：`ControlChange` 在 `PitchBend` 前、`PitchBend` 在 `NoteOff` 前、`NoteOff` 在 `NoteOn` 前；同 tick 两条 `ControlChange`（如 CC7=64 后 CC7=0）保持插入顺序（`events[0]` 为 64、`events[1]` 为 0）。
-- `endTick` 含展开的控制事件；不含控制事件的工程 `endTick` 与 v0.5.0 相同。
-- 既有快照测试（`render_snapshot_test.cpp` 中两条控制事件被排除的用例）按新语义更新为“展开四类 + 其余仍排除”；其余既有测试全部保持通过。
+- `endTick` 含展开的控制事件；不含控制事件的工程 `endTick` 与 v0.5.0 相同；含控制事件工程的 `ClickTrack` 拍点范围随 `endTick` 变化（如工程有 tick 1920 的控制事件而音符最晚到 960，则 `endTick` 变为 1920）；无控制事件工程渲染输出与 v0.5.0 逐字节一致。
+- 既有快照测试 `render_snapshot_test.cpp` 的两条用例按新语义更新：`renderSnapshotControlEventsAreExcluded`（clip 内有窗口内控制事件）改为断言 CC7/CC11/CC64/PitchBend 展开、其余控制事件仍排除；`renderSnapshotOnlyControlEventsYieldsNoEvents` 的唯一 CC7 在窗口外（clip `lengthTicks 960`、事件相对 tick 1060）→ 改为断言窗口外控制事件仍被丢弃（仍是 0 个 events）。其余既有测试全部保持通过。
 
 ### FR-2 `Renderer` 消费 CC7/CC11（通道增益）
 
@@ -893,7 +893,7 @@
 - 每通道踏板状态 `pedalDown[ch]`（初值 false）；CC64 `value >= 64` → 按下，否则抬起。
 - `NoteOff` 处理时：若该 voice 的通道踏板按下 → voice 标记 `sustained = true`，不进入释放（保持发声、包络按 age 继续）；否则按 9.5 现有规则进入释放。
 - CC64 抬起（`value < 64` 且此前 `pedalDown[ch] == true`）时：该通道所有 `active && !releasing && sustained` 的 voice 进入释放（`releaseStart = envelopeForAge(voice)`、`releaseAge = 0`、`releasing = true`、`sustained = false`）；其他通道不受影响；非 sustained voice 不受影响。
-- 踏板一直未抬起：`prepare` 在 `scheduled_` 末尾为每个「结束时 `pedalDown[ch]` 仍为 true 且存在 `held[t][ch]`」的通道追加一条合成 `ControlChange(controller 64, value 0)`，`sample = 工程最后一个 NoteOff 的 sample`（无 NoteOff 时为 0），再 `stable_sort`；合成事件不进快照。因此渲染时从该 sample 起按「CC64 抬起 → 释放 sustained voice」走正常释放，与总帧数规则一致。
+- 踏板一直未抬起：`prepare` 在 `scheduled_` 末尾为每个「结束时 `pedalDown[ch]` 仍为 true 且存在 `held[t][ch]`」的通道追加一条合成 `ControlChange(controller 64, value 0, channel ch, trackIndex 0)`，`sample = 工程最后一个 NoteOff 的 sample`（无 NoteOff 时为 0），再 `stable_sort`；合成事件不进快照。因此渲染时从该 sample 起按「CC64 抬起 → 释放 sustained voice」走正常释放，与总帧数规则一致。
 - 延音只影响被延音的 voice 的释放时刻，不改变其 `pitch`/`velocity`/包络形状。
 - `locate(frame)`：从定位点之前（**严格小于** `frame`）的 CC64 事件恢复 `pedalDown`（点表包含兜底合成事件）；仍清空 voice、不追音。
 
@@ -922,7 +922,7 @@
 
 ### FR-5 总帧数与事件顺序
 
-- 总帧数规则（按 `docs/data-models.md` 12.4，逐字一致）：`prepare` 在 `scheduled_`（含 12.3 兜底合成事件）构建完后遍历：每轨 `hasRelease[t]` 初值 false、`lastRelease[t]` 初值 0；每通道 `pedalDown[ch]` 初值 false；每轨每通道 `held[t][ch]` 初值 false。按 `scheduled_` 顺序（同 sample 按 `kind` 数值顺序）：
+- 总帧数规则（按 `docs/data-models.md` 12.4，规则一致，细节以 12.4 为准）：`prepare` 在 `scheduled_`（含 12.3 兜底合成事件）构建完后遍历：每轨 `hasRelease[t]` 初值 false、`lastRelease[t]` 初值 0；每通道 `pedalDown[ch]` 初值 false；每轨每通道 `held[t][ch]` 初值 false。按 `scheduled_` 顺序（同 sample 按 `kind` 数值顺序）：
   - CC64：`down = value >= 64`；若 `!down && pedalDown[ch]`：对所有轨道 `t`，若 `held[t][ch]` → `lastRelease[t] = max(lastRelease[t], sample)`、`hasRelease[t] = true`、`held[t][ch] = false`；然后 `pedalDown[ch] = down`。
   - `NoteOff`（轨道 `t`、通道 `ch`）：若 `pedalDown[ch]` → `held[t][ch] = true`（保守上界，不要求匹配到 voice）；否则 `lastRelease[t] = max(lastRelease[t], sample)`、`hasRelease[t] = true`。
   - `totalFrames = max over t with hasRelease[t] of (lastRelease[t] + trackParams[t].releaseSamples)`；无任何 NoteOff 且无 held → 0。**`hasRelease[t]` 是显式布尔量，不用 `lastRelease[t] == 0` 做哨兵**（避免 NoteOff 恰在 sample 0 时被误判）。
@@ -934,7 +934,7 @@
 - 总帧数：延音使 `totalFrames` 变大（= CC64 抬起 sample + `releaseSamples`，或工程最后 NoteOff sample + `releaseSamples`，取大者）；无 CC64 时与 v0.3.0 相同（回归）。
 - `NoteOff` 恰在 sample 0 的轨道（手写 `RenderSnapshot`）：`totalFrames = releaseSamples`（`hasRelease` 规则，不被 0 哨兵吞掉）。
 - block size 32/64/512 下带四类控制事件的工程输出逐样本一致；同一输入两次渲染逐字节一致。
-- 同 sample 多条 CC64（如 127 → 0 → 127）逐条处理：最终 `pedalDown` 为 true、`held` 不被中间抬起错误结算后再丢。
+- 同 sample 多条 CC64 逐条处理（用（手工构造或不同 tick 折叠到同一 sample 的）`RenderSnapshot` 构造 127 → 0 → 127）：第一条 127 置 `pedalDown=true`；第二条 0 此时 `pedalDown==true` → 把所有 `held[t][ch]` 结算为 `lastRelease[t] = sample`、`hasRelease[t] = true` 并清 `held`（合法结算）；第三条 127 再置 `pedalDown=true`；最终 `pedalDown=true`，若之后无 NoteOff 则 `totalFrames` 含该 sample 的结算值。断言这一顺序结果（不合并同 sample 事件）。
 
 ### FR-6 兼容性与回归
 
@@ -943,12 +943,12 @@
 - `PlaybackSession` 不需要新 API；其 `render`/`locate`/`updateSnapshot` 语义自动继承（`PlaybackSession` 既有测试保持通过）。
 - `io`/`core`/`cli`/`platform` 不改（除文档）；`daw_cli render`/`play` 对**含控制事件的工程**输出按新语义变化（预期）；不含控制事件的工程输出不变（回归）。
 - 确定性、block size 无关、实时路径无分配/加锁/IO/异常（CLAUDE.md 红线 3）全部继续满足。
-- 既有测试中只有 `tests/engine/render_snapshot_test.cpp` 的两条“控制事件被排除”用例（`renderSnapshotControlEventsAreExcluded`、`renderSnapshotOnlyControlEventsYieldsNoEvents`）随新语义更新（改名/改写为“四类展开、其余仍排除”）；其余既有测试断言不改。
+- 既有测试中只有 `tests/engine/render_snapshot_test.cpp` 的两条用例随新语义更新：`renderSnapshotControlEventsAreExcluded`（窗口内控制事件）改为「四类展开、其余仍排除」；`renderSnapshotOnlyControlEventsYieldsNoEvents`（CC7 在 clip 窗口外）改为「窗口外控制事件仍被丢弃」；其余既有测试断言不改。
 
 验收：
 - `ctest --preset dev` 全绿；除上述两条外，既有全部测试断言未修改并通过。
 - 新增 2 个测试文件全部通过（FR-1..FR-5 的验收条目逐条对应）。
-- 独立黑盒验收套件（`tests/acceptance/acceptance_test.cpp`，2288 检查）不更新、仍全通过（阶段 4 不扩展验收套件，沿用 NFR-3；该套件的渲染工程 `controlEvents` 为空，不受影响）。
+- 独立黑盒验收套件（`tests/acceptance/acceptance_test.cpp`，2288 检查）不更新、仍全通过（阶段 4 不扩展验收套件，沿用 NFR-3）。套件中唯一带控制事件且被 `render` 的夹具是 `kMigrationV1`：其 CC7（channel 2、绝对 tick 1200 → sample 28800）展开后晚于同通道 Bass 音符的释放结束（sample 26400），对 WAV 与 `totalFrames`（45600）无影响；其余渲染夹具的 `controlEvents` 为空。
 
 ## 非功能需求
 

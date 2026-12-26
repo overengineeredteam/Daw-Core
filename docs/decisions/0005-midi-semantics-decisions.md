@@ -35,7 +35,7 @@
 
 - `value >= 64` 视为按下，否则抬起。
 - `NoteOff` 时踏板按下 → voice 标记 `sustained = true`，不进入释放（包络按 age 继续）；踏板抬起 → 该通道所有 `active && !releasing && sustained` 的 voice 进入释放；其他通道不受影响。
-- 踏板一直未抬起：在工程最后一个 NoteOff 的 sample 视为抬起（仅影响渲染事件与总帧数，不产生新事件）。
+- 踏板一直未抬起：在工程最后一个 NoteOff 的 sample 视为抬起。实现上不产生快照事件（不进入 `snapshot.events`）；`prepare` 在内部 `scheduled_` 末尾追加一条合成 `ControlChange(64, 0)`（`sample = 工程最后一个 NoteOff 的 sample`）再 `stable_sort`，渲染与总帧数都走同一路径。
 - 理由：标准 MIDI 踏板语义；不做半踏板（半踏板是音源/DAW 扩展，非标准）；兜底保证总帧数有限。
 - 被否方案：不做兜底（踏板永不抬起时总帧数无穷）；按轨道状态延音（违背决策 2）。
 

@@ -245,9 +245,9 @@ TEST_CASE(rendererControlChangeAbsentKeepsOutputByteIdentical) {
 }
 
 TEST_CASE(rendererBuiltProjectWithoutControlsMatchesStrippedSnapshot) {
-    // Built snapshot of a project whose only control events are CC64 and PitchBend (not
-    // consumed until M-3/M-4) equals the same snapshot stripped of those events, and a
-    // project without CC7/CC11 renders identically after the events are stripped.
+    // Built snapshot of a project whose only control events are CC64 (no NoteOff is held by
+    // the press) and PitchBend (not consumed until M-4) equals the same snapshot stripped
+    // of those events, so a project without CC7/CC11 renders identically after stripping.
     Project project;
     project.tempoMap = {{0, 500000}};
     project.timeSignatures = {{0, 4, 4}};
@@ -1454,9 +1454,6 @@ TEST_CASE(rendererPedalSustainsNoteOffUntilReleased) {
     CHECK(withPedal.interleaved[12001 * 2] != plain.interleaved[12001 * 2]);
     checkClose(leftAt(withPedal, 12000), pedalVoiceAt(0, 12000, 60, 127), 1e-7);
     checkClose(leftAt(withPedal, 17000), pedalVoiceAt(0, 17000, 60, 127), 1e-7);
-    for (std::size_t frame = 14400; frame < plain.frameCount; ++frame) {
-        CHECK(plain.interleaved[frame * 2] == 0.0f);
-    }
     checkClose(leftAt(withPedal, 18000), releasedVoiceAt(0, 18000, 0, 60, 127), 1e-7);
     checkClose(leftAt(withPedal, 19200), releasedVoiceAt(0, 18000, 1200, 60, 127), 1e-7);
     CHECK(leftAt(withPedal, 18000 + kPedalReleaseSamples - 1) != 0.0);

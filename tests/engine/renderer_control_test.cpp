@@ -146,6 +146,10 @@ double leftAt(const std::vector<float>& interleaved, std::size_t frame) {
     return static_cast<double>(interleaved[frame * 2]);
 }
 
+double rightAt(const std::vector<float>& interleaved, std::size_t frame) {
+    return static_cast<double>(interleaved[frame * 2 + 1]);
+}
+
 double phaseIncrement(int pitch, int sampleRate) {
     return 2.0 * kPi * 440.0 * std::exp2(static_cast<double>(pitch - 69) / 12.0) /
            static_cast<double>(sampleRate);
@@ -217,13 +221,13 @@ Track makeCoreTrack(std::string id, std::string name) {
 // --- Regression: no CC7/CC11 -----------------------------------------------------------
 
 TEST_CASE(rendererControlChangeAbsentKeepsOutputByteIdentical) {
-    // A snapshot with CC64 and PitchBend only (no CC7/CC11) must keep the channel gain at
-    // 1.0: output equals the snapshot without any control events byte for byte, and equals
-    // the single flat-preset sine reference.
+    // A snapshot with CC64 and a center PitchBend only (no CC7/CC11) must keep the channel
+    // gain at 1.0 and the bend ratio at 1.0: output equals the snapshot without any control
+    // events byte for byte, and equals the single flat-preset sine reference.
     const RenderSnapshot withControls = singleTrackSnapshot({
         noteEvent(0, RenderEventKind::NoteOn, 0, 69, 127, 1),
         controlEvent(240, 0, 0, 64, 127),
-        bendEvent(480, 0, 0, 16383),
+        bendEvent(480, 0, 0, 8192),
         noteEvent(960, RenderEventKind::NoteOff, 0, 69, 127, 1),
     });
     const RenderSnapshot plain = singleTrackSnapshot({
@@ -246,8 +250,8 @@ TEST_CASE(rendererControlChangeAbsentKeepsOutputByteIdentical) {
 
 TEST_CASE(rendererBuiltProjectWithoutControlsMatchesStrippedSnapshot) {
     // Built snapshot of a project whose only control events are CC64 (no NoteOff is held by
-    // the press) and PitchBend (not consumed until M-4) equals the same snapshot stripped
-    // of those events, so a project without CC7/CC11 renders identically after stripping.
+    // the press) and a center PitchBend (ratio 1.0) equals the same snapshot stripped of
+    // those events, so a project without CC7/CC11 renders identically after stripping.
     Project project;
     project.tempoMap = {{0, 500000}};
     project.timeSignatures = {{0, 4, 4}};
@@ -258,7 +262,7 @@ TEST_CASE(rendererBuiltProjectWithoutControlsMatchesStrippedSnapshot) {
     clip.notes = {Note{"n1", 69, 127, 0, 0, 480}};
     clip.controlEvents = {
         ControlEvent{"e1", 120, ControlEventType::ControlChange, 0, 64, 127, 0},
-        ControlEvent{"e2", 240, ControlEventType::PitchBend, 0, 0, 16383, 0},
+        ControlEvent{"e2", 240, ControlEventType::PitchBend, 0, 0, 8192, 0},
     };
     coreTrack.clips = {clip};
     project.tracks = {coreTrack};
@@ -2084,4 +2088,678 @@ TEST_CASE(rendererPedalNonSustainedRegressionMatchesPlainSnapshot) {
     CHECK(b.frameCount == a.frameCount);
     CHECK(std::memcmp(a.interleaved.data(), b.interleaved.data(),
                       a.interleaved.size() * sizeof(float)) == 0);
+}
+
+// --- Pitch Bend ------------------------------------------------------------------------
+
+double bendRatio(int value) {
+    return std::exp2(((static_cast<double>(value) - 8192.0) / 8192.0) * 2.0 / 12.0);
+}
+
+// Flat-preset voice on `channel` (pitch 60, velocity 127) from frame 0: every sample is
+// followed by a phase advance multiplied by bendRatio[channel] as it stands at that
+// sample, so a PitchBend at sample s first applies to the advance from s to s + 1.
+std::vector<float> renderBentVoice(int channel, std::vector<RenderEvent> bends, Tick noteOffTick) {
+    RenderSnapshot snapshot = singleTrackSnapshot({
+        noteEventOn(channel, 0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEventOn(channel, noteOffTick, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    });
+    snapshot.events.insert(snapshot.events.end(), bends.begin(), bends.end());
+    return renderOffline(snapshot, {kSampleRate, kBlockSize}).interleaved;
+}
+
+// Closed-form output of a pitch-60 voice bent at sample 6000 to `ratio`: unbent phase for
+// the first 6000 advances, then the bent rate from the advance out of sample 6000.
+double bentVoiceAt(std::size_t frame, double ratio) {
+    const double delta = phaseIncrement(60, kSampleRate);
+    return std::sin((6000.0 + static_cast<double>(frame - 6000) * ratio) * delta) * 0.1;
+}
+
+TEST_CASE(rendererPitchBendCenterMatchesNoPitchBend) {
+    // Center 8192 is ratio 1.0: a snapshot with center bends at tick 0 and mid-note renders
+    // byte for byte like the snapshot without any PitchBend, for a sounding voice and for a
+    // voice that starts after the bend.
+    const RenderSnapshot plain = makeSnapshot(
+        {makeTrack()},
+        {
+            noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEvent(240, RenderEventKind::NoteOn, 0, 69, 127, 2),
+            noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+            noteEvent(960, RenderEventKind::NoteOff, 0, 69, 127, 2),
+        });
+    const RenderSnapshot centered = makeSnapshot(
+        {makeTrack()},
+        {
+            bendEvent(0, 0, 0, 8192),
+            noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            bendEvent(240, 0, 0, 8192),
+            noteEvent(240, RenderEventKind::NoteOn, 0, 69, 127, 2),
+            bendEvent(480, 0, 0, 8192),
+            noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+            noteEvent(960, RenderEventKind::NoteOff, 0, 69, 127, 2),
+        });
+    const OfflineRenderResult a = renderOffline(centered, {kSampleRate, kBlockSize});
+    const OfflineRenderResult b = renderOffline(plain, {kSampleRate, kBlockSize});
+    CHECK(a.frameCount == 24000);
+    CHECK(a.frameCount == b.frameCount);
+    CHECK(a.interleaved.size() == b.interleaved.size());
+    CHECK(std::memcmp(a.interleaved.data(), b.interleaved.data(),
+                      a.interleaved.size() * sizeof(float)) == 0);
+    // Both voices sound under the center bend.
+    checkClose(leftAt(a, 18000),
+               flatVoice(18000, 60, 127, kSampleRate) + flatVoice(6000, 69, 127, kSampleRate),
+               1e-7);
+}
+
+TEST_CASE(rendererPitchBendAppliesRatioFormulaImmediately) {
+    // PitchBend 16383 at tick 240 (frame 6000) on a sounding voice. The event sample is
+    // still output at the old phase; the advance out of it already uses the new ratio.
+    const double ratio = bendRatio(16383);
+    checkClose(ratio, std::exp2(((16383.0 - 8192.0) / 8192.0) * 2.0 / 12.0), 1e-12);
+    checkClose(ratio, 1.1224462, 1e-6);
+    const std::vector<float> out = renderBentVoice(0, {bendEvent(240, 0, 0, 16383)}, 960);
+    CHECK(out.size() == static_cast<std::size_t>(24000) * 2);
+    for (std::size_t frame = 0; frame <= 6000; ++frame) {
+        checkClose(leftAt(out, frame), flatVoice(frame, 60, 127, kSampleRate), 1e-7);
+    }
+    // s + 1 = sin(6000 * delta + delta * ratio) * 0.1: no ramp between the old and new rate.
+    const double delta = phaseIncrement(60, kSampleRate);
+    checkClose(leftAt(out, 6001), bentVoiceAt(6001, ratio), 1e-7);
+    const double plainNext = flatVoice(6001, 60, 127, kSampleRate);
+    const double midpointNext = std::sin(6000.0 * delta + 0.5 * (1.0 + ratio) * delta) * 0.1;
+    CHECK(std::fabs(leftAt(out, 6001) - plainNext) > 5e-5);
+    CHECK(std::fabs(leftAt(out, 6001) - midpointNext) > 2e-5);
+    // The closed form holds until the end of the note (accumulated rounding stays tiny).
+    checkClose(leftAt(out, 6100), bentVoiceAt(6100, ratio), 1e-7);
+    checkClose(leftAt(out, 12000), bentVoiceAt(12000, ratio), 1e-7);
+    checkClose(leftAt(out, 23999), bentVoiceAt(23999, ratio), 1e-7);
+    // 16383 is not exactly 2^(2/12): the upper endpoint uses the 8192 denominator.
+    const double exactTwoSemitones = std::exp2(2.0 / 12.0);
+    CHECK(std::fabs(ratio - exactTwoSemitones) > 1e-5);
+    const double wrongEnd = std::sin((6000.0 + 17999.0 * exactTwoSemitones) * delta) * 0.1;
+    CHECK(std::fabs(leftAt(out, 23999) - wrongEnd) > 2e-4);
+    checkClose(rightAt(out, 10000), leftAt(out, 10000), 1e-9);
+}
+
+TEST_CASE(rendererPitchBendZeroUsesLowerEndpointFormula) {
+    // Value 0 is exp2(-2/12) with the 8192 denominator; the voice keeps sounding at the
+    // lowered pitch and the bend takes effect from the event sample's advance onward.
+    const double ratio = bendRatio(0);
+    checkClose(ratio, std::exp2(-2.0 / 12.0), 1e-12);
+    const std::vector<float> out = renderBentVoice(0, {bendEvent(240, 0, 0, 0)}, 960);
+    for (std::size_t frame = 0; frame <= 6000; ++frame) {
+        checkClose(leftAt(out, frame), flatVoice(frame, 60, 127, kSampleRate), 1e-7);
+    }
+    checkClose(leftAt(out, 6001), bentVoiceAt(6001, ratio), 1e-7);
+    checkClose(leftAt(out, 10000), bentVoiceAt(10000, ratio), 1e-7);
+    checkClose(leftAt(out, 23999), bentVoiceAt(23999, ratio), 1e-7);
+    CHECK(std::fabs(leftAt(out, 10000) - flatVoice(10000, 60, 127, kSampleRate)) > 0.05);
+}
+
+TEST_CASE(rendererPitchBendAppliesToVoiceStartedAfterEvent) {
+    // The bend arrives at frame 6000; the voice only starts at tick 241 (frame 6025) and
+    // must still advance with the channel ratio from its very first sample.
+    const double ratio = bendRatio(16383);
+    const double delta = phaseIncrement(60, kSampleRate);
+    RenderSnapshot snapshot = singleTrackSnapshot({
+        bendEvent(240, 0, 0, 16383),
+        noteEvent(241, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    });
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(result.frameCount == 24000);
+    for (std::size_t frame = 0; frame < 6025; ++frame) {
+        CHECK(result.interleaved[frame * 2] == 0.0f);
+    }
+    CHECK(result.interleaved[6025 * 2] == 0.0f);
+    checkClose(leftAt(result, 6026), std::sin(delta * ratio) * 0.1, 1e-7);
+    checkClose(leftAt(result, 6025 + 100), std::sin(100.0 * delta * ratio) * 0.1, 1e-7);
+    checkClose(leftAt(result, 23999), std::sin(17974.0 * delta * ratio) * 0.1, 1e-7);
+    CHECK(std::fabs(leftAt(result, 6025 + 100) - flatVoice(100, 60, 127, kSampleRate)) > 0.02);
+
+    // A NoteOn at the same sample as the bend (tick 240): the bend is applied before the
+    // new voice advances out of that sample.
+    RenderSnapshot sameSample = singleTrackSnapshot({
+        bendEvent(240, 0, 0, 16383),
+        noteEvent(240, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    });
+    const OfflineRenderResult same = renderOffline(sameSample, {kSampleRate, kBlockSize});
+    CHECK(same.interleaved[6000 * 2] == 0.0f);
+    checkClose(leftAt(same, 6001), std::sin(delta * ratio) * 0.1, 1e-7);
+    checkClose(leftAt(same, 6100), std::sin(100.0 * delta * ratio) * 0.1, 1e-7);
+}
+
+TEST_CASE(rendererPitchBendSameSampleEventsLastWins) {
+    // Two bends folded onto one sample are processed in order: only the last one matters.
+    RenderSnapshot upThenDown = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        bendEvent(240, 0, 0, 16383),
+        bendEvent(240, 0, 0, 0),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    });
+    const OfflineRenderResult down = renderOffline(upThenDown, {kSampleRate, kBlockSize});
+    const std::vector<float> downOnly = renderBentVoice(0, {bendEvent(240, 0, 0, 0)}, 960);
+    checkVectorEquals(down.interleaved, downOnly);
+
+    RenderSnapshot downThenUp = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        bendEvent(240, 0, 0, 0),
+        bendEvent(240, 0, 0, 16383),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    });
+    const OfflineRenderResult up = renderOffline(downThenUp, {kSampleRate, kBlockSize});
+    const std::vector<float> upOnly = renderBentVoice(0, {bendEvent(240, 0, 0, 16383)}, 960);
+    checkVectorEquals(up.interleaved, upOnly);
+    checkClose(leftAt(up.interleaved, 6001), bentVoiceAt(6001, bendRatio(16383)), 1e-7);
+}
+
+TEST_CASE(rendererPitchBendIsolatedPerChannel) {
+    // Channel 0 bends at frame 6000; channel 1's voice on the same track keeps ratio 1.0.
+    RenderSnapshot snapshot = makeSnapshot(
+        {makeTrack()},
+        {
+            noteEventOn(0, 0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEventOn(1, 0, RenderEventKind::NoteOn, 0, 69, 127, 2),
+            bendEvent(240, 0, 0, 16383),
+            noteEventOn(0, 960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+            noteEventOn(1, 960, RenderEventKind::NoteOff, 0, 69, 127, 2),
+        });
+    const RenderSnapshot channel1Only = singleTrackSnapshot({
+        noteEventOn(1, 0, RenderEventKind::NoteOn, 0, 69, 127, 2),
+        noteEventOn(1, 960, RenderEventKind::NoteOff, 0, 69, 127, 2),
+    });
+    const OfflineRenderResult mixed = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    const OfflineRenderResult reference = renderOffline(channel1Only, {kSampleRate, kBlockSize});
+    const std::vector<float> bentChannel0 =
+        renderBentVoice(0, {bendEvent(240, 0, 0, 16383)}, 960);
+    CHECK(mixed.frameCount == reference.frameCount);
+    for (std::size_t frame = 0; frame < mixed.frameCount; ++frame) {
+        checkClose(leftAt(mixed, frame),
+                   leftAt(bentChannel0, frame) + leftAt(reference, frame), 1e-7);
+        checkClose(rightAt(mixed, frame),
+                   rightAt(bentChannel0, frame) + rightAt(reference, frame), 1e-7);
+    }
+    // Channel 1's contribution is the plain reference while channel 0 is bent.
+    const std::size_t probe = 10000;
+    CHECK(std::fabs(leftAt(bentChannel0, probe)) > 0.01);
+    checkClose(leftAt(mixed, probe) - leftAt(bentChannel0, probe),
+               flatVoice(probe, 69, 127, kSampleRate), 1e-7);
+}
+
+TEST_CASE(rendererPitchBendSharedAcrossTracksOnSameChannel) {
+    // Track 0 carries the bend; track 1's voice on the same channel must follow it, even
+    // when the event comes from a muted track.
+    const auto render = [](bool bendTrackMuted) {
+        std::vector<RenderTrack> tracks = {makeTrack(1.0, 0.0, !bendTrackMuted),
+                                           makeTrack(1.0, 0.0, true)};
+        return renderOffline(
+            makeSnapshot(std::move(tracks),
+                         {
+                             bendEvent(240, 0, 0, 16383),
+                             noteEventOn(0, 0, RenderEventKind::NoteOn, 1, 60, 127, 2),
+                             noteEventOn(0, 960, RenderEventKind::NoteOff, 1, 60, 127, 2),
+                         }),
+            {kSampleRate, kBlockSize});
+    };
+    const std::vector<float> reference =
+        renderBentVoice(0, {bendEvent(240, 0, 0, 16383)}, 960);
+    for (const bool muted : {false, true}) {
+        const OfflineRenderResult result = render(muted);
+        CHECK(result.frameCount == 24000);
+        checkVectorEquals(result.interleaved, reference);
+        checkClose(leftAt(result, 10000), bentVoiceAt(10000, bendRatio(16383)), 1e-7);
+    }
+}
+
+TEST_CASE(rendererPitchBendKeepsTotalFramesEnvelopeAndAmplitude) {
+    // PitchBend does not touch totalFrames, the envelope shape or the voice amplitude.
+    RenderSnapshot plain = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    }, kPedalPreset);
+    RenderSnapshot bent = plain;
+    bent.events.push_back(bendEvent(240, 0, 0, 16383));
+    bent.events.push_back(bendEvent(360, 0, 0, 0));
+    Renderer plainRenderer(plain);
+    plainRenderer.prepare({kSampleRate, kBlockSize});
+    Renderer bentRenderer(bent);
+    bentRenderer.prepare({kSampleRate, kBlockSize});
+    CHECK(bentRenderer.totalFrames() == plainRenderer.totalFrames());
+    CHECK(bentRenderer.totalFrames() == 12000 + kPedalReleaseSamples);
+
+    const OfflineRenderResult plainOut = renderOffline(plain, {kSampleRate, kBlockSize});
+    const OfflineRenderResult bentOut = renderOffline(bent, {kSampleRate, kBlockSize});
+    CHECK(bentOut.frameCount == plainOut.frameCount);
+    // Track the bent phase by hand; wherever both sines are away from zero the envelope
+    // factor (including the release tail) equals the unbent voice's.
+    const double delta = phaseIncrement(60, kSampleRate);
+    double bentPhase = 0.0;
+    for (std::size_t frame = 0; frame < bentOut.frameCount; ++frame) {
+        double ratio = 1.0;
+        if (frame >= 9000) {
+            ratio = bendRatio(0);
+        } else if (frame >= 6000) {
+            ratio = bendRatio(16383);
+        }
+        const double bentSin = std::sin(bentPhase);
+        const double plainSin = std::sin(static_cast<double>(frame) * delta);
+        if (std::fabs(bentSin) > 0.2 && std::fabs(plainSin) > 0.2) {
+            checkClose(leftAt(bentOut, frame) / (bentSin * 0.1),
+                       leftAt(plainOut, frame) / (plainSin * 0.1), 1e-6);
+        }
+        bentPhase += delta * ratio;
+    }
+    // Frame 12600 is 600 samples into the release: the phase went 6000 frames unbent, 3000
+    // at 16383 and 3600 at 0.
+    const double releasePhase = 6000.0 * delta + 3000.0 * delta * bendRatio(16383) +
+                                3600.0 * delta * bendRatio(0);
+    checkClose(leftAt(bentOut, 12600),
+               std::sin(releasePhase) * 0.1 * 0.70 * (1800.0 / 2400.0), 1e-7);
+
+    // Flat preset: the bent voice peaks at the same velocity/127 * 0.1 amplitude.
+    const OfflineRenderResult flatBent = renderOffline(
+        singleTrackSnapshot({
+            noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            bendEvent(240, 0, 0, 16383),
+            noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        }),
+        {kSampleRate, kBlockSize});
+    double peak = 0.0;
+    for (std::size_t frame = 0; frame < flatBent.frameCount; ++frame) {
+        peak = std::max(peak, std::fabs(leftAt(flatBent, frame)));
+    }
+    checkClose(peak, 0.1, 1e-7);
+}
+
+TEST_CASE(rendererPitchBendLocateRestoresRatioStrictlyBeforePosition) {
+    const double ratio = bendRatio(16383);
+    const double delta = phaseIncrement(60, kSampleRate);
+    // PitchBend 16383 at tick 240 (frame 6000), a note from tick 280 (frame 7000) to 960.
+    // Locating at 7000 restores ratio 16383 for the voice that starts at 7000.
+    RenderSnapshot snapshot = singleTrackSnapshot({
+        bendEvent(240, 0, 0, 16383),
+        noteEvent(280, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    });
+    const std::vector<float> after = renderFrom(snapshot, 7000);
+    CHECK(after.size() == static_cast<std::size_t>(24000 - 7000) * 2);
+    CHECK(after[0] == 0.0f);
+    checkClose(leftAt(after, 1), std::sin(delta * ratio) * 0.1, 1e-7);
+    checkClose(leftAt(after, 100), std::sin(100.0 * delta * ratio) * 0.1, 1e-7);
+    // A wrong restore to 1.0 would sound at the unbent phase.
+    CHECK(std::fabs(leftAt(after, 100) - flatVoice(100, 60, 127, kSampleRate)) > 0.02);
+
+    // Locating exactly at the bend sample 6000 restores the value before it (1.0); the
+    // pending bend and NoteOn at 6000 are then applied by the next renderBlock, so the
+    // slice from 6000 equals the offline render sliced at 6000 byte for byte.
+    RenderSnapshot atBend = singleTrackSnapshot({
+        bendEvent(240, 0, 0, 16383),
+        noteEvent(240, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    });
+    const OfflineRenderResult offline = renderOffline(atBend, {kSampleRate, kBlockSize});
+    const std::vector<float> slice = renderFrom(atBend, 6000);
+    const std::vector<float> expected(offline.interleaved.begin() + 6000 * 2,
+                                      offline.interleaved.end());
+    checkVectorEquals(slice, expected);
+    CHECK(slice[0] == 0.0f);
+    checkClose(leftAt(slice, 1), std::sin(delta * ratio) * 0.1, 1e-7);
+    checkClose(leftAt(slice, 100), std::sin(100.0 * delta * ratio) * 0.1, 1e-7);
+
+    // Locating one sample before the bend: the pending bend at 6000 is applied before the
+    // pending NoteOn at 6000 advances out of its first sample.
+    const std::vector<float> fromBefore = renderFrom(atBend, 5999);
+    CHECK(fromBefore[0] == 0.0f);
+    CHECK(fromBefore[2] == 0.0f);
+    checkClose(leftAt(fromBefore, 2), std::sin(delta * ratio) * 0.1, 1e-7);
+    checkClose(leftAt(fromBefore, 101), std::sin(100.0 * delta * ratio) * 0.1, 1e-7);
+}
+
+TEST_CASE(rendererPitchBendLocateAfterMultipleEventsUsesLastRatio) {
+    // 16383 at 6000, 0 at 9000, 16383 at 12000. Each probe starts a note at the probe frame.
+    const double delta = phaseIncrement(60, kSampleRate);
+    const auto probe = [&delta](Tick noteOnTick, std::size_t position, int lastValue) {
+        RenderSnapshot snapshot = singleTrackSnapshot({
+            bendEvent(240, 0, 0, 16383),
+            bendEvent(360, 0, 0, 0),
+            bendEvent(480, 0, 0, 16383),
+            noteEvent(noteOnTick, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        });
+        const std::vector<float> out = renderFrom(snapshot, position);
+        checkClose(leftAt(out, 1), std::sin(delta * bendRatio(lastValue)) * 0.1, 1e-7);
+        checkClose(leftAt(out, 100), std::sin(100.0 * delta * bendRatio(lastValue)) * 0.1, 1e-7);
+    };
+    probe(400, 10000, 0);      // after the second bend, before the third
+    probe(520, 13000, 16383);  // after the third bend
+
+    // Exactly at the second bend sample 9000: the restored value is the first bend, and
+    // the pending bend to 0 applies before the note starting at 9025 advances.
+    {
+        RenderSnapshot snapshot = singleTrackSnapshot({
+            bendEvent(240, 0, 0, 16383),
+            bendEvent(360, 0, 0, 0),
+            noteEvent(361, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        });
+        const std::vector<float> out = renderFrom(snapshot, 9000);
+        // Note starts at 9025 (local 25): local 26 is its first advance after the bend.
+        CHECK(out[25 * 2] == 0.0f);
+        checkClose(leftAt(out, 26), std::sin(delta * bendRatio(0)) * 0.1, 1e-7);
+        checkClose(leftAt(out, 125), std::sin(100.0 * delta * bendRatio(0)) * 0.1, 1e-7);
+    }
+
+    // Same-sample [16383, 0] at 6000 folds into one point holding the last ratio.
+    {
+        RenderSnapshot snapshot = singleTrackSnapshot({
+            bendEvent(240, 0, 0, 16383),
+            bendEvent(240, 0, 0, 0),
+            noteEvent(241, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        });
+        const std::vector<float> out = renderFrom(snapshot, 6001);
+        // NoteOn at 6025 (tick 241) is local frame 24; local 25 is its first bent advance
+        // (ratio 0, the last of the two same-sample bends).
+        CHECK(out[24 * 2] == 0.0f);
+        checkClose(leftAt(out, 25), std::sin(delta * bendRatio(0)) * 0.1, 1e-7);
+        checkClose(leftAt(out, 124), std::sin(100.0 * delta * bendRatio(0)) * 0.1, 1e-7);
+    }
+
+    // No PitchBend at all: the ratio stays 1.0 after locate.
+    {
+        const RenderSnapshot snapshot = singleTrackSnapshot({
+            noteEvent(480, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        });
+        const std::vector<float> out = renderFrom(snapshot, 12000);
+        for (std::size_t i = 0; i < 128; ++i) {
+            checkClose(leftAt(out, i), flatVoice(i, 60, 127, kSampleRate), 1e-7);
+        }
+    }
+}
+
+TEST_CASE(rendererSnapshotSwitchRestoresNewSnapshotBendRatio) {
+    // Old snapshot bends down (0) at tick 0; new snapshot has no bend and a note at the
+    // switch frame 1200. locate restores 1.0, so the new voice sounds unbent.
+    RenderSnapshot oldSnapshot = singleTrackSnapshot({
+        bendEvent(0, 0, 0, 0),
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    });
+    RenderSnapshot newSnapshot = singleTrackSnapshot({
+        noteEvent(48, RenderEventKind::NoteOn, 0, 69, 127, 2),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 69, 127, 2),
+    });
+    const RenderConfig config{kSampleRate, kBlockSize};
+    PlaybackSession session(oldSnapshot, config);
+    session.play();
+    const std::vector<float> before = streamPlayback(session, 1200, 128);
+    CHECK(session.positionFrames() == 1200);
+    const double delta69 = phaseIncrement(69, kSampleRate);
+    checkClose(leftAt(before, 1199),
+               std::sin(1199.0 * phaseIncrement(60, kSampleRate) * bendRatio(0)) * 0.1, 1e-7);
+    CHECK(std::fabs(leftAt(before, 1199) - flatVoice(1199, 60, 127, kSampleRate)) > 0.05);
+    session.updateSnapshot(newSnapshot);
+    const std::vector<float> after = renderSessionBlock(session, 512);
+    CHECK(session.positionFrames() == 1200 + 512);
+    checkClose(leftAt(after, 1), std::sin(delta69) * 0.1, 1e-7);
+    checkClose(leftAt(after, 100), std::sin(100.0 * delta69) * 0.1, 1e-7);
+    // A stale down-bend would still be audible at frame 100.
+    CHECK(std::fabs(leftAt(after, 100) - std::sin(100.0 * delta69 * bendRatio(0)) * 0.1) > 0.01);
+    checkClose(leftAt(after, 511), std::sin(511.0 * delta69) * 0.1, 1e-6);
+}
+
+TEST_CASE(rendererSnapshotSwitchFromPlainRestoresNewSnapshotBendRatio) {
+    // Reverse: the old snapshot is unbent, the new one bends up (16383) at tick 0, before
+    // the switch frame 1200. locate restores the new snapshot's ratio for its new note.
+    RenderSnapshot oldSnapshot = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    });
+    RenderSnapshot newSnapshot = singleTrackSnapshot({
+        bendEvent(0, 0, 0, 16383),
+        noteEvent(48, RenderEventKind::NoteOn, 0, 69, 127, 2),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 69, 127, 2),
+    });
+    const RenderConfig config{kSampleRate, kBlockSize};
+    PlaybackSession session(oldSnapshot, config);
+    session.play();
+    const std::vector<float> before = streamPlayback(session, 1200, 128);
+    checkClose(leftAt(before, 1199), flatVoice(1199, 60, 127, kSampleRate), 1e-7);
+    session.updateSnapshot(newSnapshot);
+    const std::vector<float> after = streamPlayback(session, 1024, 256);
+    CHECK(session.positionFrames() == 1200 + 1024);
+    const double delta69 = phaseIncrement(69, kSampleRate);
+    checkClose(leftAt(after, 1), std::sin(delta69 * bendRatio(16383)) * 0.1, 1e-7);
+    checkClose(leftAt(after, 100), std::sin(100.0 * delta69 * bendRatio(16383)) * 0.1, 1e-7);
+    CHECK(std::fabs(leftAt(after, 100) - std::sin(100.0 * delta69) * 0.1) > 0.05);
+}
+
+TEST_CASE(rendererFourControlKindsBlockSizeIndependentAndDeterministic) {
+    // A built project with CC7, CC11, CC64 and PitchBend together renders sample-identically
+    // at block sizes 32/64/512 and byte-identically across two runs.
+    Project project;
+    project.tempoMap = {{0, 500000}};
+    project.timeSignatures = {{0, 4, 4}};
+    Track track = makeCoreTrack("t1", "Track");
+    Clip clip;
+    clip.id = "c1";
+    clip.lengthTicks = 1920;
+    clip.notes = {
+        Note{"n1", 60, 127, 0, 0, 480},
+        Note{"n2", 67, 100, 0, 760, 200},
+    };
+    clip.controlEvents = {
+        ControlEvent{"e1", 0, ControlEventType::ControlChange, 0, 7, 100, 0},
+        ControlEvent{"e2", 120, ControlEventType::ControlChange, 0, 11, 90, 0},
+        ControlEvent{"e3", 240, ControlEventType::ControlChange, 0, 64, 127, 0},
+        ControlEvent{"e4", 300, ControlEventType::PitchBend, 0, 0, 16383, 0},
+        ControlEvent{"e5", 360, ControlEventType::PitchBend, 0, 0, 9000, 0},
+        ControlEvent{"e6", 540, ControlEventType::PitchBend, 0, 0, 0, 0},
+        ControlEvent{"e7", 720, ControlEventType::ControlChange, 0, 64, 0, 0},
+        ControlEvent{"e8", 800, ControlEventType::PitchBend, 0, 0, 8192, 0},
+    };
+    track.clips = {clip};
+    project.tracks = {track};
+    project.nextId = 12;
+    const RenderSnapshot snapshot = buildRenderSnapshot(project);
+    CHECK(snapshot.events.size() == 12);
+    const OfflineRenderResult r32 = renderOffline(snapshot, {kSampleRate, 32});
+    const OfflineRenderResult r64 = renderOffline(snapshot, {kSampleRate, 64});
+    const OfflineRenderResult r512 = renderOffline(snapshot, {kSampleRate, 512});
+    CHECK(r32.frameCount == 24000 + kPedalReleaseSamples);
+    CHECK(r64.frameCount == r32.frameCount);
+    CHECK(r512.frameCount == r32.frameCount);
+    checkVectorEquals(r32.interleaved, r64.interleaved);
+    checkVectorEquals(r64.interleaved, r512.interleaved);
+    const OfflineRenderResult again = renderOffline(snapshot, {kSampleRate, 512});
+    CHECK(std::memcmp(again.interleaved.data(), r512.interleaved.data(),
+                      r512.interleaved.size() * sizeof(float)) == 0);
+    // The bend is audible: the bent region differs from the same project with center bends.
+    Project centered = project;
+    for (ControlEvent& event : centered.tracks[0].clips[0].controlEvents) {
+        if (event.type == ControlEventType::PitchBend) event.value = 8192;
+    }
+    const OfflineRenderResult flat =
+        renderOffline(buildRenderSnapshot(centered), {kSampleRate, 512});
+    CHECK(flat.frameCount == r512.frameCount);
+    CHECK(std::fabs(leftAt(r512, 15000) - leftAt(flat, 15000)) > 0.01);
+}
+
+TEST_CASE(rendererPitchBendNoControlRegressionIsByteIdentical) {
+    // A project without any control event renders identically twice and matches the
+    // hand-written default-preset reference, as the v0.5.0 output did.
+    Project project;
+    project.tempoMap = {{0, 500000}};
+    project.timeSignatures = {{0, 4, 4}};
+    Track track = makeCoreTrack("t1", "Track");
+    Clip clip;
+    clip.id = "c1";
+    clip.lengthTicks = 960;
+    clip.notes = {Note{"n1", 69, 127, 0, 0, 480}};
+    track.clips = {clip};
+    project.tracks = {track};
+    const RenderSnapshot snapshot = buildRenderSnapshot(project);
+    CHECK(snapshot.events.size() == 2);
+    const OfflineRenderResult first = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    const OfflineRenderResult second = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(first.frameCount == 14400);
+    CHECK(std::memcmp(first.interleaved.data(), second.interleaved.data(),
+                      first.interleaved.size() * sizeof(float)) == 0);
+    for (std::size_t frame = 0; frame < 12000; ++frame) {
+        const double expected = flatVoice(frame, 69, 127, kSampleRate) * pedalEnvelope(frame);
+        checkClose(leftAt(first, frame), expected, 1e-7);
+        checkClose(rightAt(first, frame), expected, 1e-7);
+    }
+}
+
+// Built project of docs/data-models.md 12.7: one track, clip 0..1920, note n3 pitch 60
+// channel 0 0..480, CC64=127@240, CC7=64@480, CC64=0@720.
+Project dataModel127Project() {
+    Project project;
+    project.tempoMap = {{0, 500000}};
+    project.timeSignatures = {{0, 4, 4}};
+    Track track = makeCoreTrack("t1", "Track");
+    Clip clip;
+    clip.id = "c2";
+    clip.lengthTicks = 1920;
+    clip.notes = {Note{"n3", 60, 127, 0, 0, 480}};
+    clip.controlEvents = {
+        ControlEvent{"e1", 240, ControlEventType::ControlChange, 0, 64, 127, 0},
+        ControlEvent{"e2", 480, ControlEventType::ControlChange, 0, 7, 64, 0},
+        ControlEvent{"e3", 720, ControlEventType::ControlChange, 0, 64, 0, 0},
+    };
+    track.clips = {clip};
+    project.tracks = {track};
+    project.nextId = 8;
+    return project;
+}
+
+TEST_CASE(rendererDataModel127ExampleEventsFramesAndRelease) {
+    const Project project = dataModel127Project();
+    const RenderSnapshot snapshot = buildRenderSnapshot(project);
+    CHECK(snapshot.events.size() == 5);
+    CHECK(snapshot.endTick == 720);
+    CHECK((snapshot.events[0] == RenderEvent{0, RenderEventKind::NoteOn, 0, 60, 127, 1, 0, 0, 0}));
+    CHECK((snapshot.events[1] ==
+           RenderEvent{240, RenderEventKind::ControlChange, 0, 0, 0, 0, 0, 64, 127}));
+    CHECK((snapshot.events[2] ==
+           RenderEvent{480, RenderEventKind::ControlChange, 0, 0, 0, 0, 0, 7, 64}));
+    CHECK((snapshot.events[3] == RenderEvent{480, RenderEventKind::NoteOff, 0, 60, 127, 1, 0, 0, 0}));
+    CHECK((snapshot.events[4] ==
+           RenderEvent{720, RenderEventKind::ControlChange, 0, 0, 0, 0, 0, 64, 0}));
+
+    Renderer renderer(snapshot);
+    renderer.prepare({kSampleRate, kBlockSize});
+    CHECK(renderer.totalFrames() == 20400);
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(result.frameCount == 20400);
+
+    const double target = 64.0 / 127.0;
+    const double a = gainSmoothing(kSampleRate);
+    // CC7=64 at 12000: the NoteOff at 12000 was held by the pedal, so the voice keeps its
+    // sustain envelope; frame 12000 takes the first gain step and 15000 has settled.
+    checkClose(leftAt(result, 12000),
+               flatVoice(12000, 60, 127, kSampleRate) * 0.70 * (1.0 + a * (target - 1.0)), 1e-7);
+    checkClose(leftAt(result, 15000),
+               flatVoice(15000, 60, 127, kSampleRate) * 0.70 *
+                   gainAfter(1.0, target, 3001, kSampleRate),
+               1e-7);
+    CHECK(std::fabs(leftAt(result, 15000)) > 1e-3);
+    checkClose(leftAt(result, 17000),
+               flatVoice(17000, 60, 127, kSampleRate) * 0.70 *
+                   gainAfter(1.0, target, 5001, kSampleRate),
+               1e-7);
+    // CC64=0 at 18000 releases the sustained voice for 2400 samples (to 20400), with the
+    // gain settled at 64/127.
+    checkClose(leftAt(result, 18000),
+               flatVoice(18000, 60, 127, kSampleRate) * 0.70 * target, 1e-7);
+    checkClose(leftAt(result, 18600),
+               flatVoice(18600, 60, 127, kSampleRate) * 0.70 * 0.75 * target, 1e-7);
+    checkClose(leftAt(result, 19200),
+               flatVoice(19200, 60, 127, kSampleRate) * 0.70 * 0.50 * target, 1e-7);
+    checkClose(leftAt(result, 20399),
+               flatVoice(20399, 60, 127, kSampleRate) * 0.70 / 2400.0 * target, 1e-7);
+
+    // Without the pedal the NoteOff at 12000 releases immediately: 12000..14399 decays to
+    // zero and the run ends at 14400.
+    Project unpedaled = project;
+    unpedaled.tracks[0].clips[0].controlEvents = {
+        ControlEvent{"e2", 480, ControlEventType::ControlChange, 0, 7, 64, 0},
+    };
+    const RenderSnapshot unpedaledSnapshot = buildRenderSnapshot(unpedaled);
+    Renderer unpedaledRenderer(unpedaledSnapshot);
+    unpedaledRenderer.prepare({kSampleRate, kBlockSize});
+    CHECK(unpedaledRenderer.totalFrames() == 12000 + kPedalReleaseSamples);
+    const OfflineRenderResult released = renderOffline(unpedaledSnapshot, {kSampleRate, kBlockSize});
+    CHECK(released.frameCount == 14400);
+    checkClose(leftAt(released, 12000),
+               flatVoice(12000, 60, 127, kSampleRate) * 0.70 * (1.0 + a * (target - 1.0)), 1e-7);
+    checkClose(leftAt(released, 13200),
+               flatVoice(13200, 60, 127, kSampleRate) * 0.70 * 0.50 *
+                   gainAfter(1.0, target, 1201, kSampleRate),
+               1e-7);
+    checkClose(leftAt(released, 14399),
+               flatVoice(14399, 60, 127, kSampleRate) * 0.70 / 2400.0 *
+                   gainAfter(1.0, target, 2400, kSampleRate),
+               1e-7);
+}
+
+TEST_CASE(rendererDataModel127LocateRestoresGainPedalAndBend) {
+    // locate(15000): no note chase (voices cleared, 15000..15999 silent); CC7=64@12000 and
+    // CC64=127@6000 are restored, bendRatio stays 1.0. The restored state is observed by
+    // a voice started after the locate.
+    const Project project = dataModel127Project();
+    const RenderSnapshot snapshot = buildRenderSnapshot(project);
+    const double target = 64.0 / 127.0;
+
+    // Modified project adds a note from tick 640 (16000) to tick 680 (17000): its NoteOff
+    // is held by the restored pedal until CC64=0 at 18000 and released to 20400.
+    Project modified = project;
+    modified.tracks[0].clips[0].notes.push_back(Note{"n4", 67, 127, 0, 640, 40});
+    const RenderSnapshot modifiedSnapshot = buildRenderSnapshot(modified);
+    const OfflineRenderResult offline = renderOffline(modifiedSnapshot, {kSampleRate, kBlockSize});
+    CHECK(offline.frameCount == 20400);
+    const double delta67 = phaseIncrement(67, kSampleRate);
+    // Offline: the original n3 voice is still held by the pedal until 18000, so 17500 is
+    // the sum of n3 and n4, both at the settled 64/127 gain and both unbent.
+    checkClose(leftAt(offline, 17500),
+               flatVoice(17500, 60, 127, kSampleRate) * 0.70 * target +
+                   std::sin(1500.0 * delta67) * 0.1 * pedalEnvelope(1500) * target,
+               1e-7);
+
+    const std::vector<float> after = renderFrom(modifiedSnapshot, 15000);
+    CHECK(after.size() == static_cast<std::size_t>(20400 - 15000) * 2);
+    for (std::size_t frame = 0; frame < 1000; ++frame) {
+        CHECK(after[frame * 2] == 0.0f);
+        CHECK(after[frame * 2 + 1] == 0.0f);
+    }
+    // New voice: age 1 at 16001. The restored gain applies immediately (64/127, not 1.0),
+    // the bend ratio is 1.0 (unbent phase), and the NoteOff at 17000 is sustained.
+    checkClose(leftAt(after, 16001 - 15000),
+               std::sin(delta67) * 0.1 * pedalEnvelope(1) * target, 1e-7);
+    checkClose(leftAt(after, 16500 - 15000),
+               std::sin(500.0 * delta67) * 0.1 * pedalEnvelope(500) * target, 1e-7);
+    checkClose(leftAt(after, 17000 - 15000),
+               std::sin(1000.0 * delta67) * 0.1 * pedalEnvelope(1000) * target, 1e-7);
+    const double at17500 = std::sin(1500.0 * delta67) * 0.1 * pedalEnvelope(1500) * target;
+    checkClose(leftAt(after, 17500 - 15000), at17500, 1e-7);
+    // A restored pedal that was up would have released the voice at 17000 instead.
+    const double ifReleased =
+        std::sin(1500.0 * delta67) * 0.1 * pedalEnvelope(1000) * (1900.0 / 2400.0) * target;
+    CHECK(std::fabs(at17500 - ifReleased) > 1e-3);
+    checkClose(leftAt(after, 18500 - 15000),
+               std::sin(2500.0 * delta67) * 0.1 * pedalEnvelope(2000) * (1900.0 / 2400.0) * target,
+               1e-7);
+    checkClose(leftAt(after, 20399 - 15000),
+               std::sin(4399.0 * delta67) * 0.1 * pedalEnvelope(2000) / 2400.0 * target, 1e-7);
+
+    // The unmodified example located at 15000: the pending CC64=0 at 18000 finds no voice,
+    // and the rest of the run stays silent to 20400.
+    const std::vector<float> silent = renderFrom(snapshot, 15000);
+    CHECK(silent.size() == static_cast<std::size_t>(20400 - 15000) * 2);
+    for (const float sample : silent) {
+        CHECK(sample == 0.0f);
+    }
 }

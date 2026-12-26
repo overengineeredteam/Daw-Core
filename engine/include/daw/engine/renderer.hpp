@@ -57,11 +57,11 @@ public:
     // Jumps the render position to min(frame, totalFrames): clears the voice pool (including
     // filter state), moves the event cursor to the first event at or after the new position,
     // resets the automation cursors and restores each channel's CC7/CC11 state from the last
-    // gain point and its CC64 sustain state from the last pedal point strictly before the
-    // position (channelGain set directly to the target, no smoothing history;
-    // docs/data-models.md 12.5). No note chase, no fade. Requires
-    // prepare(); before prepare() it is a defensive no-op. Audio thread: no allocation, no
-    // throw.
+    // gain point, its CC64 sustain state from the last pedal point and its pitch-bend ratio
+    // from the last bend point, all strictly before the position (channelGain set directly
+    // to the target, no smoothing history; docs/data-models.md 12.5). No note chase, no fade.
+    // Requires prepare(); before prepare() it is a defensive no-op. Audio thread: no
+    // allocation, no throw.
     void locate(std::uint64_t frame);
 
     // Converts a tick to an absolute frame with the TempoMap saved by prepare().

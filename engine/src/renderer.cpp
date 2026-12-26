@@ -49,6 +49,18 @@ struct PedalPoint {
     bool down = false;
 };
 
+// Last pitch-bend ratio per sample per channel; same-sample events keep the last `ratio`.
+struct BendPoint {
+    std::size_t sample = 0;
+    double ratio = 1.0;
+};
+
+// Fixed +/-2 semitone range, center 8192 -> 1.0; the 8192 denominator is intentional so the
+// upper endpoint 16383 stays slightly below 2^(2/12) (ADR-0005 decision 5).
+double bendRatioFor(int value) {
+    return std::exp2(((static_cast<double>(value) - 8192.0) / 8192.0) * 2.0 / 12.0);
+}
+
 struct TrackVoiceParams {
     Waveform waveform = Waveform::Sine;
     std::size_t attackSamples = 0;
@@ -291,6 +303,8 @@ struct Renderer::Impl {
     std::array<std::vector<GainPoint>, kMidiChannelCount> gainPoints_;
     std::array<bool, kMidiChannelCount> pedalDown_{};
     std::array<std::vector<PedalPoint>, kMidiChannelCount> pedalPoints_;
+    std::array<double, kMidiChannelCount> bendRatio_{};
+    std::array<std::vector<BendPoint>, kMidiChannelCount> bendPoints_;
 
     void startNoteOn(const ScheduledEvent& event) {
         Voice* slot = nullptr;
@@ -390,7 +404,9 @@ struct Renderer::Impl {
             } else if (event.kind == RenderEventKind::ControlChange) {
                 startControlChange(event);
             } else if (event.kind == RenderEventKind::PitchBend) {
-                // Pitch bend is consumed starting with M-4 (docs/data-models.md 12.3).
+                // Immediate, no smoothing (ADR-0005 decision 5); same-sample events are
+                // applied in order so the last one wins.
+                bendRatio_[event.channel] = bendRatioFor(event.value);
             }
             ++eventCursor_;
         }
@@ -453,7 +469,9 @@ struct Renderer::Impl {
             trackRight_[voice.trackIndex] +=
                 x * trackMix_[voice.trackIndex].currentRight * channelGain_[voice.channel];
 
-            voice.phase += voice.phaseIncrement;
+            // phaseIncrement * 1.0 is exact for finite values, so channels without a bend
+            // stay bit-identical to the v0.5.0 advance.
+            voice.phase += voice.phaseIncrement * bendRatio_[voice.channel];
             voice.age += 1;
             if (voice.releasing) {
                 voice.releaseAge += 1;
@@ -677,6 +695,22 @@ void Renderer::prepare(const RenderConfig& config) {
         }
     }
 
+    // Bend point tables for locate() restoration: same-sample bends merge into one point
+    // holding the last ratio (docs/data-models.md 12.5).
+    for (auto& points : impl.bendPoints_) {
+        points.clear();
+    }
+    for (const ScheduledEvent& event : impl.scheduled_) {
+        if (event.kind != RenderEventKind::PitchBend) continue;
+        std::vector<BendPoint>& points = impl.bendPoints_[event.channel];
+        const double ratio = bendRatioFor(event.value);
+        if (points.empty() || points.back().sample != event.sample) {
+            points.push_back(BendPoint{event.sample, ratio});
+        } else {
+            points.back().ratio = ratio;
+        }
+    }
+
     impl.volume_.fill(1.0);
     impl.expression_.fill(1.0);
     impl.channelGainTarget_.fill(1.0);
@@ -684,6 +718,7 @@ void Renderer::prepare(const RenderConfig& config) {
     impl.gainSmoothing_ = 1.0 - std::exp(-1.0 / (kChannelGainSmoothingSeconds *
                                                  static_cast<double>(config.sampleRate)));
     impl.pedalDown_.fill(false);
+    impl.bendRatio_.fill(1.0);
 
     impl.trackLeft_.assign(impl.trackParams_.size(), 0.0);
     impl.trackRight_.assign(impl.trackParams_.size(), 0.0);
@@ -771,6 +806,15 @@ void Renderer::locate(std::uint64_t frame) {
             impl.pedalDown_[channel] = false;
         } else {
             impl.pedalDown_[channel] = (pedalIt - 1)->down;
+        }
+        const std::vector<BendPoint>& bendPoints = impl.bendPoints_[channel];
+        const auto bendIt = std::lower_bound(
+            bendPoints.begin(), bendPoints.end(), position,
+            [](const BendPoint& point, std::size_t sample) { return point.sample < sample; });
+        if (bendPoints.empty() || bendIt == bendPoints.begin()) {
+            impl.bendRatio_[channel] = 1.0;
+        } else {
+            impl.bendRatio_[channel] = (bendIt - 1)->ratio;
         }
     }
 }

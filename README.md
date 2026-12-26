@@ -4,6 +4,8 @@
 
 ## 当前版本
 
+**v0.6.0：MIDI 语义补全**（设计草案，2026-12-26：引擎消费 CC7/CC11、CC64 延音、Pitch Bend；Program Change/Pressure 不消费、SysEx 不进模型；待实现）
+
 **v0.5.0：命令/查询入口完善**（已发布，2026-12-26：`daw.query` 与 `QueryJson::run`、CLI `query`/`automation`、`daw_cli session` 交互式会话（编辑/查询/播放命令）、gateway 边界预留）
 
 **v0.4.0：实时播放**（已发布，2026-12-25：`platform` `AudioDevice` 与 WASAPI 后端、`Renderer` 实时扩展、`ClickTrack` 节拍器、`PlaybackSession` 走带/流式渲染/循环与快照切换、CLI `play`）
@@ -54,6 +56,7 @@ build/dev/bin/daw_cli.exe play project.json --seconds 5   # 实时播放（Windo
 - [ADR-0002：离线引擎决策](docs/decisions/0002-offline-engine-decisions.md)
 - [ADR-0003：实时播放决策](docs/decisions/0003-realtime-playback-decisions.md)
 - [ADR-0004：命令/查询入口决策](docs/decisions/0004-command-query-surface-decisions.md)
+- [ADR-0005：MIDI 语义补全决策](docs/decisions/0005-midi-semantics-decisions.md)
 - [Backlog](docs/backlog.md)
 - [开发约束](CLAUDE.md)
 

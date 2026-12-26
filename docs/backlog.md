@@ -60,6 +60,15 @@
 | Q-3 | CLI `session` 编辑/查询命令：`Editor` 的 `undoDepth()`/`redoDepth()`、`runSession(Editor&, istream&, ostream&, ostream&, AudioDeviceFactory)` 入口与 `run` 装配、行协议、`batch`/`undo`/`redo`/`status`/`show`/`notes`/`controls`/`automation`/`save`/`help`/`quit` | v0.5.0 FR-4 | Q-1 | 完成 |
 | Q-4 | CLI `session` 播放命令与 gateway 预留：`play`/`stop`/`loop`/`metronome`（使用 Q-3 的 `runSession` 入口 + `FakeDevice` 工厂测试）、播放中快照切换、`docs/decisions/0004`、路线图/文档同步 | v0.5.0 FR-5, FR-6 | Q-1, Q-3 | 完成 |
 
+## v0.6.0：MIDI 语义补全（草案，待冻结）
+
+| 编号 | 任务 | 需求 | 依赖 | 状态 |
+|---|---|---|---|---|
+| M-1 | `buildRenderSnapshot` 展开控制事件：clip 窗口内的 CC7/CC11/CC64 与 PitchBend → `RenderEvent`（`ControlChange`/`PitchBend`、`controller`/`value`、`channel`）；值校验；其他控制事件忽略；排序/`endTick` | v0.6.0 FR-1 | — | 待开始 |
+| M-2 | `Renderer` 通道增益：每通道 CC7/CC11 目标 + 5ms 一阶平滑；voice 混音乘通道增益；`locate` 恢复目标并直接置增益；通道隔离 | v0.6.0 FR-2 | M-1 | 待开始 |
+| M-3 | `Renderer` CC64 延音踏板：`pedalDown`、NoteOff 延音（sustained）、抬起释放该通道 sustained voice、未抬起兜底；总帧数 `lastRelease` 规则；`locate` 恢复踏板状态 | v0.6.0 FR-3, FR-5 | M-1 | 待开始 |
+| M-4 | `Renderer` Pitch Bend：每通道弯音比率（±2 半音），相位逐采样点乘比率；`locate` 恢复；同 sample 事件顺序组合测试；回归与 block size/确定性 | v0.6.0 FR-4, FR-5, FR-6 | M-1 | 待开始 |
+
 ## 后续版本
 
 见 `docs/roadmap.md` 第 4 节阶段 1–8（1 离线引擎、2 实时播放、3 命令/查询入口完善、4 MIDI 语义补全、5 编辑增强、6 音频能力、7 效果与插件、8 Android 音频后端）；NDK 交叉编译与 Android 后端在阶段 8 一起做。

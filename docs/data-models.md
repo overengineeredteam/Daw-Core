@@ -1,7 +1,7 @@
 # 数据模型说明
 
-- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 冻结；已实现并发布 v0.5.0）
-- 日期：2026-12-22（第 9 节 2026-12-24；第 10 节 2026-12-25；第 11 节 2026-12-26）
+- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 冻结；已实现并发布 v0.5.0）；第 12 节为 v0.6.0 MIDI 语义补全模型（2026-12-26 草案）
+- 日期：2026-12-22（第 9 节 2026-12-24；第 10 节 2026-12-25；第 11 节 2026-12-26；第 12 节 2026-12-26）
 - 说明：v0.2.0 的模型与 JSON 见第 8 节；v0.3.0 离线引擎的模型见第 9 节；v0.4.0 实时播放的模型见第 10 节；v0.5.0 命令/查询入口的请求/响应模型见第 11 节；第 2、3 节保留为 v0.1.0 的历史格式（`version 1`），并可由 8.5 节迁移。
 
 > 阅读约定：本文中每个英文术语或字段名第一次出现前，都先用中文说明它是什么；后文再次出现时不再重复解释。代码块里的示例保持英文原样。
@@ -1385,3 +1385,110 @@ stdout（12 行，按输入逐条对应）：
 5. `session` 不打印提示符（便于 stdin 脚本与测试）；行协议、三种 `status` 第二行字面模板、`help` 固定文本与 `batch` 的 `baseVersion`/`version` 语义见 11.5；错误写 stderr 且不终止会话；EOF/`quit`/`exit` 先停播放再以 0 退出。
 6. `session` 拆出可测试入口 `runSession(Editor&, istream&, ostream&, ostream&, AudioDeviceFactory)`；`active` 用会话层标记（持有 `PlaybackSession` 且设备已 `start`），不用 `PlaybackSession::playing()`；`loop` 的 tick 上限在会话层校验（不依赖 `setLoop` 的夹取）。
 7. gateway（网关）只在 ADR 0004 与路线图定义边界：后续模块，负责外部请求接入、权限/确认/审计；本版本不建 `gateway/` 目录、不写代码。
+
+
+---
+
+## 12. v0.6.0：MIDI 语义补全数据模型（2026-12-26 草案）
+
+本节描述 v0.6.0「MIDI 语义补全」在 `engine` 内新增的控制事件展开与通道状态模型。第 8 节 `Project`/`ControlEvent` 与第 9 节 `RenderSnapshot`/`Renderer` 是输入与渲染核心；本节**不新增公开数据结构**（`RenderEventKind`、`RenderEvent` 的 `controller`/`value` 字段都已在 9.2 预留），只定义它们被使用的方式与 `Renderer` 内部的每通道状态。
+
+### 12.1 控制事件展开规则（`buildRenderSnapshot`）
+
+| 控制事件 | 是否进入 `events` | `RenderEventKind` | `controller` | `value` |
+|---|---|---|---|---|
+| `control_change`，`number == 7` | 是 | `ControlChange` | `7` | `value`（0..127） |
+| `control_change`，`number == 11` | 是 | `ControlChange` | `11` | `value`（0..127） |
+| `control_change`，`number == 64` | 是 | `ControlChange` | `64` | `value`（0..127） |
+| `pitch_bend` | 是 | `PitchBend` | `0` | `value`（0..16383） |
+| 其他 `control_change` 编号 | 否 | — | — | — |
+| `program_change`、`poly_pressure`、`channel_pressure` | 否 | — | — | — |
+
+- 绝对 tick = `Clip.startTick + ControlEvent.tick`；进入播放窗口 `[Clip.startTick, Clip.startTick + Clip.lengthTicks)` 才展开（`>= windowEnd` 跳过；`tick < 0` 或超上限按现有校验抛错）。
+- 展开的 `RenderEvent`：`tick` = 绝对 tick；`kind` 如上表；`trackIndex` = 所属轨道下标；`channel` = `ControlEvent.channel`；`pitch`/`velocity`/`noteInstance` 为 0；`controller`/`value` 如上表。
+- 校验（仅对进入展开的事件）：`channel` 0..15；CC `value` 0..127（`number` 由上表限定为 7/11/64）；`pitch_bend` `value` 0..16383；非法抛 `std::invalid_argument`（消息风格同 `validateTrack`：`control event ...`）。
+- `endTick` = 所有进入 `events` 的事件的最大绝对 tick（含展开的控制事件）。
+- 排序沿用 9.5：`tick` 升序 → `kind` 数值升序（`ControlChange` 0 → `PitchBend` 1 → `NoteOff` 2 → `NoteOn` 3）→ `noteInstance` 升序（控制事件 `noteInstance` 为 0，同 tick 同类控制事件保持 `events` 的插入顺序：`controlEvents` 在 8.2 规范顺序 `tick` → 类型顺序 → `channel` → `number` → `value` → `program` 下遍历）。
+
+### 12.2 `Renderer` 的每通道状态（内部）
+
+常量 `kMidiChannelCount = 16`。`Renderer` 内部按通道下标 0..15 维护：
+
+| 状态 | 中文说明 | 初值 | 受哪个事件影响 |
+|---|---|---|---|
+| `pedalDown[ch]` | 延音踏板是否按下（`value >= 64`） | `false` | CC64 |
+| `bendRatio[ch]` | 弯音比率（频率乘数，中心 1.0） | `1.0` | Pitch Bend |
+| `volume[ch]` | CC7 的 `value / 127` | `1.0` | CC7 |
+| `expression[ch]` | CC11 的 `value / 127` | `1.0` | CC11 |
+| `channelGainTarget[ch]` | `volume[ch] × expression[ch]` | `1.0` | CC7/CC11 |
+| `channelGain[ch]` | 平滑后的通道增益（实际混音用的值） | `1.0` | 逐采样点平滑 |
+
+- `sustained` 是 `Voice` 的一个布尔字段（`active && !releasing` 时被 NoteOff 标记）：表示该 voice 的 NoteOff 已到但被踏板延住。
+- 通道状态**跨轨道共享**：同一通道上的所有轨道（含 muted 轨道产生的控制事件）都改同一个通道状态；`muted` 轨道的控制事件仍影响同通道的 audible 轨道（见 12.6）。
+- `prepare` 重置：`pedalDown = false`、`bendRatio = 1.0`、`volume = expression = channelGainTarget = channelGain = 1.0`、所有 voice 清除（含 `sustained`）。
+
+### 12.3 事件处理（`renderBlock` 逐采样点）
+
+每个采样点按 9.5 的顺序处理 `sample == s` 的事件（同 sample 按 `RenderEventKind` 数值顺序：`ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`）：
+
+- `ControlChange`：
+  - `controller == 7`：`volume[ch] = value / 127`；重算 `channelGainTarget[ch] = volume × expression`。
+  - `controller == 11`：`expression[ch] = value / 127`；重算 `channelGainTarget[ch]`。
+  - `controller == 64`：`down = (value >= 64)`；若 `down == false` 且此前 `pedalDown[ch] == true` → 释放该通道所有 `active && !releasing && sustained` 的 voice（`releaseStart = envelopeForAge(voice)`、`releaseAge = 0`、`releasing = true`、`sustained = false`）；`pedalDown[ch] = down`。若 `down == true` 只置状态（已 held 的 voice 保持）。
+- `PitchBend`：`bendRatio[ch] = 2^(((value − 8192) / 8192) × 2 / 12)`（`value` 0..16383，中心 8192 → 1.0，范围 ±2 半音）。
+- `NoteOff`：找到匹配 `noteInstance`、`active && !releasing` 的 voice；若 `pedalDown[voice.channel]` 为真 → `voice.sustained = true`（不进入释放）；否则进入释放（`releaseStart = envelopeForAge(voice)`、`releaseAge = 0`、`releasing = true`、`sustained = false`；`releaseSamples == 0` 立即 `active = false`）。
+- `NoteOn`：与 9.5 相同；新 voice 的 `sustained = false`。**注意**：新 voice 的 `phaseIncrement` 仍按音高算（不含弯音比率），逐采样点用 `phase += phaseIncrement × bendRatio[voice.channel]`。
+- 每采样点（事件处理之后、计算 voice 输出之前）：对全部 16 个通道 `channelGain[ch] += gainSmoothing × (channelGainTarget[ch] − channelGain[ch])`，其中 `gainSmoothing = 1 − exp(−1 / (0.005 × sampleRate))`（5 毫秒一阶平滑）。
+- 混音：`voiceSample × trackLeft × channelGain[voice.channel]`（右声道同）；`audible == false` 轨道贡献 0；顺序不变（voice 池下标升序、轨道 `trackIndex` 升序）。
+
+### 12.4 延音与总帧数
+
+`totalFrames` 规则（替换 9.5 的「总帧数」段）：
+
+1. 对每条轨道 `t`：`lastRelease[t] = 0`；每通道 `pedalDown[ch] = false`；每轨道每通道 `held[t][ch] = false`。
+2. 按采样位置顺序遍历 `scheduled` 事件（同 sample 按 `kind` 数值顺序）：
+   - `ControlChange` 且 `controller == 64`：`down = value >= 64`；若 `!down`：对所有轨道 `t`，若 `held[t][ch]` 为真 → `lastRelease[t] = max(lastRelease[t], event.sample)`、`held[t][ch] = false`；`pedalDown[ch] = down`。
+   - `NoteOff`（轨道 `t`、通道 `ch`）：若 `pedalDown[ch]` → `held[t][ch] = true`；否则 `lastRelease[t] = max(lastRelease[t], event.sample)`。
+   - 其他事件忽略。
+3. 兜底：遍历结束时若某通道 `pedalDown[ch]` 仍为 true 且某轨道 `held[t][ch]` 为 true → 按「工程最后一个 NoteOff 的 sample」（所有 `NoteOff` 的 sample 最大值，无 NoteOff 则 0）作为抬起 sample：`lastRelease[t] = max(lastRelease[t], lastNoteOffSample)`。
+4. `totalFrames = max over t of (lastRelease[t] ? lastRelease[t] + trackParams[t].releaseSamples : 0)`；若没有任何轨道有 NoteOff（`lastRelease` 全为 0 且没有 held）→ 0。
+
+注：与 9.5 的「该轨最后一个 NoteOff 的 sample + 该轨 releaseSamples」在无 CC64 时完全一致（`lastRelease[t]` 即该轨最后 NoteOff sample）。
+
+### 12.5 `locate(frame)` 状态恢复
+
+`locate(frame)`（音频线程，不分配、不抛）在清除 voice 池与复位 automation 游标之外，对每个通道 `ch`（0..15）用**严格小于 `frame`** 的控制事件点恢复：
+
+- `pedalDown[ch]`：定位点之前（`sample < frame`）最后一个 CC64 事件的 `value >= 64`；无则为 false。
+- `bendRatio[ch]`：定位点之前最后一个 Pitch Bend 事件的比率；无则为 1.0。
+- `volume[ch]`/`expression[ch]`：定位点之前最后一个 CC7/CC11 事件的 `value / 127`；无则为 1.0；`channelGainTarget[ch] = volume × expression`；`channelGain[ch] = channelGainTarget[ch]`（不做平滑历史重建）。
+- 事件游标仍 `lower_bound` 到第一个 `sample >= frame` 的事件（同 10.3）。
+
+`prepare` 在控制线程预先按通道收集有序点表（`PedalPoint{sample, down}`、`BendPoint{sample, ratio}`、`GainPoint{sample, volume, expression}`；同 sample 多条只保留最后一条），`locate` 用 `lower_bound(points, frame)` 取 `prev(it)`（与 v0.4 locate 风格一致，不分配）。快照切换复用同一 `locate`。
+
+### 12.6 通道、轨道与顺序约定
+
+- 通道状态与轨道无关：`Track.channel` 只用于命令层给新事件默认通道（`add_notes` 省略 channel 时取它）；音符已带 `Note.channel`，控制事件已带 `ControlEvent.channel`；渲染按事件自身的 `channel`。
+- 轨道静态 `gain`/`pan`、automation、`audible` 与通道增益相乘（顺序：voice → 轨道 gain/pan → 通道增益），`audible == false` 时轨道贡献 0，但该轨道的控制事件仍改通道状态。
+- 同一 sample 内事件顺序：`ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`（`RenderEventKind` 数值顺序已固定）；因此同 sample 的 CC64 抬起先于 NoteOff 处理。
+- 确定性：所有通道状态按 0..15 下标固定顺序更新；`renderBlock` 内无分配/加锁/IO/异常。
+
+### 12.7 例子
+
+工程：120 BPM、PPQ 960、48000 采样率（1 tick = 25 sample），轨道 `t1`（default preset，`releaseSamples = 2400`），clip `c2` `startTick 0`、`lengthTicks 1920`（48000 sample），音符 `n3` pitch 60、channel 0、startTick 0、durationTicks 480（NoteOn@0、NoteOff@12000），控制事件：CC64=127 @ tick 240（sample 6000）、CC64=0 @ tick 720（sample 18000）、CC7=64 @ tick 480（sample 12000）。
+
+- 快照 `events`：`ControlChange(64,127,ch0)@240`、`NoteOn@0`、`NoteOff@480`、`ControlChange(7,64,ch0)@480`、`ControlChange(64,0,ch0)@720`（按 tick/kind 排序）；`endTick 720`。
+- 渲染：0..6000 踏板未按下；NoteOff@12000 时踏板按下（6000..18000 之间）→ voice 被延音，不释放；18000 处 CC64=0 → 该 voice 释放 2400 样本至 20400 结束。`lastRelease[0] = 18000` → `totalFrames = 18000 + 2400 = 20400`。
+- CC7=64 @12000 → `channelGainTarget = 64/127`，从 12000 起按 5ms 平滑收敛；`channelGain` 每采样点 `+= gainSmoothing × (target − channelGain)`。
+- `locate(15000)`：踏板状态恢复为按下（6000 处 CC64=127 是 15000 之前最后一个），`bendRatio = 1.0`，`channelGain = channelGainTarget = 64/127`（12000 处 CC7=64 是之前最后一个）。
+
+### 12.8 设计点（2026-12-26 草案）
+
+1. 只有 CC7、CC11、CC64、Pitch Bend 进入快照并消费；其他控制事件（其他 CC、Program Change、Poly Pressure、Channel Pressure）保持「存储但不进事件」。
+2. 通道状态跨轨道共享（同通道所有轨道）；muted 轨道的控制事件仍影响同通道的 audible 轨道。
+3. 通道增益 = `CC7/127 × CC11/127`，5ms 一阶平滑；`locate` 直接把 `channelGain` 设为 `channelGainTarget`（不重建平滑历史）。
+4. 踏板阈值 `>= 64` 为按下；不做半踏板；踏板未抬起时在工程最后一个 NoteOff 的 sample 视为抬起。
+5. Pitch Bend 固定 ±2 半音，`ratio = 2^(((value − 8192) / 8192) × 2 / 12)`；相位逐采样点乘 `bendRatio`。
+6. 同 sample 事件顺序 `ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`（沿用 9.2 枚举数值顺序）。
+7. 总帧数按 12.4 的 `lastRelease` 规则；无 CC64 时与 v0.3.0 一致。
+8. 不改 `Project`/`ControlEvent` 模型、工程 JSON v2、命令 JSON、命令集、CLI、合成器参数（`SynthPreset` 字段不变）。

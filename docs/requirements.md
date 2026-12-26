@@ -1,6 +1,6 @@
 # 需求文档
 
-本文档按版本分节：v0.1.0（已发布）；v0.2.0（模型地基，已实现，2026-12-24 发布）；v0.3.0（离线引擎，已实现，2026-12-25 发布）；v0.4.0（实时播放，已实现，2026-12-25 发布）；v0.5.0（命令/查询入口完善，已实现，2026-12-26 发布）。
+本文档按版本分节：v0.1.0（已发布）；v0.2.0（模型地基，已实现，2026-12-24 发布）；v0.3.0（离线引擎，已实现，2026-12-25 发布）；v0.4.0（实时播放，已实现，2026-12-25 发布）；v0.5.0（命令/查询入口完善，已实现，2026-12-26 发布）；v0.6.0（MIDI 语义补全，设计草案，2026-12-26）。
 
 # v0.1.0：MIDI ↔ JSON 双向转换
 
@@ -808,3 +808,154 @@
 - `session` 的 undo 历史只在内存，进程结束即丢失。
 - `gateway/` 目录与代码留到后续版本；本版本只在 ADR 与路线图定义边界。
 - 本节需求不修改 v0.2.0/v0.3.0/v0.4.0 已冻结的内容。
+
+
+---
+
+# 需求文档：MIDI 语义补全（v0.6.0）
+
+- 状态：草案（2026-12-26 初稿，待评审确认后冻结；实现以此为准，变更需先改文档并说明原因）
+- 日期：2026-12-26
+- 设计依据：`docs/decisions/0005-midi-semantics-decisions.md`、`docs/data-models.md` 第 12 节。
+
+本节术语：CC（Control Change，控制器变化，通道级 7 位编号 + 7 位值的 MIDI 消息）、CC7（channel volume，通道音量）、CC11（expression，表情）、CC64（sustain pedal，延音踏板）、Pitch Bend（弯音，14 位值 0..16383，中心 8192）、sustain（延音，踏板按下时 NoteOff 不立即释放声音）、channel gain（通道增益，CC7 与 CC11 的乘数）、bend ratio（弯音比率，由 Pitch Bend 值换算出的频率乘数）、panic（CC120 All Sound Off / CC123 All Notes Off，紧急停音）、locate（定位，把渲染位置跳到指定帧）、快照切换（snapshot switch，播放中换 RenderSnapshot）、通道隔离（同一个通道的控制事件不影响其他通道）。
+
+## 目标
+
+让引擎在离线渲染与实时播放中按 MIDI 语义消费四类有公认含义的通道级控制事件：CC7/CC11（通道增益）、CC64（延音踏板）、Pitch Bend（弯音），并补齐 `buildRenderSnapshot` 对它们的展开、`Renderer` 的状态机与总帧数规则、`locate`/快照切换的状态恢复、以及各个通道状态互不干扰的测试。Program Change / Pressure / SysEx 不在本版本的声音语义范围内（见非目标）。
+
+## 范围
+
+### 做（v0.6.0）
+
+- `engine`：`buildRenderSnapshot` 展开进入播放窗口的 CC7/CC11/CC64 与 Pitch Bend 为 `RenderEvent`（`RenderEventKind::ControlChange`/`PitchBend`，`controller`/`value` 按 9.2 表的预留字段填写）；`endTick` 口径随纳入事件更新；超范围值在快照构建时拒绝（与 9.5 现有校验一致）。
+- `engine`：`Renderer` 增加每通道状态与消费逻辑：
+  - CC7 与 CC11：每通道 `volume`/`expression` 目标（`value / 127`，默认 1.0），通道增益 = `volume × expression`，5 毫秒一阶平滑向目标收敛；voice 混音时乘通道增益。
+  - CC64：每通道踏板状态（`value >= 64` 为按下，否则抬起）；NoteOff 时踏板按下则 voice 标记 sustained 不进入释放；踏板抬起时释放该通道所有 sustained voice；踏板一直未抬起时按 9.7 规则兜底。
+  - Pitch Bend：每通道弯音比率（`value` 0..16383，中心 8192，±2 半音线性换算），立即生效；voice 相位增量乘弯音比率。
+  - 同一 sample 内的事件顺序固定：`ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`（沿用 `RenderEventKind` 数值顺序）。
+  - 总帧数：按「每轨最后释放起点 + 该轨 `releaseSamples`」计算；释放起点取该轨最后 NoteOff，若被 CC64 延后则取该轨该通道最后一个使 sustained voice 释放的 CC64 抬起 sample（9.7 规则）。
+  - `locate(frame)` 与快照切换：按定位点之前（含定位点）的控制事件恢复每通道踏板/弯音/增益目标状态（`channelGain_` 直接置为目标值，不做平滑历史重建）；仍清空 voice、不追音。
+  - 离线渲染、实时播放（`PlaybackSession`、`ClickTrack`、`PlaybackSession` 的循环/定位/快照切换）自动获得上述语义；`Renderer` 的 `renderBlock` 仍不分配/不加锁/不 IO/不抛异常。
+- 测试：`tests/engine/render_snapshot_ctrl_test.cpp` 与 `tests/engine/renderer_control_test.cpp`（加入 `tests/CMakeLists.txt`）：覆盖 FR-1..FR-4 全部验收条目（各控制器独立、通道隔离、组合、locate 与快照切换恢复、总帧数、block size 无关、确定性）。
+
+### 不做（v0.6.0 非目标）
+
+- **Program Change 不改变声音**（不换 preset）；**Channel Pressure / Poly Pressure 不消费**；**SysEx 不进入模型**（仍按 v0.1.0 规则跳过并计数；需要无损 SysEx 往返时再做模型升级）。
+- CC1、CC10、CC66/CC67、CC71/CC74、CC0/CC32 等其他控制器不消费（模型仍存储；`buildRenderSnapshot` 只展开本版本四类 + 快照现有音符）。
+- **panic 控制器（CC120 All Sound Off、CC123 All Notes Off、CC121 Reset All Controllers）不消费**（走带 `locate`/`stop` 已清 voice，本版本不追加）。
+- 不改 `Project`/`ControlEvent` 模型、工程 JSON v2、命令 JSON、命令集与 CLI；不改合成器参数（不加 LFO/滤波包络/亮度）；不做 MPE / MIDI 2.0；不做持久化 undo、音频 clip、效果/插件、Android 后端。
+- 不加 CC 窗口外的自动化/曲线；不改变 `Mod` 音色渲染（`SynthPreset` 字段不变）。
+
+## 功能需求
+
+### FR-1 快照展开控制事件
+
+- `buildRenderSnapshot` 在现有音符展开之外，展开每个 clip 内 `controlEvents` 中的下列事件（仅这些）：
+  - `ControlEventType::ControlChange` 且 `number` 为 `7`、`11`、`64`；
+  - `ControlEventType::PitchBend`。
+- 其余控制事件（其他 CC、ProgramChange、PolyPressure、ChannelPressure）仍不进入 `events`（v0.3.0 的规则不变）。
+- 绝对 tick = `Clip.startTick + ControlEvent.tick`；只展开绝对 tick 在播放窗口 `[Clip.startTick, Clip.startTick + Clip.lengthTicks)` 内的事件（`absoluteTick >= windowEnd` 跳过；`tick < 0` 或超上限按现有校验抛错）。
+- 每个展开的事件写一个 `RenderEvent`（按 9.2 表）：`tick` = 绝对 tick；`kind` = `ControlChange` 或 `PitchBend`；`trackIndex` = 所属轨道下标；`channel` = `ControlEvent.channel`；CC 事件 `controller` = `number`、`value` = `value`；PitchBend 事件 `controller` = 0、`value` = `value`（0..16383）；音符字段取默认（`pitch`/`velocity`/`noteInstance` 为 0）。
+- 快照构建时校验（对进入展开的上述事件）：`channel` 0..15；CC `number`/`value` 0..127；PitchBend `value` 0..16383；非法抛 `std::invalid_argument`（与现有 `gain`/`pan`/`instrument` 校验的错误风格一致）。
+- 排序继续按 `tick` 升序 → `kind` 数值升序（`ControlChange` 0 = `PitchBend` 1 < `NoteOff` 2 < `NoteOn` 3）→ `noteInstance` 升序；不改变音符的事件排序语义。
+- `endTick` 口径：与 9.2 一致（所有进入 `events` 的事件的最大绝对 tick）；v0.3.0 的 `endTick` 注释“控制事件不产生事件”改为“当前版本进入事件的控制事件也参与”。
+
+验收：
+- 只含 CC7/CC11/CC64/PitchBend 的工程：`events` 数量与 tick/kind/controller/value/channel 精确断言。
+- 其他控制事件（CC1、ProgramChange、PolyPressure、ChannelPressure）被忽略（不产生事件）。
+- 控制事件在 clip 窗口外（tick 在 `startTick + lengthTicks` 及之后）被丢弃；窗口内保留。
+- 非法值（`channel` 越界、CC `value > 127`、PitchBend `value > 16383`）在 `buildRenderSnapshot` 抛 `std::invalid_argument`。
+- 同 tick 顺序：`ControlChange` 在 `PitchBend` 前、`PitchBend` 在 `NoteOff` 前、`NoteOff` 在 `NoteOn` 前（`tick` 相同时）。
+- 现有 9.x 快照/渲染测试（无控制事件）全部保持通过。
+
+### FR-2 `Renderer` 消费 CC7/CC11（通道增益）
+
+- 每通道 `volume`（CC7 目标）与 `expression`（CC11 目标）初值 1.0；事件到来时目标 = `value / 127`（0..1）；通道增益目标 = `volume × expression`。
+- 通道增益 `channelGain` 从上次值用 5 毫秒一阶平滑向目标收敛：`gainSmoothing = 1 − exp(−1 / (0.005 × sampleRate))`，每采样点 `channelGain += gainSmoothing × (target − channelGain)`（与旧仓库 D-020 相同的公式）；初值 1.0，目标在事件所在 sample 生效（该 sample 的平滑步从新目标开始）。
+- 混音：voice 输出 × 轨道左/右增益 × 该 voice 所属通道的 `channelGain`（顺序：voice → 轨道 gain/pan → 通道增益，与 9.5 的轨道混音一致）；`audible == false` 的轨道仍归零。
+- CC7/CC11 不改变 `totalFrames`、不改变事件时序、不改变其他通道状态。
+- `locate(frame)`：从定位点之前（严格小于 `frame`）的该通道最后 CC7/CC11 目标恢复 `volume`/`expression`/`channelGainTarget`，并把 `channelGain` 直接置为 `channelGainTarget`（不做平滑历史重建）。
+
+验收：
+- 无 CC7/CC11 时输出与 v0.3.0 现有渲染逐样本一致（回归）。
+- 单个 CC7=64（`value/127`）使该通道所有 voice 的振幅在平滑后收敛到约 `64/127`；CC7=0 静音；CC7=127 回到原值。
+- CC11 与 CC7 相乘：CC7=127、CC11=64 → `64/127`；两者都 0 → 0。
+- 通道隔离：通道 0 的 CC7 不影响通道 1 的 voice。
+- 平滑：一次 CC7 跳变后逐样本按 5ms 一阶收敛（可断言首样本变化量与收敛后值，容差按公式）。
+- `locate` 到某 Sample 后通道增益直接是该点之前最后目标，不出现从 1.0 平滑的过渡。
+- 快照切换后 `locate` 恢复新快照的通道增益。
+
+### FR-3 `Renderer` 消费 CC64（延音踏板）
+
+- 每通道踏板状态 `pedalDown[channel]`（初值 false）；CC64 `value >= 64` → 按下，否则抬起。
+- `NoteOff` 处理时：若该 voice 的通道踏板按下 → voice 标记 `sustained = true`，不进入释放（保持发声、包络按 age 继续）；否则按 9.5 现有规则进入释放。
+- CC64 抬起（value < 64）时：该通道所有 `active && !releasing && sustained` 的 voice 进入释放（`releaseStart` 取当前 age 的包络值、`releaseAge = 0`、`releasing = true`，与 NoteOff 进入释放一致）；其他通道不受影响；非 sustained（已释放或从未被延音）voice 不受影响。
+- 踏板一直未抬起：在「工程最后一个 NoteOff 的 sample」视为抬起——该 sample 对每通道上仍有 sustained voice 的情况自动释放（不产生新的输出事件，仅在渲染/总帧数逻辑中生效，见 9.7）。
+- 延音只影响被延音的 voice 的释放时刻，不改变其 `pitch`/`velocity`/包络形状。
+- 总帧数（与 FR-5 共同定义）：规则见 FR-5。
+- `locate(frame)`：从定位点之前（严格小于 `frame`）的 CC64 事件恢复 `pedalDown`；仍清空 voice、不追音。
+
+验收：
+- 踏板按下后 NoteOff 不释放（voice 继续发声；输出非零）；踏板抬起后按 release 规则释放。
+- 通道隔离：通道 0 的踏板按下延音通道 0 的 NoteOff，通道 1 的 NoteOff 照常释放。
+- 踏板一直未抬起：在工程最后一个 NoteOff 的 sample 之后按 release 样本数收尾（总帧数正确）。
+- 同一通道多个音：踏板按下时多个 NoteOff 都被延音，抬起时全部释放。
+- `locate` 到踏板按下之后、抬起之前的某帧：踏板状态恢复为按下（后续 NoteOff 仍被延音）。
+- 非延音的 NoteOff（踏板未按下）行为与 v0.3.0 一致（回归）。
+
+### FR-4 `Renderer` 消费 Pitch Bend
+
+- 每通道弯音比率 `bendRatio[channel]`（初值 1.0）；Pitch Bend 事件：`ratio = 2^(((value − 8192) / 8192) × 2 / 12)`（中心 8192 → 1.0，±2 半音范围，`value` 0..16383）；立即生效（不平滑）。
+- 所有正在发声与后续新起的该通道 voice 的相位增量在每采样点乘以 `bendRatio[channel]`（`phase += phaseIncrement × bendRatio`）；其他通道不受影响。
+- Pitch Bend 不改变 `totalFrames`、不改变包络/释放、不改变振幅。
+- `locate(frame)`：从定位点之前（严格小于 `frame`）的该通道最后 Pitch Bend 恢复 `bendRatio`；快照切换复用同一恢复逻辑。
+
+验收：
+- 中心值 8192 → 比率 1.0（输出与无 Pitch Bend 一致）。
+- 上弯/下弯：比率按公式变化（如 value 16383 → `2^(2/12)`，value 0 → `2^(−2/12)`，容差 1e-9）。
+- 正在发声的 voice 立即使用新比率（在事件所在 sample 之后逐样本相位变化）；新起 voice 也使用当前比率。
+- 通道隔离：通道 0 的弯音不影响通道 1。
+- `locate` 到弯音事件之后：比率恢复为该值；快照切换后恢复。
+
+### FR-5 总帧数与事件顺序
+
+- 总帧数规则（更新 9.5 的「总帧数」）：对每条轨道，`lastRelease` 初始为该轨最后一个 `NoteOff` 的 sample；对每条轨道逐通道跟踪：若某 `NoteOff` 发生时该通道踏板按下（被延音），则该 NoteOff 不更新 `lastRelease`，该通道该轨道的 sustained 标记为真；当该通道踏板抬起（CC64 < 64）时，若该轨该通道有 sustained 标记，则 `lastRelease[track] = max(lastRelease[track], 抬起 sample)`，清除该轨该通道的 sustained 标记；被延音且踏板一直未抬起时，按 9.7 兜底在工程最后一个 NoteOff 的 sample 视为抬起。`totalFrames = max over tracks of (lastRelease[track] + track.releaseSamples)`；没有任何 NoteOff 的工程为 0。
+- 事件处理顺序（同一 sample）：按 `RenderEventKind` 数值顺序 `ControlChange`（0）→ `PitchBend`（1）→ `NoteOff`（2）→ `NoteOn`（3）；`ControlChange` 内部再按快照 `events` 顺序（`controller` 不参与排序，沿用 tick → kind → noteInstance）。
+- CC64 的“抬起”事件与同 sample 的 NoteOff 的顺序：先处理 CC64（抬起），再处理 NoteOff；因此同 sample 的 NoteOff 不会再被该次抬起之前按下的踏板延音（9.5/9.7 的一致解释）。
+
+验收：
+- FR-2/FR-3/FR-4 的组合用例：同一 sample 上 CC64 抬起 + NoteOff，证实 NoteOff 不被延音；CC64 按下 + NoteOff，NoteOff 被延音。
+- 总帧数：延音使 `totalFrames` 变大（等于 CC64 抬起 sample + releaseSamples，或最后 NoteOff sample + releaseSamples）；无 CC64 时与 v0.3.0 相同（回归）。
+- block size 32/64/512 下带四类控制事件的工程输出逐样本一致；同一输入两次渲染逐字节一致（沿用 NFR）。
+
+### FR-6 兼容性与回归
+
+- 无控制事件工程：`buildRenderSnapshot`、`renderOffline` 结果与 v0.5.0 逐字节一致（现有 v0.3.0/v0.4.0/v0.5.0 全部测试通过）。
+- `RenderSnapshot` 的公开结构与 `RenderEventKind` 数值顺序不变（只增加事件条目与 `controller`/`value` 的语义；注释更新）。
+- `PlaybackSession` 不需要新 API；其 `render`/`locate`/`updateSnapshot` 语义自动继承（`PlaybackSession` 测试保持通过）。
+- `io`/`core`/`cli`/`platform` 不改（除文档）；`daw_cli render`/`play` 输出不变（自然包含新的控制事件语义）。
+- 确定性、block size 无关、实时路径无分配/加锁/IO/异常（CLAUDE.md 红线 3）全部继续满足；`Renderer::renderBlock` 的逐样本循环内只做数值运算。
+
+验收：
+- `ctest --preset dev` 全绿；既有全部测试断言未修改并通过。
+- 新增 2 个测试文件全部通过（FR-1..FR-5 的验收条目逐条对应）。
+- 独立黑盒验收套件（`tests/acceptance/acceptance_test.cpp`，2288 检查）不更新、仍全通过（阶段 4 不扩展验收套件，沿用 NFR-3）。
+
+## 非功能需求
+
+- NFR-1 确定性：同输入同 `RenderConfig` 输出逐字节一致（通道状态按固定通道下标 0..15、voice 按池下标、轨道按 `trackIndex` 顺序处理）。
+- NFR-2 跨平台：Windows MinGW 与 Linux CI 都通过；不新增依赖、不使用平台 API。
+- NFR-3 测试：每条 FR 验收有自动化测试；独立黑盒验收套件不更新（阶段 4 不扩展，2288 检查保持通过）。
+- NFR-4 依赖：不新增第三方依赖。
+- NFR-5 性能：控制事件数量为常数级（每通道状态数组 16 项，不随事件数增长的结构），`renderBlock` 每采样点额外开销与 `kMidiChannelCount` 成线性（16 次平滑步）；60 秒 8 轨 1000 音符工程离线渲染仍在 5 秒内（沿用 v0.3.0 预算）。
+- NFR-6 错误处理：非法控制事件值在 `buildRenderSnapshot` 抛 `std::invalid_argument`；`prepare` 失败保留原有行为（现有约定）。
+
+## 约束与假设
+
+- 控制事件是通道级（0..15），跨轨道共享状态：同一通道的轨道都受该通道的 CC7/CC11/CC64/Pitch Bend 影响；`muted` 轨道的控制事件仍影响同通道的 audible 轨道（与旧仓库 D-018 一致）；轨道级 gain/pan 与通道增益相乘。
+- 音符 channel 取 `Note.channel`（v2 模型中每条音符都带 channel，默认 0；`add_notes` 省略时取所属 Track 的 `channel`）。
+- Pitch Bend 范围固定 ±2 半音（无 per-track/全局范围配置）。
+- 踏板不做半踏板（value >= 64 即按下）。
+- 总帧数规则见 FR-5；无 CC64 时与 v0.3.0 相同。
+- 不改 `Project`/JSON/命令/CLI/合成器参数；Program Change/Pressure/SysEx 按非目标处理；panic 控制器不在本版本。

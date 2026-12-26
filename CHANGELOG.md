@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `engine`：`buildRenderSnapshot` 展开四类控制事件（`render_snapshot.cpp`）：进入 clip 窗口的 CC7/CC11/CC64 → `RenderEventKind::ControlChange`（`controller` 为 CC 编号）、PitchBend → `RenderEventKind::PitchBend`（`controller` 为 0），`value` 为控制值、`channel` 为事件通道、音符字段为 0；其他控制事件仍不展开也不校验；四类事件在窗口判断前校验 `tick`/绝对 tick 上限（`kMaxTick`）、`channel` 0..15、CC `value` 0..127、PitchBend `value` 0..16383（`std::invalid_argument`，消息 `render snapshot: control event ...`）；事件排序改 `std::stable_sort`（同 tick 同 kind 保持 `controlEvents` 数组顺序）；`endTick` 含展开的控制事件。
+
+- `tests`：新增 `tests/engine/render_snapshot_control_test.cpp`（展开字段、忽略类型、窗口、校验、同 tick/跨 clip 顺序、`endTick` 与 `ClickTrack` 拍点范围、无控制事件回归）；`render_snapshot_test.cpp` 两条控制事件用例按新语义更新。
+
 ## v0.5.0 - 2026-12-26
 
 ### Added

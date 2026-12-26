@@ -89,4 +89,4 @@
 - v0.4.0 已完成（2026-12-25）：阶段 2 实时播放（`platform` `AudioDevice` 与 Windows WASAPI 共享模式后端、`Renderer` 实时扩展、`ClickTrack` 节拍器、`PlaybackSession` 走带/流式渲染/循环与快照切换、CLI `play`、330 个测试）。
 - v0.5.0 已完成（2026-12-26）：阶段 3 命令/查询入口完善（查询请求文件 `daw.query` 与 `QueryJson::run`、CLI `query`/`automation`、`daw_cli session` 交互式编辑/查询/播放、gateway 边界预留、369 个测试）。
 - v0.6.0 已完成（2026-12-27）：阶段 4 MIDI 语义补全（`buildRenderSnapshot` 展开 CC7/CC11/CC64 与 Pitch Bend 并改为稳定排序；`Renderer` 通道增益（CC7/CC11，5ms 平滑）、CC64 延音踏板与总帧数规则（`hasRelease`/`lastRelease`、未抬起兜底合成事件）、Pitch Bend（±2 半音、分母 8192）；`locate`/快照切换恢复每通道状态；Program Change/Pressure 不消费、SysEx 不进模型；442 个测试、验收套件 2288 检查 0 失败）。
-- 下一阶段：阶段 5 编辑增强（范围见第 4 节阶段 5：量化/吸附、clip 切分/合并/循环、轨道分组/总线、marker、撤销栈上限；详细需求与设计待立项确认）。
+- 下一阶段：阶段 5 编辑增强（范围见第 4 节阶段 5：量化/吸附、clip 切分/合并/循环、轨道分组/总线、marker、撤销栈上限；需求与设计文档在立项时新增 `docs/requirements.md` 与 `docs/data-models.md` 对应节）。

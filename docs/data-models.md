@@ -1448,11 +1448,11 @@ stdout（12 行，按输入逐条对应）：
 - `sustained` 是 `Voice` 的一个布尔字段（`active && !releasing` 时被 NoteOff 标记）：表示该 voice 的 NoteOff 已到但被踏板延住。
 - 通道状态**跨轨道共享**：同一通道上的所有轨道（含 muted 轨道产生的控制事件）都改同一个通道状态；`muted` 轨道的控制事件仍影响同通道的 audible 轨道。
 - `prepare` 重置：`pedalDown = false`、`bendRatio = 1.0`、`volume = expression = channelGainTarget = channelGain = 1.0`、所有 voice 清除（含 `sustained`）。
-- `Renderer::Impl::ScheduledEvent` 新增 `controller`（int，默认 0）与 `value`（int，默认 0）字段（9.3）；`prepare` 把 `NoteOn`/`NoteOff`/`ControlChange`/`PitchBend` 都放进 `scheduled_`，对每个事件校验：`trackIndex < snapshot_.tracks.size()`、`channel` 0..15、`kind == ControlChange` 时 `controller ∈ {7, 11, 64}` 且 `value` 0..127、`kind == PitchBend` 时 `value` 0..16383；非法抛 `std::invalid_argument`（防御手工构造的 `RenderSnapshot`；与现有 `RenderConfig` 校验同风格）。`scheduled_` 的 `stable_sort` 只以 `sample` 为键（同 sample 保持快照 `events` 的 `tick`→`kind`→`noteInstance` 顺序，即 12.1 的顺序）。 防御边界：手工构造的 `RenderSnapshot` 若 `events` 未按 12.1 顺序排序，`prepare` 不做重排（`stable_sort` 只按 `sample`）；`prepare` 只校验字段范围（见前句）。`buildRenderSnapshot` 的输出总是已按 12.1 排序。
+- `Renderer::Impl::ScheduledEvent` 新增 `controller`（int，默认 0）与 `value`（int，默认 0）字段（9.3）；`prepare` 把 `NoteOn`/`NoteOff`/`ControlChange`/`PitchBend` 都放进 `scheduled_`，对每个事件校验：`trackIndex < snapshot_.tracks.size()`、`channel` 0..15、`kind == ControlChange` 时 `controller ∈ {7, 11, 64}` 且 `value` 0..127、`kind == PitchBend` 时 `value` 0..16383；非法抛 `std::invalid_argument`（防御手工构造的 `RenderSnapshot`；与现有 `RenderConfig` 校验同风格）。`scheduled_` 的 `stable_sort` 只以 `sample` 为键（同 sample 保持快照 `events` 的 `tick`→`kind`→`noteInstance` 顺序，即 12.1 的顺序）。防御边界：手工构造的 `RenderSnapshot` 若 `events` 未按 12.1 顺序排序，`prepare` 不做重排（`stable_sort` 只按 `sample`）；`prepare` 只校验字段范围（见前句）。`buildRenderSnapshot` 的输出总是已按 12.1 排序。
 
 ### 12.3 事件处理（`renderBlock` 逐采样点）
 
-每个采样点按 9.5 的顺序处理 `sample == s` 的事件（9.5 的 `NoteOff` → `NoteOn` 扩展为 `RenderEventKind` 数值顺序：`ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`）：
+每个采样点处理 `sample == s` 的事件，顺序为 `scheduled_` 顺序（= 快照 `events` 顺序：`tick` 升序；同 `tick` 按 `kind` 数值升序 `ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`；同 `tick` 同 `kind` 按 `noteInstance` 与插入顺序）。**注意**：不同 `tick` 的事件可能因 `framesForTick` 取整而落在同一 `sample`，此时按 `tick` 先后处理，不按 `kind` 重排。
 
 - `ControlChange`：
   - `controller == 7`：`volume[ch] = value / 127.0`；`channelGainTarget[ch] = volume[ch] × expression[ch]`。
@@ -1466,13 +1466,13 @@ stdout（12 行，按输入逐条对应）：
 - 混音：`voiceSample × trackLeft × channelGain[voice.channel]`（右声道同；`channelGain` 为 `double`）；`audible == false` 轨道贡献 0；求和顺序不变（voice 池下标升序、轨道 `trackIndex` 升序）。
 - 相位：每采样点 `phase += phaseIncrement × bendRatio[voice.channel]`（所有 voice 每采样点乘其通道的 `bendRatio`；`bendRatio == 1.0` 时与 9.5 的 `phase += phaseIncrement` 逐位一致，`x × 1.0` 对有限浮点数精确）。
 - **兜底：踏板一直未抬起**。分两遍（都在 `prepare`，控制线程）：
-  1. **扫描遍**：对尚未加入合成事件的 `scheduled_`，按与 12.4 相同的初值（每通道 `pedalDown[ch] = false`、每轨每通道 `held[t][ch] = false`）和逐事件规则（同 sample 按 `kind` 数值顺序）遍历一遍；结束时对每个满足「`pedalDown[ch]` 仍为 true 且存在某轨道 `t` 使 `held[t][ch]` 为 true」的通道 `ch`，向 `scheduled_` 追加一条**合成** `ControlChange(controller 64, value 0, channel ch, trackIndex 0, sample = projectEndSample)`（`projectEndSample` = 所有 `NoteOff` 的 sample 最大值；无 `NoteOff` 时为 0；此时没有 `held`，不会追加任何合成事件），然后对 `scheduled_` 重新 `stable_sort`（同 12.2，以 `sample` 为唯一键）。
+  1. **扫描遍**：对尚未加入合成事件的 `scheduled_`，按与 12.4 相同的初值（每通道 `pedalDown[ch] = false`、每轨每通道 `held[t][ch] = false`）和逐事件规则（按 `scheduled_` 顺序：同 sample 保持快照 `events` 顺序，即 `tick` 升序、同 tick 按 `kind` 数值顺序）遍历一遍；结束时对每个满足「`pedalDown[ch]` 仍为 true 且存在某轨道 `t` 使 `held[t][ch]` 为 true」的通道 `ch`，向 `scheduled_` 追加一条**合成** `ControlChange(controller 64, value 0, channel ch, trackIndex 0, sample = projectEndSample)`（`projectEndSample` = 所有 `NoteOff` 的 sample 最大值；无 `NoteOff` 时为 0；此时没有 `held`，不会追加任何合成事件），然后对 `scheduled_` 重新 `stable_sort`（同 12.2，以 `sample` 为唯一键）。
   2. **正式遍历**：12.4 在含合成事件的 `scheduled_` 上遍历一遍计算 `hasRelease`/`lastRelease`/`totalFrames`。
   合成事件只存在于 `scheduled_`，**不进入 `snapshot.events`**（不改快照）；`renderBlock` 走正常的「CC64 抬起 → 释放 sustained voice」路径，`locate` 的点表（12.5）也包含它。因此「踏板未抬起」的渲染结果 = 「在 `projectEndSample` 视为抬起」的结果（从该 sample 起按 `releaseSamples` 释放）。
 
 ### 12.4 延音与总帧数
 
-`prepare`（控制线程）在 `scheduled_` 构建完成（含 12.3 的兜底合成事件）后按采样位置顺序（同 sample 按 `kind` 数值顺序，与 `scheduled_` 排序一致）遍历一遍，计算：
+`prepare`（控制线程）在 `scheduled_` 构建完成（含 12.3 的兜底合成事件）后按 `scheduled_` 顺序（即 `sample` 升序；同 `sample` 保持快照 `events` 顺序 = `tick` 升序，同 `tick` 按 `kind` 数值顺序、同 `tick` 同 `kind` 按插入顺序）遍历一遍，计算：
 
 1. 每轨布尔量 `hasRelease[t]`（初值 false）与 `lastRelease[t]`（初值 0）；每通道 `pedalDown[ch]`（初值 false）；每轨每通道 `held[t][ch]`（初值 false）。
 2. 对每个事件（`event.sample` 记作 `s`）：
@@ -1506,7 +1506,7 @@ stdout（12 行，按输入逐条对应）：
 
 - 通道状态与轨道无关：`Track.channel` 只用于命令层给新音符默认通道（`add_notes` 省略 channel 时取它）；音符已带 `Note.channel`，控制事件已带 `ControlEvent.channel`；渲染按事件自身的 `channel`。
 - 轨道静态 `gain`/`pan`、automation、`audible` 与通道增益相乘（顺序：voice → 轨道 gain/pan → 通道增益），`audible == false` 时轨道贡献 0，但该轨道的控制事件仍改通道状态。
-- 同一 sample 内事件顺序：`ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`（`RenderEventKind` 数值顺序已固定，12.1 稳定排序保证快照与 `scheduled_` 都按此顺序）；因此同 sample 的 CC64 抬起先于 NoteOff 处理（NoteOff 时 `pedalDown` 已是 false，不被延音）。
+- 同一 sample 内事件顺序：按 `scheduled_` 顺序（= 快照 `events` 顺序）= `tick` 升序，同 `tick` 按 `kind` 数值顺序 `ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`（12.1 稳定排序保证同 tick 同 kind 保持插入顺序）。因此**同 tick** 的 CC64 抬起先于 NoteOff 处理（NoteOff 时 `pedalDown` 已是 false，不被延音）；若 CC64 与 NoteOff 的 `tick` 不同但被取整到同一 sample，则按 `tick` 先后处理（CC64 的 tick 较晚时 NoteOff 先处理并被此时按下的踏板延音）。
 - 确定性：所有通道状态按 0..15 下标固定顺序更新；`renderBlock` 内无分配/加锁/IO/异常。
 
 ### 12.7 例子
@@ -1525,7 +1525,7 @@ stdout（12 行，按输入逐条对应）：
 3. 通道增益 = `(CC7 / 127.0) × (CC11 / 127.0)`，5ms 一阶平滑（`gainSmoothing = 1 − exp(−1 / (0.005 × sampleRate))`，每采样点 `channelGain += gainSmoothing × (target − channelGain)`）；`locate(f)` 直接把 `channelGain` 设为 `channelGainTarget`（不重建平滑历史；平滑过渡期间 `locate` 后与离线切片不逐样本一致，这是有意的）。
 4. 踏板阈值 `>= 64` 为按下；不做半踏板；踏板未抬起时由 `prepare` 在 `scheduled_` 末尾追加合成 `ControlChange(64, 0)`（`sample = projectEndSample`，不入快照）兜底，渲染与总帧数两条路径一致。
 5. Pitch Bend 固定 ±2 半音，公式 `ratio = 2^(((value − 8192) / 8192) × 2 / 12)`（分母 8192；`value = 16383` 时为 `2^(0.999877…×2/12) ≈ 1.1224462`，不是恰好 `2^(2/12)`；中心 8192 → 1.0）；相位逐采样点乘 `bendRatio`。
-6. 同 sample 事件顺序 `ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`（沿用 9.2 枚举数值顺序）；`buildRenderSnapshot` 排序改为稳定排序保证同 tick 同 kind 控制事件保持插入顺序。
+6. 同 tick 事件顺序 `ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`（沿用 9.2 枚举数值顺序）；`buildRenderSnapshot` 排序改为稳定排序保证同 tick 同 kind 控制事件保持插入顺序；`prepare` 的 `scheduled_` 只按 `sample` 稳定排序，所以同 sample 的事件按快照 `events` 顺序（`tick` 升序、同 tick 按 `kind`）处理；不同 `tick` 折叠到同一 sample 时按 `tick` 先后。
 7. 总帧数按 12.4 的 `hasRelease[t]`/`lastRelease[t]` 规则（显式布尔量，不用 0 哨兵）；无 CC64 时与 v0.3.0 一致。
 8. `endTick` 扩大（含控制事件）只影响 `ClickTrack` 的拍点范围与数量（可能因拍点数超过 `kMaxClicks` 使 `ClickTrack::prepare` 抛错），不影响 `totalFrames` 与循环终点；不含控制事件的工程输出与 v0.5.0 逐字节一致，含控制事件的工程按新语义输出（预期语义变化）。
 9. 不改 `Project`/`ControlEvent` 模型、工程 JSON v2、命令 JSON、命令集、CLI、合成器参数（`SynthPreset` 字段不变）；`ScheduledEvent`（`Renderer` 内部）新增 `controller`/`value` 字段；`Renderer::prepare` 校验进入 `scheduled_` 的所有事件（`trackIndex`、`channel`、`controller`、`value`）。

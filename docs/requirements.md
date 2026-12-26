@@ -814,7 +814,7 @@
 
 # 需求文档：MIDI 语义补全（v0.6.0）
 
-- 状态：草案（2026-12-26 第 2 稿，待评审确认后冻结；实现以此为准，变更需先改文档并说明原因）
+- 状态：草案（2026-12-26 第 4 稿，待评审确认后冻结；实现以此为准，变更需先改文档并说明原因）
 - 日期：2026-12-26
 - 设计依据：`docs/decisions/0005-midi-semantics-decisions.md`、`docs/data-models.md` 第 12 节。
 
@@ -833,7 +833,7 @@
   - CC7 与 CC11：`volume`/`expression` 目标 = `value / 127.0`（浮点），通道增益 = `volume × expression`，5 毫秒一阶平滑（`gainSmoothing = 1 − exp(−1 / (0.005 × sampleRate))`，每采样点 `channelGain += gainSmoothing × (target − channelGain)`）；voice 混音时乘通道增益。
   - CC64：`value >= 64` 为按下；NoteOff 时踏板按下则 voice 标记 `sustained` 不进入释放；踏板抬起时释放该通道所有 `sustained` voice；踏板一直未抬起时由 `prepare` 在 `scheduled_` 末尾追加合成的 CC64=0（`sample = 工程最后一个 NoteOff 的 sample`，不入快照）兜底。
   - Pitch Bend：`bendRatio = 2^(((value − 8192) / 8192) × 2 / 12)`（中心 8192 → 1.0，范围约 ±2 半音；分母 8192），立即生效；每采样点 `phase += phaseIncrement × bendRatio[voice.channel]`。
-  - 同一 sample 内的事件顺序：`ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`（沿用 `RenderEventKind` 数值顺序）；同一 sample 的多条 `ControlChange` 逐条处理。
+  - 同一 sample 内的事件顺序：按 `scheduled_` 顺序（= 快照 `events` 顺序）= `tick` 升序，同 `tick` 按 `kind` 数值顺序 `ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`；同 `tick` 同 `kind` 保持插入顺序；不同 `tick` 的事件被取整折叠到同一 sample 时按 `tick` 先后处理（不按 `kind` 重排）。同一 sample 的多条 `ControlChange` 按 `scheduled_` 顺序逐条处理（不合并）。
   - 总帧数：按 `docs/data-models.md` 12.4 的 `hasRelease[t]`/`lastRelease[t]` 规则（显式布尔量，不用 0 哨兵）；无 CC64 时与 v0.3.0 相同。
   - `Renderer::Impl::ScheduledEvent` 新增 `controller`/`value` 字段；`prepare` 把 `ControlChange`/`PitchBend` 也放入 `scheduled_`，并对进入 `scheduled_` 的所有事件校验 `trackIndex`、`channel`、`controller`、`value`（非法抛 `std::invalid_argument`，防止手工构造的 `RenderSnapshot` 越界）。
   - `locate(frame)` 与快照切换：按定位点之前（**严格小于** `frame`）的控制事件恢复每通道状态（`channelGain` 直接置为目标值，不做平滑历史重建）；仍清空 voice、不追音。
@@ -904,7 +904,7 @@
 - 同一通道多个音：踏板按下时多个 NoteOff 都被延音，抬起时全部释放。
 - `locate` 到踏板按下之后、抬起之前的某帧：踏板状态恢复为按下（后续 NoteOff 仍被延音）；`locate` 到恰好是 CC64 事件的 sample：该事件尚未恢复进状态。
 - 非延音的 NoteOff（踏板未按下）行为与 v0.3.0 一致（回归）。
-- 同一 sample 上 CC64 抬起 + NoteOff：先处理 CC64（`pedalDown` 变 false）再处理 NoteOff → NoteOff 不被延音。
+- 同一 tick 的 CC64 抬起 + NoteOff：先处理 CC64（`pedalDown` 变 false）再处理 NoteOff → NoteOff 不被延音。
 
 ### FR-4 `Renderer` 消费 Pitch Bend
 
@@ -922,19 +922,19 @@
 
 ### FR-5 总帧数与事件顺序
 
-- 总帧数规则（按 `docs/data-models.md` 12.4，规则一致，细节以 12.4 为准）：`prepare` 在 `scheduled_`（含 12.3 兜底合成事件）构建完后遍历：每轨 `hasRelease[t]` 初值 false、`lastRelease[t]` 初值 0；每通道 `pedalDown[ch]` 初值 false；每轨每通道 `held[t][ch]` 初值 false。按 `scheduled_` 顺序（同 sample 按 `kind` 数值顺序）：
+- 总帧数规则（按 `docs/data-models.md` 12.4，规则一致，细节以 12.4 为准）：`prepare` 在 `scheduled_`（含 12.3 兜底合成事件）构建完后遍历：每轨 `hasRelease[t]` 初值 false、`lastRelease[t]` 初值 0；每通道 `pedalDown[ch]` 初值 false；每轨每通道 `held[t][ch]` 初值 false。按 `scheduled_` 顺序（`sample` 升序；同 `sample` 保持快照 `events` 顺序 = `tick` 升序，同 `tick` 按 `kind` 数值顺序、同 `tick` 同 `kind` 按插入顺序）：
   - CC64：`down = value >= 64`；若 `!down && pedalDown[ch]`：对所有轨道 `t`，若 `held[t][ch]` → `lastRelease[t] = max(lastRelease[t], sample)`、`hasRelease[t] = true`、`held[t][ch] = false`；然后 `pedalDown[ch] = down`。
   - `NoteOff`（轨道 `t`、通道 `ch`）：若 `pedalDown[ch]` → `held[t][ch] = true`（保守上界，不要求匹配到 voice）；否则 `lastRelease[t] = max(lastRelease[t], sample)`、`hasRelease[t] = true`。
   - `totalFrames = max over t with hasRelease[t] of (lastRelease[t] + trackParams[t].releaseSamples)`；无任何 NoteOff 且无 held → 0。**`hasRelease[t]` 是显式布尔量，不用 `lastRelease[t] == 0` 做哨兵**（避免 NoteOff 恰在 sample 0 时被误判）。
-- 事件处理顺序（同一 sample）：按 `RenderEventKind` 数值顺序 `ControlChange`（0）→ `PitchBend`（1）→ `NoteOff`（2）→ `NoteOn`（3）；同一 sample 的多条 `ControlChange` 逐条处理（不合并）；`scheduled_` 的稳定排序以 `sample` 为唯一键。
-- CC64 抬起与同 sample 的 NoteOff：先处理 CC64（抬起），再处理 NoteOff → 该 NoteOff 不被这次抬起之前的按下所延音。
+- 事件处理顺序（同一 sample）：按 `scheduled_` 顺序（= 快照 `events` 顺序）= `tick` 升序，同 `tick` 按 `RenderEventKind` 数值顺序 `ControlChange`（0）→ `PitchBend`（1）→ `NoteOff`（2）→ `NoteOn`（3）；同一 sample 的多条 `ControlChange` 逐条处理（不合并）；`scheduled_` 的稳定排序以 `sample` 为唯一键（不同 `tick` 折叠到同一 sample 时按 `tick` 先后，不按 `kind` 重排）。
+- CC64 抬起与**同 tick** 的 NoteOff：先处理 CC64（抬起）再处理 NoteOff → 该 NoteOff 不被这次抬起之前的按下所延音。不同 tick 但被取整到同一 sample 时按 `tick` 先后：CC64 的 tick 较晚则 NoteOff 先处理（此时 `pedalDown` 仍是按下，NoteOff 被延音）。
 
 验收：
-- 同 sample CC64 抬起 + NoteOff：NoteOff 不被延音；同 sample CC64 按下 + NoteOff：NoteOff 被延音。
+- 同 tick 的 CC64 抬起 + NoteOff：NoteOff 不被延音；同 tick 的 CC64 按下 + NoteOff：NoteOff 被延音；不同 tick 折叠到同一 sample（`NoteOff` tick 早于 `NoteOff` 之后的 CC64 抬起 tick）时 NoteOff 被延音。
 - 总帧数：延音使 `totalFrames` 变大（= CC64 抬起 sample + `releaseSamples`，或工程最后 NoteOff sample + `releaseSamples`，取大者）；无 CC64 时与 v0.3.0 相同（回归）。
 - `NoteOff` 恰在 sample 0 的轨道（手写 `RenderSnapshot`）：`totalFrames = releaseSamples`（`hasRelease` 规则，不被 0 哨兵吞掉）。
 - block size 32/64/512 下带四类控制事件的工程输出逐样本一致；同一输入两次渲染逐字节一致。
-- 同 sample 多条 CC64 逐条处理（用（手工构造或不同 tick 折叠到同一 sample 的）`RenderSnapshot` 构造 127 → 0 → 127）：第一条 127 置 `pedalDown=true`；第二条 0 此时 `pedalDown==true` → 把所有 `held[t][ch]` 结算为 `lastRelease[t] = sample`、`hasRelease[t] = true` 并清 `held`（合法结算）；第三条 127 再置 `pedalDown=true`；最终 `pedalDown=true`，若之后无 NoteOff 则 `totalFrames` 含该 sample 的结算值。断言这一顺序结果（不合并同 sample 事件）。
+- 同 sample 多条 CC64 逐条处理（用同 tick 三条 CC64=127 → 0 → 127 的手工构造 `RenderSnapshot`——按 8.2 规范顺序同 tick 同 kind 的控制事件按 `value` 升序是 0 在前，故需要手写快照或直接改 `events` 顺序来构造此序列）：第一条 127 置 `pedalDown=true`；第二条 0 此时 `pedalDown==true` → 把所有 `held[t][ch]` 结算为 `lastRelease[t] = sample`、`hasRelease[t] = true` 并清 `held`（合法结算）；第三条 127 再置 `pedalDown=true`；最终 `pedalDown=true`，若之后无 NoteOff 则 `totalFrames` 含该 sample 的结算值。断言这一顺序结果（不合并同 sample 事件）。
 
 ### FR-6 兼容性与回归
 
@@ -948,7 +948,7 @@
 验收：
 - `ctest --preset dev` 全绿；除上述两条外，既有全部测试断言未修改并通过。
 - 新增 2 个测试文件全部通过（FR-1..FR-5 的验收条目逐条对应）。
-- 独立黑盒验收套件（`tests/acceptance/acceptance_test.cpp`，2288 检查）不更新、仍全通过（阶段 4 不扩展验收套件，沿用 NFR-3）。套件中唯一带控制事件且被 `render` 的夹具是 `kMigrationV1`：其 CC7（channel 2、绝对 tick 1200 → sample 28800）展开后晚于同通道 Bass 音符的释放结束（sample 26400），对 WAV 与 `totalFrames`（45600）无影响；其余渲染夹具的 `controlEvents` 为空。
+- 独立黑盒验收套件（`tests/acceptance/acceptance_test.cpp`，2288 检查）不更新、仍全通过（阶段 4 不扩展验收套件，沿用 NFR-3）。套件中唯一带可展开控制事件且被 `render` 的夹具是 `kMigrationV1`：其 CC7（channel 2；迁移后 Piano clip `startTick` 960 + 相对 tick 1200 = 绝对 tick 2160 → sample 48000）展开后晚于同通道 Bass 音符的释放结束（NoteOff tick 960 → sample 24000 + 2400 = 26400），也晚于 Piano 的释放结束（45600），对 WAV 与 `totalFrames`（45600）无影响；其余渲染夹具的 `controlEvents` 为空。`tests/cli_test.cpp` 的 `cliRenderIsByteDeterministic` 用 `makeProject()`（含 CC7 number 7 value 100 于 tick 0，clip `[0, 480)`、音符到 tick 360）：v0.6.0 下该 CC7 被展开、只影响通道增益（帧数仍 11400、WAV 头不变），`render` 的确定性/摘要断言不变；`cliRenderWritesWavAndPrintsSummary` 用 `makeRenderExampleProject()`（无控制事件）不变。
 
 ## 非功能需求
 

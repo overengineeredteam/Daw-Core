@@ -48,9 +48,9 @@
 
 ## 决策 6：事件顺序沿用枚举数值；总帧数按 `lastRelease` 规则
 
-- 同一 sample 的处理顺序：`ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`（`RenderEventKind` 数值 0..3 已定义）。
+- 同一 **tick** 的处理顺序：`ControlChange` → `PitchBend` → `NoteOff` → `NoteOn`（`RenderEventKind` 数值 0..3 已定义）；`prepare` 的 `scheduled_` 只按 `sample` 稳定排序，所以同一 sample 内保持快照 `events` 顺序（`tick` 升序、同 tick 按 kind）；不同 tick 的事件被取整折叠到同一 sample 时按 tick 先后处理。
 - 总帧数：按 12.4 的 `hasRelease[t]`/`lastRelease[t]` 规则：NoteOff 若被踏板延音不更新 `lastRelease`/`hasRelease`；踏板抬起时更新该轨 `lastRelease`/`hasRelease`；踏板未抬起时由 `prepare` 追加合成 `ControlChange(64, 0)`（`sample = 工程最后一个 NoteOff 的 sample`，不入快照）兜底，渲染与总帧数都走同一路径；`totalFrames = max over t with hasRelease[t] of (lastRelease[t] + releaseSamples)`；没有任何 NoteOff 的工程为 0。显式布尔量 `hasRelease` 不用 0 哨兵（避免 NoteOff 恰在 sample 0 时被误判）。
-- 理由：同 sample 顺序是 v0.2.0 建模时就固定的；把 CC64 抬起排在 NoteOff 前，使「同 sample 的 CC64 抬起 + NoteOff」不再被延音，行为可预测；`lastRelease` 规则在无 CC64 时退化为 v0.3.0 的「最后 NoteOff + releaseSamples」。`prepare` 的兜底合成事件使渲染（12.3）与总帧数（12.4）两条路径一致，不出现「总帧数按释放算、渲染却硬截断」的差异。
+- 理由：同 tick 顺序是 v0.2.0 建模时就固定的；把 CC64 抬起排在 NoteOff 前，使「同 tick 的 CC64 抬起 + NoteOff」不再被延音，行为可预测；`lastRelease` 规则在无 CC64 时退化为 v0.3.0 的「最后 NoteOff + releaseSamples」。`prepare` 的兜底合成事件使渲染（12.3）与总帧数（12.4）两条路径一致，不出现「总帧数按释放算、渲染却硬截断」的差异。
 - 被否方案：改变事件排序让 NoteOn 先于控制事件（破坏既有排序与测试）；把踏板延音的释放点算在「工程最后事件」而不是抬起 sample（总帧数偏长）；在 `renderBlock` 里每采样点判断兜底而不在 `prepare` 生成合成事件（渲染与 `locate` 点表两处要各自实现同一逻辑，易错）。
 
 ## 决策 7：不改模型/JSON/命令/CLI/合成器参数；SysEx 仍不进入模型

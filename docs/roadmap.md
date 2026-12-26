@@ -1,6 +1,6 @@
 # Daw-Core 路线图与仓库范围
 
-- 状态：已确认（2026-12-23 冻结；2026-12-26 更新：v0.5.0 已发布、阶段 4 MIDI 语义补全设计草案，当前状态见第 6 节）
+- 状态：已确认（2026-12-23 冻结；2026-12-26 更新：v0.5.0 已发布、阶段 4 MIDI 语义补全设计冻结，当前状态见第 6 节）
 - 说明：本文档定义 `daw-core` 仓库的边界、整体功能范围与分阶段路线。单版本的可验收需求写入 `docs/requirements.md`。
 
 ## 1. 定位与边界
@@ -88,4 +88,4 @@
 - v0.3.0 已完成（2026-12-25）：阶段 1 离线引擎（`engine` 渲染快照、`Renderer` 调度/合成/混音/automation、`io::WavWriter`、CLI `render`、验收套件 2288 检查 0 失败）。
 - v0.4.0 已完成（2026-12-25）：阶段 2 实时播放（`platform` `AudioDevice` 与 Windows WASAPI 共享模式后端、`Renderer` 实时扩展、`ClickTrack` 节拍器、`PlaybackSession` 走带/流式渲染/循环与快照切换、CLI `play`、330 个测试）。
 - v0.5.0 已完成（2026-12-26）：阶段 3 命令/查询入口完善（查询请求文件 `daw.query` 与 `QueryJson::run`、CLI `query`/`automation`、`daw_cli session` 交互式编辑/查询/播放、gateway 边界预留、369 个测试）。
-- 下一阶段：阶段 4 MIDI 语义补全（v0.6.0，设计文档见 `docs/requirements.md` v0.6.0 节、`docs/data-models.md` 第 12 节、`docs/decisions/0005-midi-semantics-decisions.md`；需求、数据模型与决策为草案，待冻结）。
+- 下一阶段：阶段 4 MIDI 语义补全（v0.6.0，设计文档见 `docs/requirements.md` v0.6.0 节、`docs/data-models.md` 第 12 节、`docs/decisions/0005-midi-semantics-decisions.md`；需求、数据模型与决策均已冻结）。

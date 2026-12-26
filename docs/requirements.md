@@ -1,6 +1,6 @@
 # 需求文档
 
-本文档按版本分节：v0.1.0（已发布）；v0.2.0（模型地基，已实现，2026-12-24 发布）；v0.3.0（离线引擎，已实现，2026-12-25 发布）；v0.4.0（实时播放，已实现，2026-12-25 发布）；v0.5.0（命令/查询入口完善，已实现，2026-12-26 发布）；v0.6.0（MIDI 语义补全，设计草案，2026-12-26）。
+本文档按版本分节：v0.1.0（已发布）；v0.2.0（模型地基，已实现，2026-12-24 发布）；v0.3.0（离线引擎，已实现，2026-12-25 发布）；v0.4.0（实时播放，已实现，2026-12-25 发布）；v0.5.0（命令/查询入口完善，已实现，2026-12-26 发布）；v0.6.0（MIDI 语义补全，设计已冻结，2026-12-26）。
 
 # v0.1.0：MIDI ↔ JSON 双向转换
 
@@ -814,7 +814,7 @@
 
 # 需求文档：MIDI 语义补全（v0.6.0）
 
-- 状态：草案（2026-12-26 第 4 稿，待评审确认后冻结；实现以此为准，变更需先改文档并说明原因）
+- 状态：已确认（2026-12-26 冻结；实现以此为准，变更需先改文档并说明原因）
 - 日期：2026-12-26
 - 设计依据：`docs/decisions/0005-midi-semantics-decisions.md`、`docs/data-models.md` 第 12 节。
 
@@ -949,7 +949,7 @@
 验收：
 - `ctest --preset dev` 全绿；除上述两条外，既有全部测试断言未修改并通过。
 - 新增 2 个测试文件全部通过（FR-1..FR-5 的验收条目逐条对应）。
-- 独立黑盒验收套件（`tests/acceptance/acceptance_test.cpp`，2288 检查）不更新、仍全通过（阶段 4 不扩展验收套件，沿用 NFR-3）。套件中唯一带可展开控制事件且被 `render` 的夹具是 `kMigrationV1`：其 CC7（channel 2；迁移后 Piano clip `startTick` 960 + 相对 tick 1200 = 绝对 tick 2160 → sample 48000）展开后晚于同通道 Bass 音符的释放结束（NoteOff tick 960 → sample 24000 + 2400 = 26400），也晚于 Piano 的释放结束（45600），对 WAV 与 `totalFrames`（45600）无影响；其余渲染夹具的 `controlEvents` 为空。`tests/cli_test.cpp` 的 `cliRenderIsByteDeterministic` 用 `makeProject()`（含 CC7 number 7 value 100 于 tick 0，clip `[0, 480)`、音符到 tick 360）：v0.6.0 下该 CC7 被展开、只影响通道增益（帧数仍 11400、WAV 头不变），`render` 的确定性/摘要断言不变；`cliRenderWritesWavAndPrintsSummary` 用 `makeRenderExampleProject()`（无控制事件）不变。
+- 独立黑盒验收套件（`tests/acceptance/acceptance_test.cpp`，2288 检查）不更新、仍全通过（阶段 4 不扩展验收套件，沿用 NFR-3）。套件中唯一带可展开控制事件且被 `render` 的夹具是 `kMigrationV1`：其 CC7（channel 2；v1 原始 tick 1200，迁移后相对 tick 240，Piano clip `startTick` 960 + 240 = 绝对 tick 1200 → sample 28800）展开后晚于同通道 Bass 音符的释放结束（NoteOff tick 960 → sample 24000 + 2400 = 26400），也晚于 Piano 的释放结束（45600），对 WAV 与 `totalFrames`（45600）无影响；其余渲染夹具的 `controlEvents` 为空。`tests/cli_test.cpp` 的 `cliRenderIsByteDeterministic` 用 `makeProject()`（含 CC7 number 7 value 100 于 tick 0，clip `[0, 480)`、音符到 tick 360）：v0.6.0 下该 CC7 被展开、只影响通道增益（帧数仍 11400、WAV 头不变），`render` 的确定性/摘要断言不变；`cliRenderWritesWavAndPrintsSummary` 用 `makeRenderExampleProject()`（无控制事件）不变。
 
 ## 非功能需求
 

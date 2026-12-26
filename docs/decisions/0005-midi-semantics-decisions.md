@@ -1,6 +1,6 @@
 # ADR-0005：MIDI 语义补全（v0.6.0）的关键决策
 
-- 状态：草案（2026-12-26 初稿，待评审确认后冻结）
+- 状态：已确认（2026-12-26 冻结）
 - 背景：`docs/roadmap.md` 第 4 阶段（v0.6.0 MIDI 语义补全）要补齐引擎对控制事件的消费；数据模型见 `docs/data-models.md` 第 12 节。模型（v0.2.0）已存储全部 5 种控制事件（`control_change`、`pitch_bend`、`program_change`、`poly_pressure`、`channel_pressure`），v0.3.0 明确引擎不消费（ADR-0002 决策 3），`RenderEventKind::ControlChange`/`PitchBend` 与 `controller`/`value` 字段已预留。
 
 ## 决策 1：只消费 CC7、CC11、CC64、Pitch Bend 四项；其余控制事件保持「存储但不消费」

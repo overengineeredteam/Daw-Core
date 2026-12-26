@@ -60,7 +60,7 @@
 | Q-3 | CLI `session` 编辑/查询命令：`Editor` 的 `undoDepth()`/`redoDepth()`、`runSession(Editor&, istream&, ostream&, ostream&, AudioDeviceFactory)` 入口与 `run` 装配、行协议、`batch`/`undo`/`redo`/`status`/`show`/`notes`/`controls`/`automation`/`save`/`help`/`quit` | v0.5.0 FR-4 | Q-1 | 完成 |
 | Q-4 | CLI `session` 播放命令与 gateway 预留：`play`/`stop`/`loop`/`metronome`（使用 Q-3 的 `runSession` 入口 + `FakeDevice` 工厂测试）、播放中快照切换、`docs/decisions/0004`、路线图/文档同步 | v0.5.0 FR-5, FR-6 | Q-1, Q-3 | 完成 |
 
-## v0.6.0：MIDI 语义补全（草案，待冻结）
+## v0.6.0：MIDI 语义补全（已冻结，待实现）
 
 | 编号 | 任务 | 需求 | 依赖 | 状态 |
 |---|---|---|---|---|

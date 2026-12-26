@@ -4,7 +4,7 @@
 
 ## 当前版本
 
-**v0.6.0：MIDI 语义补全**（设计草案，2026-12-26：引擎消费 CC7/CC11、CC64 延音、Pitch Bend；Program Change/Pressure 不消费、SysEx 不进模型；待实现）
+**v0.6.0：MIDI 语义补全**（设计已冻结，2026-12-26：引擎消费 CC7/CC11、CC64 延音、Pitch Bend；Program Change/Pressure 不消费、SysEx 不进模型；待实现）
 
 **v0.5.0：命令/查询入口完善**（已发布，2026-12-26：`daw.query` 与 `QueryJson::run`、CLI `query`/`automation`、`daw_cli session` 交互式会话（编辑/查询/播放命令）、gateway 边界预留）
 

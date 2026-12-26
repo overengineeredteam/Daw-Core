@@ -8,6 +8,10 @@
 
 - `tests`：新增 `tests/engine/render_snapshot_control_test.cpp`（展开字段、忽略类型、窗口、校验、同 tick/跨 clip 顺序、`endTick` 与 `ClickTrack` 拍点范围、无控制事件回归）；`render_snapshot_test.cpp` 两条控制事件用例按新语义更新。
 
+- `engine`：`Renderer` 消费 CC7/CC11（`renderer.cpp`）：`ScheduledEvent` 增加 `controller`/`value`，`prepare` 把 `ControlChange`/`PitchBend` 也放入 `scheduled_` 并校验全部事件（`trackIndex`、`channel` 0..15、`ControlChange` 的 `controller ∈ {7,11,64}` 与 `value` 0..127、`PitchBend` 的 `value` 0..16383；非法抛 `std::invalid_argument`，失败保留原有 prepared 状态）；每通道 `volume`/`expression`/`channelGainTarget`/`channelGain` 状态、5ms 一阶平滑 `gainSmoothing = 1 − exp(−1/(0.005·sampleRate))`、每采样点事件之后更新、混音乘通道增益（顺序 voice → 轨道 gain/pan → 通道增益）；通道状态跨轨道共享（muted 轨道的控制事件仍改同通道状态）；`prepare` 构建每通道 `GainPoint` 点表（同 sample 的 CC7/CC11 合并，各字段保留最后一条），`locate(frame)` 按严格小于 `position` 的最后点恢复 `volume`/`expression` 并直接置 `channelGain = channelGainTarget`（不重建平滑历史）；`controller == 64` 与 `PitchBend` 分支留待 M-3/M-4。
+
+- `tests`：新增 `tests/engine/renderer_control_test.cpp`（32 个用例：无控制事件回归、CC7/CC11 目标与组合、通道隔离、muted 轨道共享通道、平滑首步/收敛/采样率、同 sample 多条控制事件逐条处理、`locate` 各边界、快照切换恢复、`prepare` 校验与失败保留状态、block size 无关与确定性、总帧数不变）。
+
 ## v0.5.0 - 2026-12-26
 
 ### Added

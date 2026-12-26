@@ -12,6 +12,10 @@
 
 - `tests`：新增 `tests/engine/renderer_control_test.cpp`（32 个用例：无控制事件回归、CC7/CC11 目标与组合、通道隔离、muted 轨道共享通道、平滑首步/收敛/采样率、同 sample 多条控制事件逐条处理、`locate` 各边界、快照切换恢复、`prepare` 校验与失败保留状态、block size 无关与确定性、总帧数不变）。
 
+- `engine`：`Renderer` 消费 CC64 延音踏板与总帧数规则（`renderer.cpp`）：`Voice::sustained`，NoteOff 时踏板按下（`value >= 64`）则标记 `sustained` 不释放，抬起（`value < 64` 且此前按下）时释放该通道全部 `active && !releasing && sustained` voice；踏板一直未抬起时 `prepare` 在 `scheduled_` 追加每通道一条合成 `ControlChange(64, 0, sample = 最后一个 NoteOff 的 sample)` 并重新 `stable_sort`（不入快照）；`totalFrames` 改按 `hasRelease`/`lastRelease`/`held` 规则（显式布尔量、无 NoteOff 为 0）；`PedalPoint` 点表（含合成事件），`locate(frame)` 按严格小于 `position` 的最后点恢复 `pedalDown`。
+
+- `tests`：`tests/engine/renderer_control_test.cpp` 追加 17 个 CC64 用例（延音与释放、阈值 64/63、同 sample 多条 CC64 `127→0→127`、通道隔离与跨轨道共享通道、未抬起兜底、多音延音、`locate` 按下/事件 sample/抬起后/合成点、同 tick 与折叠同 sample 顺序、`hasRelease` 规则（含 sample 0 的 NoteOff、flat preset 100 帧）、block size 与确定性、无踏板回归）。
+
 ## v0.5.0 - 2026-12-26
 
 ### Added

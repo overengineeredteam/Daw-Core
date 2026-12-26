@@ -47,7 +47,8 @@ public:
     // 2 * that count floats. Returns 0 once totalFrames is reached.
     std::size_t renderBlock(std::span<float> interleaved, std::size_t frames);
 
-    // Valid after prepare(): total frames the render will produce.
+    // Valid after prepare(): total frames the render will produce. Follows the NoteOff/
+    // CC64 sustain rules of docs/data-models.md 12.4.
     std::size_t totalFrames() const;
 
     // NoteOn events dropped because all 64 voices were busy; cleared by prepare().
@@ -56,8 +57,9 @@ public:
     // Jumps the render position to min(frame, totalFrames): clears the voice pool (including
     // filter state), moves the event cursor to the first event at or after the new position,
     // resets the automation cursors and restores each channel's CC7/CC11 state from the last
-    // gain point strictly before the position (channelGain set directly to the target, no
-    // smoothing history; docs/data-models.md 12.5). No note chase, no fade. Requires
+    // gain point and its CC64 sustain state from the last pedal point strictly before the
+    // position (channelGain set directly to the target, no smoothing history;
+    // docs/data-models.md 12.5). No note chase, no fade. Requires
     // prepare(); before prepare() it is a defensive no-op. Audio thread: no allocation, no
     // throw.
     void locate(std::uint64_t frame);

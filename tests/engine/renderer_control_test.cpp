@@ -1,0 +1,1371 @@
+#include "test_framework.hpp"
+
+#include "daw/core/document.hpp"
+#include "daw/engine/playback.hpp"
+#include "daw/engine/render_snapshot.hpp"
+#include "daw/engine/renderer.hpp"
+#include "daw/engine/synth_preset.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace daw::core;
+using namespace daw::engine;
+using namespace daw::test;
+
+constexpr int kSampleRate = 48000;
+constexpr int kBlockSize = 512;
+constexpr double kPi = 3.14159265358979323846;
+
+// Constant 1.0 envelope with no release tail: the voice output is the bare sine scaled by
+// velocity, so channel-gain expectations stay independent of the envelope.
+const SynthPreset kFlatPreset{Waveform::Sine, 0.0, 0.0, 1.0, 0.0, 0.0};
+
+template <typename Fn>
+bool throwsInvalidArgument(Fn&& fn) {
+    try {
+        fn();
+    } catch (const std::invalid_argument&) {
+        return true;
+    } catch (...) {
+        return false;
+    }
+    return false;
+}
+
+void checkClose(double actual, double expected, double tolerance) {
+    if (!(std::fabs(actual - expected) <= tolerance)) {
+        throw Failure("expected " + std::to_string(expected) + ", got " +
+                      std::to_string(actual) + " (tolerance " + std::to_string(tolerance) + ")");
+    }
+}
+
+void checkVectorEquals(const std::vector<float>& actual, const std::vector<float>& expected) {
+    CHECK(actual.size() == expected.size());
+    for (std::size_t i = 0; i < actual.size(); ++i) {
+        if (actual[i] != expected[i]) {
+            throw Failure("i=" + std::to_string(i) + ": expected " +
+                          std::to_string(expected[i]) + ", got " + std::to_string(actual[i]));
+        }
+    }
+}
+
+RenderEvent noteEvent(Tick tick, RenderEventKind kind, std::size_t trackIndex, int pitch,
+                      int velocity, std::uint32_t noteInstance) {
+    RenderEvent event;
+    event.tick = tick;
+    event.kind = kind;
+    event.trackIndex = trackIndex;
+    event.pitch = pitch;
+    event.velocity = velocity;
+    event.noteInstance = noteInstance;
+    return event;
+}
+
+RenderEvent controlEvent(Tick tick, std::size_t trackIndex, int channel, int controller,
+                         int value) {
+    RenderEvent event;
+    event.tick = tick;
+    event.kind = RenderEventKind::ControlChange;
+    event.trackIndex = trackIndex;
+    event.channel = channel;
+    event.controller = controller;
+    event.value = value;
+    return event;
+}
+
+RenderEvent bendEvent(Tick tick, std::size_t trackIndex, int channel, int value) {
+    RenderEvent event;
+    event.tick = tick;
+    event.kind = RenderEventKind::PitchBend;
+    event.trackIndex = trackIndex;
+    event.channel = channel;
+    event.value = value;
+    return event;
+}
+
+RenderTrack makeTrack(double gain = 1.0, double pan = 0.0, bool audible = true,
+                      SynthPreset preset = kFlatPreset) {
+    RenderTrack track;
+    track.gain = gain;
+    track.pan = pan;
+    track.audible = audible;
+    track.preset = preset;
+    return track;
+}
+
+RenderSnapshot makeSnapshot(std::vector<RenderTrack> tracks, std::vector<RenderEvent> events,
+                            std::vector<TempoEvent> tempoMap = {{0, 500000}}) {
+    RenderSnapshot snapshot;
+    snapshot.tempoMap = std::move(tempoMap);
+    snapshot.tracks = std::move(tracks);
+    snapshot.events = std::move(events);
+    return snapshot;
+}
+
+RenderSnapshot singleTrackSnapshot(std::vector<RenderEvent> events,
+                                   SynthPreset preset = kFlatPreset) {
+    return makeSnapshot({makeTrack(1.0, 0.0, true, preset)}, std::move(events));
+}
+
+// One note on channel `channel` (track 0, pitch 60, velocity 127) from sample 0 to the
+// NoteOff at `noteOffTick`, plus any extra control events.
+RenderSnapshot notedSnapshot(int channel, std::vector<RenderEvent> controls = {},
+                             Tick noteOffTick = 960) {
+    std::vector<RenderEvent> events = {
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(noteOffTick, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    };
+    events[0].channel = channel;
+    events[1].channel = channel;
+    for (RenderEvent& control : controls) {
+        events.push_back(control);
+    }
+    return singleTrackSnapshot(std::move(events));
+}
+
+double leftAt(const OfflineRenderResult& result, std::size_t frame) {
+    return static_cast<double>(result.interleaved[frame * 2]);
+}
+
+double rightAt(const OfflineRenderResult& result, std::size_t frame) {
+    return static_cast<double>(result.interleaved[frame * 2 + 1]);
+}
+
+double leftAt(const std::vector<float>& interleaved, std::size_t frame) {
+    return static_cast<double>(interleaved[frame * 2]);
+}
+
+double phaseIncrement(int pitch, int sampleRate) {
+    return 2.0 * kPi * 440.0 * std::exp2(static_cast<double>(pitch - 69) / 12.0) /
+           static_cast<double>(sampleRate);
+}
+
+// Output of one flat-preset sine voice: sin(localFrame * phaseIncrement) * velocity / 127 * 0.1.
+double flatVoice(std::size_t localFrame, int pitch, int velocity, int sampleRate) {
+    return std::sin(static_cast<double>(localFrame) * phaseIncrement(pitch, sampleRate)) *
+           (static_cast<double>(velocity) / 127.0 * 0.1);
+}
+
+double gainSmoothing(int sampleRate) {
+    return 1.0 - std::exp(-1.0 / (0.005 * static_cast<double>(sampleRate)));
+}
+
+// Gain after n smoothing steps from `start` toward `target`: g(0) = start + a(target - start),
+// g(n) = target + (1 - a)^n (start - target) (docs/data-models.md 12.3).
+double gainAfter(double start, double target, std::size_t steps, int sampleRate) {
+    const double oneMinusA = 1.0 - gainSmoothing(sampleRate);
+    return target + std::pow(oneMinusA, static_cast<double>(steps)) * (start - target);
+}
+
+// Frame converted from a tick at 120 BPM, PPQ 960 (one tick = 25 frames at 48 kHz).
+std::size_t frameAtTick(Tick tick, int sampleRate = kSampleRate) {
+    return static_cast<std::size_t>(tick) * 25 *
+           static_cast<std::size_t>(sampleRate) / 48000;
+}
+
+std::vector<float> drainRenderer(Renderer& renderer, std::size_t blockSize) {
+    std::vector<float> joined;
+    std::vector<float> block(blockSize * 2);
+    while (true) {
+        const std::size_t produced = renderer.renderBlock(std::span<float>(block), blockSize);
+        if (produced == 0) break;
+        joined.insert(joined.end(), block.begin(),
+                      block.begin() + static_cast<std::ptrdiff_t>(produced * 2));
+    }
+    return joined;
+}
+
+std::vector<float> renderSessionBlock(PlaybackSession& session, std::size_t frames) {
+    std::vector<float> buffer(frames * 2, 0.0f);
+    session.render(buffer.data(), frames);
+    return buffer;
+}
+
+std::vector<float> streamPlayback(PlaybackSession& session, std::size_t frames,
+                                  std::size_t callbackFrames) {
+    std::vector<float> joined;
+    for (std::size_t done = 0; done < frames;) {
+        const std::size_t count = std::min(callbackFrames, frames - done);
+        const std::vector<float> block = renderSessionBlock(session, count);
+        joined.insert(joined.end(), block.begin(), block.end());
+        done += count;
+    }
+    return joined;
+}
+
+Track makeCoreTrack(std::string id, std::string name) {
+    Track track;
+    track.id = std::move(id);
+    track.name = std::move(name);
+    track.instrument = Instrument{"builtin.synth", "default"};
+    return track;
+}
+
+}  // namespace
+
+// --- Regression: no CC7/CC11 -----------------------------------------------------------
+
+TEST_CASE(rendererControlChangeAbsentKeepsOutputByteIdentical) {
+    // A snapshot with CC64 and PitchBend only (no CC7/CC11) must keep the channel gain at
+    // 1.0: output equals the snapshot without any control events byte for byte, and equals
+    // the single flat-preset sine reference.
+    const RenderSnapshot withControls = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 69, 127, 1),
+        controlEvent(240, 0, 0, 64, 127),
+        bendEvent(480, 0, 0, 16383),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 69, 127, 1),
+    });
+    const RenderSnapshot plain = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 69, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 69, 127, 1),
+    });
+    const OfflineRenderResult a = renderOffline(withControls, {kSampleRate, kBlockSize});
+    const OfflineRenderResult b = renderOffline(plain, {kSampleRate, kBlockSize});
+    CHECK(a.frameCount == 24000);
+    CHECK(b.frameCount == 24000);
+    CHECK(a.interleaved.size() == b.interleaved.size());
+    CHECK(std::memcmp(a.interleaved.data(), b.interleaved.data(),
+                      a.interleaved.size() * sizeof(float)) == 0);
+    for (std::size_t frame = 0; frame < a.frameCount; ++frame) {
+        const double expected = flatVoice(frame, 69, 127, kSampleRate);
+        checkClose(leftAt(a, frame), expected, 1e-7);
+        checkClose(rightAt(a, frame), expected, 1e-7);
+    }
+}
+
+TEST_CASE(rendererBuiltProjectWithoutControlsMatchesStrippedSnapshot) {
+    // Built snapshot of a project whose only control events are CC64 and PitchBend (not
+    // consumed until M-3/M-4) equals the same snapshot stripped of those events, and a
+    // project without CC7/CC11 renders identically after the events are stripped.
+    Project project;
+    project.tempoMap = {{0, 500000}};
+    project.timeSignatures = {{0, 4, 4}};
+    Track coreTrack = makeCoreTrack("t1", "Track");
+    Clip clip;
+    clip.id = "c1";
+    clip.lengthTicks = 480;
+    clip.notes = {Note{"n1", 69, 127, 0, 0, 480}};
+    clip.controlEvents = {
+        ControlEvent{"e1", 120, ControlEventType::ControlChange, 0, 64, 127, 0},
+        ControlEvent{"e2", 240, ControlEventType::PitchBend, 0, 0, 16383, 0},
+    };
+    coreTrack.clips = {clip};
+    project.tracks = {coreTrack};
+    const RenderSnapshot built = buildRenderSnapshot(project);
+    CHECK(built.events.size() == 4);
+    RenderSnapshot stripped = built;
+    stripped.events.erase(
+        std::remove_if(stripped.events.begin(), stripped.events.end(),
+                       [](const RenderEvent& event) {
+                           return event.kind == RenderEventKind::ControlChange ||
+                                  event.kind == RenderEventKind::PitchBend;
+                       }),
+        stripped.events.end());
+    CHECK(stripped.events.size() == 2);
+    const OfflineRenderResult a = renderOffline(built, {kSampleRate, kBlockSize});
+    const OfflineRenderResult b = renderOffline(stripped, {kSampleRate, kBlockSize});
+    CHECK(a.frameCount == 14400);
+    CHECK(a.frameCount == b.frameCount);
+    CHECK(std::memcmp(a.interleaved.data(), b.interleaved.data(),
+                      a.interleaved.size() * sizeof(float)) == 0);
+}
+
+// --- CC7 target and convergence ---------------------------------------------------------
+
+TEST_CASE(rendererCc7TargetConvergesForAllVoicesOnChannel) {
+    const double target = 64.0 / 127.0;
+    // Two voices on channel 0 (pitches 60 and 67), CC7=64 at tick 240 -> frame 6000.
+    const RenderSnapshot snapshot = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(0, RenderEventKind::NoteOn, 0, 67, 127, 2),
+        controlEvent(240, 0, 0, 7, 64),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 67, 127, 2),
+    });
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(result.frameCount == 24000);
+    // Before the event the gain is exactly 1.0 (times 1.0 is bit-exact).
+    checkClose(leftAt(result, 5999),
+               flatVoice(5999, 60, 127, kSampleRate) + flatVoice(5999, 67, 127, kSampleRate),
+               1e-7);
+    // 6000 frames after the event (25 time constants) both voices are scaled by target.
+    const std::size_t settled = 12000;
+    checkClose(leftAt(result, settled),
+               (flatVoice(settled, 60, 127, kSampleRate) +
+                flatVoice(settled, 67, 127, kSampleRate)) *
+                   target,
+               1e-6);
+    checkClose(rightAt(result, settled), leftAt(result, settled), 1e-9);
+}
+
+TEST_CASE(rendererCc7ZeroSilencesChannel) {
+    // CC7=0 at frame 6000; the note lasts to frame 36000 so the gain has room to underflow.
+    const RenderSnapshot snapshot =
+        notedSnapshot(0, {controlEvent(240, 0, 0, 7, 0)}, 1440);
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(result.frameCount == 36000);
+    const double a = gainSmoothing(kSampleRate);
+    // The event sample itself already takes the first smoothing step: 1 - a.
+    checkClose(leftAt(result, 6000), flatVoice(6000, 60, 127, kSampleRate) * (1.0 - a), 1e-7);
+    checkClose(leftAt(result, 6001),
+               flatVoice(6001, 60, 127, kSampleRate) * (1.0 - a) * (1.0 - a), 1e-7);
+    // After ~24400 frames the gain underflows and the float output is exactly zero.
+    for (std::size_t frame = 30400; frame < result.frameCount; ++frame) {
+        CHECK(result.interleaved[frame * 2] == 0.0f);
+        CHECK(result.interleaved[frame * 2 + 1] == 0.0f);
+    }
+}
+
+TEST_CASE(rendererCc7OneTwentySevenRestoresUnityGain) {
+    // CC7=64 at frame 6000 then CC7=127 at frame 12000: the gain ramps down toward 64/127
+    // and returns to 1.0; by the note's end it is back at unity.
+    const RenderSnapshot snapshot = notedSnapshot(0, {
+        controlEvent(240, 0, 0, 7, 64),
+        controlEvent(480, 0, 0, 7, 127),
+    });
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(result.frameCount == 24000);
+    const double target = 64.0 / 127.0;
+    const double a = gainSmoothing(kSampleRate);
+    // Frame f has taken f - 6000 + 1 smoothing steps since the CC7=64 at 6000.
+    const double beforeRestore = gainAfter(1.0, target, 6000, kSampleRate);
+    checkClose(leftAt(result, 11999) / flatVoice(11999, 60, 127, kSampleRate),
+               gainAfter(1.0, target, 6000, kSampleRate), 1e-6);
+    // At frame 12000 the CC7=127 steps from the pre-restore gain: g + a(1 - g).
+    checkClose(leftAt(result, 12000) / flatVoice(12000, 60, 127, kSampleRate),
+               beforeRestore + a * (1.0 - beforeRestore), 1e-6);
+    // 12000 frames later (50 time constants) the gain is back to unity.
+    checkClose(leftAt(result, 23999), flatVoice(23999, 60, 127, kSampleRate), 1e-7);
+}
+
+TEST_CASE(rendererCc11MultipliesWithCc7) {
+    const double target = 64.0 / 127.0;
+    const auto settledGain = [](std::vector<RenderEvent> controls) {
+        const RenderSnapshot snapshot = notedSnapshot(0, std::move(controls));
+        const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+        const std::size_t settled = 20000;
+        return leftAt(result, settled) / flatVoice(settled, 60, 127, kSampleRate);
+    };
+    // CC7=127, CC11=64 -> 1.0 * 64/127.
+    checkClose(settledGain({controlEvent(480, 0, 0, 7, 127), controlEvent(240, 0, 0, 11, 64)}),
+               target, 1e-7);
+    // CC7=0 and CC11=0 -> 0 exactly at the settled frame (checked with the note lasting
+    // past the ~24400-frame underflow window).
+    {
+        const RenderSnapshot snapshot = notedSnapshot(0, {
+            controlEvent(240, 0, 0, 7, 0),
+            controlEvent(482, 0, 0, 11, 0),
+        }, 1440);
+        const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+        for (std::size_t frame = 31000; frame < result.frameCount; ++frame) {
+            CHECK(result.interleaved[frame * 2] == 0.0f);
+        }
+    }
+    // Only CC11=64 -> 64/127.
+    checkClose(settledGain({controlEvent(240, 0, 0, 11, 64)}), target, 1e-7);
+    // CC7=64 and CC11=64 -> (64/127)^2.
+    checkClose(settledGain({controlEvent(240, 0, 0, 7, 64), controlEvent(480, 0, 0, 11, 64)}),
+               target * target, 1e-7);
+    // CC7=127 after CC7=64 brings the gain back to 1.0.
+    checkClose(settledGain({controlEvent(240, 0, 0, 7, 64), controlEvent(480, 0, 0, 7, 127)}),
+               1.0, 1e-7);
+}
+
+TEST_CASE(rendererChannelGainIsolatedPerChannel) {
+    // Channel 0's CC7=0 must not affect channel 1's voice on the same track.
+    RenderSnapshot snapshot = makeSnapshot(
+        {makeTrack()},
+        {
+            noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEvent(0, RenderEventKind::NoteOn, 0, 69, 127, 2),
+            controlEvent(240, 0, 0, 7, 0),
+            noteEvent(1440, RenderEventKind::NoteOff, 0, 60, 127, 1),
+            noteEvent(1440, RenderEventKind::NoteOff, 0, 69, 127, 2),
+        });
+    snapshot.events[0].channel = 0;
+    snapshot.events[1].channel = 1;
+    snapshot.events[3].channel = 0;
+    snapshot.events[4].channel = 1;
+    const RenderSnapshot channel1Only = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 69, 127, 2),
+        noteEvent(1440, RenderEventKind::NoteOff, 0, 69, 127, 2),
+    });
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    const OfflineRenderResult reference = renderOffline(channel1Only, {kSampleRate, kBlockSize});
+    CHECK(result.frameCount == reference.frameCount);
+    CHECK(result.frameCount == 36000);
+    // Once channel 0 has underflowed (frame 6000 + 25000 = 31000), the mixed output equals
+    // channel 1's unity-gain voice sample for sample.
+    for (std::size_t frame = 31000; frame < result.frameCount; ++frame) {
+        CHECK(result.interleaved[frame * 2] == reference.interleaved[frame * 2]);
+        CHECK(result.interleaved[frame * 2 + 1] == reference.interleaved[frame * 2 + 1]);
+    }
+    // Channel 1's voice keeps unity gain while channel 0 is silenced; the residual channel
+    // 0 voice at frame 6001 is its voice times (1 - a)^2.
+    checkClose(leftAt(result, 6001), leftAt(reference, 6001) +
+                                         flatVoice(6001, 60, 127, kSampleRate) *
+                                             std::pow(1.0 - gainSmoothing(kSampleRate), 2.0),
+               1e-7);
+    checkClose(leftAt(result, 25000), flatVoice(25000, 69, 127, kSampleRate), 1e-7);
+}
+
+// --- Muted tracks ----------------------------------------------------------------------
+
+TEST_CASE(rendererMutedTrackControlEventsAffectSharedChannel) {
+    const auto checkMuted = [](bool muteFirst) {
+        std::vector<RenderTrack> tracks;
+        std::vector<RenderEvent> events;
+        if (muteFirst) {
+            tracks = {makeTrack(1.0, 0.0, false), makeTrack()};
+            events = {
+                noteEvent(0, RenderEventKind::NoteOn, 1, 60, 127, 2),
+                noteEvent(0, RenderEventKind::NoteOn, 0, 72, 127, 1),
+                controlEvent(240, 0, 0, 7, 0),
+                noteEvent(1440, RenderEventKind::NoteOff, 1, 60, 127, 2),
+                noteEvent(1440, RenderEventKind::NoteOff, 0, 72, 127, 1),
+            };
+        } else {
+            tracks = {makeTrack(), makeTrack(1.0, 0.0, false)};
+            events = {
+                noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+                noteEvent(0, RenderEventKind::NoteOn, 1, 72, 127, 2),
+                controlEvent(240, 1, 0, 7, 0),
+                noteEvent(1440, RenderEventKind::NoteOff, 0, 60, 127, 1),
+                noteEvent(1440, RenderEventKind::NoteOff, 1, 72, 127, 2),
+            };
+        }
+        const RenderSnapshot snapshot = makeSnapshot(std::move(tracks), events);
+        const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+        CHECK(result.frameCount == 36000);
+        // Audible track's voice is heard before the event.
+        CHECK(std::fabs(leftAt(result, 6001)) > 1e-4);
+        // Muted track's CC7=0 still drives the shared channel 0 state: the audible voice
+        // takes the first smoothing step at 6000, then is exactly silent after underflow.
+        checkClose(leftAt(result, 6000),
+                   flatVoice(6000, 60, 127, kSampleRate) * (1.0 - gainSmoothing(kSampleRate)),
+                   1e-6);
+        for (std::size_t frame = 31000; frame < result.frameCount; ++frame) {
+            CHECK(result.interleaved[frame * 2] == 0.0f);
+            CHECK(result.interleaved[frame * 2 + 1] == 0.0f);
+        }
+    };
+    checkMuted(false);
+    checkMuted(true);
+}
+
+TEST_CASE(rendererMutedTrackControlEventsFromBuiltSnapshot) {
+    // Same semantics through buildRenderSnapshot: a muted track with no notes carrying
+    // CC7=0 silences the audible track's voice on the same channel.
+    Project project;
+    project.tempoMap = {{0, 500000}};
+    project.timeSignatures = {{0, 4, 4}};
+    Track audible = makeCoreTrack("t0", "Audible");
+    Clip audibleClip;
+    audibleClip.id = "c0";
+    audibleClip.lengthTicks = 2400;
+    audibleClip.notes = {Note{"n1", 60, 127, 0, 0, 1920}};
+    audible.clips = {audibleClip};
+
+    Track muted = makeCoreTrack("t1", "Muted");
+    muted.mute = true;
+    Clip mutedClip;
+    mutedClip.id = "c1";
+    mutedClip.lengthTicks = 960;
+    mutedClip.controlEvents = {
+        ControlEvent{"e1", 240, ControlEventType::ControlChange, 0, 7, 0, 0},
+    };
+    muted.clips = {mutedClip};
+    project.tracks = {audible, muted};
+
+    const RenderSnapshot snapshot = buildRenderSnapshot(project);
+    CHECK(snapshot.tracks.size() == 2);
+    CHECK(snapshot.tracks[0].audible);
+    CHECK(!snapshot.tracks[1].audible);
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(result.frameCount == 48000 + 2400);
+    CHECK(std::fabs(leftAt(result, 1000)) > 1e-5);
+    for (std::size_t frame = 31000; frame < result.frameCount; ++frame) {
+        CHECK(result.interleaved[frame * 2] == 0.0f);
+        CHECK(result.interleaved[frame * 2 + 1] == 0.0f);
+    }
+}
+
+// --- Smoothing -------------------------------------------------------------------------
+
+TEST_CASE(rendererChannelGainSmoothingFirstStepAndConvergence) {
+    // CC7=64 at tick 240 -> frame 6000. With the flat preset the output is voice * gain.
+    const double target = 64.0 / 127.0;
+    const double a = gainSmoothing(kSampleRate);
+    const RenderSnapshot snapshot = notedSnapshot(0, {controlEvent(240, 0, 0, 7, 64)});
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(result.frameCount == 24000);
+    const auto gainAt = [&result](std::size_t frame) {
+        return leftAt(result, frame) / flatVoice(frame, 60, 127, kSampleRate);
+    };
+    // Event sample: one step from 1.0 toward the target using the new target.
+    checkClose(gainAt(6000), 1.0 + a * (target - 1.0), 1e-6);
+    // Frame 6000 + n has taken n + 1 steps: g = target + (1 - a)^(n+1) (1 - target).
+    checkClose(gainAt(6001), target + (1.0 - a) * (1.0 + a * (target - 1.0) - target), 1e-7);
+    checkClose(gainAt(6001), gainAfter(1.0, target, 2, kSampleRate), 1e-7);
+    checkClose(gainAt(6000 + 240), gainAfter(1.0, target, 241, kSampleRate), 1e-7);
+    checkClose(gainAt(6000 + 2400), gainAfter(1.0, target, 2401, kSampleRate), 1e-7);
+    // One time constant is 0.005 * 48000 = 240 samples: the error shrinks by (1 - a)^240.
+    checkClose((gainAt(6000 + 240) - target) / (1.0 - target),
+               std::pow(1.0 - a, 241.0), 1e-7);
+    checkClose(std::pow(1.0 - a, 240.0), std::exp(-1.0), 1e-4);
+    // Settled: 6000 steps in, the gain equals the target within 1e-7.
+    checkClose(gainAt(12000), target, 1e-7);
+}
+
+TEST_CASE(rendererChannelGainSmoothingUsesSampleRate) {
+    // Same CC7=64 event at tick 240 -> frame 3000 at 24 kHz. The first step uses a(24000),
+    // which differs from a(48000).
+    constexpr int kRate = 24000;
+    const double target = 64.0 / 127.0;
+    const double a24 = gainSmoothing(kRate);
+    const double a48 = gainSmoothing(kSampleRate);
+    CHECK(std::fabs(a24 - a48) > 1e-3);
+    const RenderSnapshot snapshot = notedSnapshot(0, {controlEvent(240, 0, 0, 7, 64)});
+    const OfflineRenderResult result = renderOffline(snapshot, {kRate, kBlockSize});
+    const std::size_t s = frameAtTick(240, kRate);
+    CHECK(s == 3000);
+    const double expectedFirst = flatVoice(s, 60, 127, kRate) * (1.0 + a24 * (target - 1.0));
+    checkClose(leftAt(result, s), expectedFirst, 1e-7);
+    // With the 48 kHz coefficient the same frame would differ by ~2e-4.
+    const double wrongFirst = flatVoice(s, 60, 127, kRate) * (1.0 + a48 * (target - 1.0));
+    CHECK(std::fabs(expectedFirst - wrongFirst) > 1e-4);
+    checkClose(leftAt(result, s + 1),
+               flatVoice(s + 1, 60, 127, kRate) * gainAfter(1.0, target, 2, kRate), 1e-7);
+    checkClose(leftAt(result, s + 1200),
+               flatVoice(s + 1200, 60, 127, kRate) * gainAfter(1.0, target, 1201, kRate), 1e-7);
+    // Far after the event the gain has settled to the target (NoteOff tick 960 -> frame
+    // 12000 at 24 kHz).
+    CHECK(result.frameCount == 12000);
+    checkClose(leftAt(result, 9000), flatVoice(9000, 60, 127, kRate) * target, 1e-7);
+}
+
+TEST_CASE(rendererChannelGainStepUsesNewTargetOnEventSample) {
+    // A voice that is already sounding is scaled by the first smoothing step at the very
+    // sample where its CC7 arrives (tick 120 -> frame 3000).
+    const double target = 64.0 / 127.0;
+    const double a = gainSmoothing(kSampleRate);
+    const RenderSnapshot snapshot = notedSnapshot(0, {controlEvent(120, 0, 0, 7, 64)});
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(std::fabs(flatVoice(3000, 60, 127, kSampleRate)) > 0.05);
+    checkClose(leftAt(result, 3000),
+               flatVoice(3000, 60, 127, kSampleRate) * (1.0 + a * (target - 1.0)), 1e-6);
+    checkClose(leftAt(result, 3001),
+               flatVoice(3001, 60, 127, kSampleRate) * gainAfter(1.0, target, 2, kSampleRate),
+               1e-6);
+    // A NoteOn at the same sample starts at phase 0 (silent there); the pre-existing voice
+    // still shows the first step, and from the next frame both voices use the smoothed gain.
+    RenderSnapshot withNoteOn = snapshot;
+    withNoteOn.events.push_back(noteEvent(120, RenderEventKind::NoteOn, 0, 72, 127, 2));
+    withNoteOn.events.push_back(noteEvent(960, RenderEventKind::NoteOff, 0, 72, 127, 2));
+    const OfflineRenderResult mixed = renderOffline(withNoteOn, {kSampleRate, kBlockSize});
+    checkClose(leftAt(mixed, 3000), leftAt(result, 3000), 1e-7);
+    checkClose(leftAt(mixed, 3001),
+               (flatVoice(3001, 60, 127, kSampleRate) + flatVoice(1, 72, 127, kSampleRate)) *
+                   gainAfter(1.0, target, 2, kSampleRate),
+               1e-6);
+}
+
+// --- Same-sample multiple CC7/CC11 (hand-built snapshot) -------------------------------
+
+TEST_CASE(rendererSameSampleControlEventsAppliedInOrderNotMerged) {
+    const double target = 64.0 / 127.0;
+    const double a = gainSmoothing(kSampleRate);
+    const auto firstStep = [&a](double settledTarget) {
+        return 1.0 + a * (settledTarget - 1.0);
+    };
+    // [CC7=64, CC7=0] at tick 240 -> frame 6000: processed in order, last value wins -> 0.
+    {
+        RenderSnapshot snapshot = notedSnapshot(0, {}, 1440);
+        snapshot.events.push_back(controlEvent(240, 0, 0, 7, 64));
+        snapshot.events.push_back(controlEvent(240, 0, 0, 7, 0));
+        const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+        checkClose(leftAt(result, 6000),
+                   flatVoice(6000, 60, 127, kSampleRate) * firstStep(0.0), 1e-6);
+        for (std::size_t frame = 31000; frame < result.frameCount; ++frame) {
+            CHECK(result.interleaved[frame * 2] == 0.0f);
+        }
+    }
+    // [CC7=64, CC11=64] at tick 240: target (64/127)^2.
+    {
+        RenderSnapshot snapshot = notedSnapshot(0);
+        snapshot.events.push_back(controlEvent(240, 0, 0, 7, 64));
+        snapshot.events.push_back(controlEvent(240, 0, 0, 11, 64));
+        const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+        const double squared = target * target;
+        checkClose(leftAt(result, 6000),
+                   flatVoice(6000, 60, 127, kSampleRate) * firstStep(squared), 1e-6);
+        checkClose(leftAt(result, 20000),
+                   flatVoice(20000, 60, 127, kSampleRate) * squared, 1e-6);
+    }
+    // [CC7=64, CC11=0] at tick 240: volume 64/127 times expression 0 -> 0.
+    {
+        RenderSnapshot snapshot = notedSnapshot(0, {}, 1440);
+        snapshot.events.push_back(controlEvent(240, 0, 0, 7, 64));
+        snapshot.events.push_back(controlEvent(240, 0, 0, 11, 0));
+        const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+        checkClose(leftAt(result, 6000),
+                   flatVoice(6000, 60, 127, kSampleRate) * firstStep(0.0), 1e-6);
+        for (std::size_t frame = 31000; frame < result.frameCount; ++frame) {
+            CHECK(result.interleaved[frame * 2] == 0.0f);
+        }
+    }
+    // [CC11=64, CC7=64] in the reverse order gives the same product.
+    {
+        RenderSnapshot snapshot = notedSnapshot(0);
+        snapshot.events.push_back(controlEvent(240, 0, 0, 11, 64));
+        snapshot.events.push_back(controlEvent(240, 0, 0, 7, 64));
+        const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+        checkClose(leftAt(result, 20000),
+                   flatVoice(20000, 60, 127, kSampleRate) * (target * target), 1e-6);
+    }
+}
+
+// --- locate ----------------------------------------------------------------------------
+
+TEST_CASE(rendererLocateRestoresGainPointStrictlyBeforePosition) {
+    // CC7=64 at frame 6000 (tick 240), CC7=0 at frame 12000 (tick 480). A second note starts
+    // at frame 7000 (tick 280) so a locate past 6000 has a sounding voice to observe.
+    RenderSnapshot snapshot;
+    snapshot.tempoMap = {{0, 500000}};
+    snapshot.tracks = {makeTrack()};
+    snapshot.events = {
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        controlEvent(240, 0, 0, 7, 64),
+        noteEvent(280, RenderEventKind::NoteOn, 0, 69, 127, 2),
+        controlEvent(480, 0, 0, 7, 0),
+        noteEvent(600, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        noteEvent(600, RenderEventKind::NoteOn, 0, 72, 127, 3),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 69, 127, 2),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 72, 127, 3),
+    };
+    const double target = 64.0 / 127.0;
+    const RenderConfig config{kSampleRate, kBlockSize};
+
+    Renderer renderer(snapshot);
+    renderer.prepare(config);
+    renderer.locate(7000);
+    CHECK(renderer.positionFrames() == 7000);
+    const std::vector<float> after = drainRenderer(renderer, kBlockSize);
+    CHECK(after.size() == static_cast<std::size_t>(24000 - 7000) * 2);
+    // New note local frame = frame - 7000; sample 7000 is phase 0 (silent).
+    CHECK(after[0] == 0.0f);
+    checkClose(leftAt(after, 1), flatVoice(1, 69, 127, kSampleRate) * target, 1e-7);
+    checkClose(leftAt(after, 2), flatVoice(2, 69, 127, kSampleRate) * target, 1e-7);
+    checkClose(leftAt(after, 100), flatVoice(100, 69, 127, kSampleRate) * target, 1e-7);
+
+    // Locate past the second CC7=0 at frame 12000: the state is 0, so even the note that
+    // starts at frame 15000 (tick 600) stays silent - a wrong restore to 1.0 would sound.
+    renderer.locate(15000);
+    const std::vector<float> silent = drainRenderer(renderer, kBlockSize);
+    CHECK(silent.size() == static_cast<std::size_t>(24000 - 15000) * 2);
+    for (const float sample : silent) {
+        CHECK(sample == 0.0f);
+    }
+}
+
+TEST_CASE(rendererLocateAtEventSampleLeavesEventPending) {
+    // CC7=64 and NoteOn at tick 240 -> frame 6000. locate(6000) restores the state strictly
+    // before 6000 (gain 1.0), so the slice from 6000 equals the offline render sliced at
+    // 6000 byte for byte: the pending CC7 is applied by the next renderBlock at 6000.
+    RenderSnapshot snapshot;
+    snapshot.tempoMap = {{0, 500000}};
+    snapshot.tracks = {makeTrack()};
+    snapshot.events = {
+        controlEvent(240, 0, 0, 7, 64),
+        noteEvent(240, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    };
+    const double target = 64.0 / 127.0;
+    const RenderConfig config{kSampleRate, kBlockSize};
+    const OfflineRenderResult offline = renderOffline(snapshot, config);
+    Renderer renderer(snapshot);
+    renderer.prepare(config);
+    renderer.locate(6000);
+    CHECK(renderer.positionFrames() == 6000);
+    const std::vector<float> actual = drainRenderer(renderer, kBlockSize);
+    const std::vector<float> expected(offline.interleaved.begin() + 6000 * 2,
+                                      offline.interleaved.end());
+    checkVectorEquals(actual, expected);
+    // Sample 6000 is local frame 0 (silent); frame 6001 is local 1 and already carries the
+    // second smoothing step from 1.0 toward the target.
+    checkClose(leftAt(actual, 1),
+               flatVoice(1, 60, 127, kSampleRate) * gainAfter(1.0, target, 2, kSampleRate), 1e-7);
+
+    // Locate strictly after the event (frame 6025, tick 241): the state is restored to the
+    // target directly. A note starting at 6025 sounds at the target gain, while the
+    // offline render at the same frame is still mid-ramp - the intentional difference.
+    RenderSnapshot after;
+    after.tempoMap = {{0, 500000}};
+    after.tracks = {makeTrack()};
+    after.events = {
+        controlEvent(240, 0, 0, 7, 64),
+        noteEvent(241, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    };
+    const OfflineRenderResult afterOffline = renderOffline(after, config);
+    Renderer located(after);
+    located.prepare(config);
+    located.locate(6025);
+    const std::vector<float> locatedOut = drainRenderer(located, kBlockSize);
+    checkClose(leftAt(locatedOut, 1), flatVoice(1, 60, 127, kSampleRate) * target, 1e-7);
+    const double offlineGain = leftAt(afterOffline, 6026) / flatVoice(1, 60, 127, kSampleRate);
+    checkClose(offlineGain, gainAfter(1.0, target, 27, kSampleRate), 1e-7);
+    CHECK(offlineGain - target > 1e-5);
+    CHECK(std::fabs(leftAt(locatedOut, 1) - leftAt(afterOffline, 6026)) > 1e-5);
+}
+
+TEST_CASE(rendererLocateAfterMultipleControlEventsUsesLastTarget) {
+    // CC7=64@6000, CC11=64@9000, CC7=127@12000. Notes start exactly at the frame so the
+    // located note sounds (no note chase).
+    const double target = 64.0 / 127.0;
+    const double squared = target * target;
+    const RenderConfig config{kSampleRate, kBlockSize};
+    // Probe at 10000 (tick 400): last state is volume 64/127, expression 64/127 -> T^2.
+    {
+        RenderSnapshot snapshot;
+        snapshot.tempoMap = {{0, 500000}};
+        snapshot.tracks = {makeTrack()};
+        snapshot.events = {
+            controlEvent(240, 0, 0, 7, 64),
+            controlEvent(360, 0, 0, 11, 64),
+            controlEvent(480, 0, 0, 7, 127),
+            noteEvent(400, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        };
+        Renderer renderer(snapshot);
+        renderer.prepare(config);
+        renderer.locate(10000);
+        const std::vector<float> actual = drainRenderer(renderer, kBlockSize);
+        checkClose(leftAt(actual, 1), flatVoice(1, 60, 127, kSampleRate) * squared, 1e-7);
+        checkClose(leftAt(actual, 100), flatVoice(100, 60, 127, kSampleRate) * squared, 1e-7);
+    }
+    // Probe at 15000 (tick 600): after CC7=127@12000 -> volume 1.0, expression 64/127 -> T.
+    {
+        RenderSnapshot snapshot;
+        snapshot.tempoMap = {{0, 500000}};
+        snapshot.tracks = {makeTrack()};
+        snapshot.events = {
+            controlEvent(240, 0, 0, 7, 64),
+            controlEvent(360, 0, 0, 11, 64),
+            controlEvent(480, 0, 0, 7, 127),
+            noteEvent(600, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        };
+        Renderer renderer(snapshot);
+        renderer.prepare(config);
+        renderer.locate(15000);
+        const std::vector<float> actual = drainRenderer(renderer, kBlockSize);
+        checkClose(leftAt(actual, 1), flatVoice(1, 60, 127, kSampleRate) * target, 1e-7);
+        checkClose(leftAt(actual, 100), flatVoice(100, 60, 127, kSampleRate) * target, 1e-7);
+    }
+    // Probe at 9000 (tick 360), the sample of CC11=64: that event is pending, so state is
+    // volume 64/127, expression 1.0 -> T, and 9000's render then applies the pending CC11
+    // so frame 9001 steps from T toward T^2.
+    {
+        RenderSnapshot snapshot;
+        snapshot.tempoMap = {{0, 500000}};
+        snapshot.tracks = {makeTrack()};
+        snapshot.events = {
+            controlEvent(240, 0, 0, 7, 64),
+            controlEvent(360, 0, 0, 11, 64),
+            controlEvent(480, 0, 0, 7, 127),
+            noteEvent(360, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        };
+        Renderer renderer(snapshot);
+        renderer.prepare(config);
+        renderer.locate(9000);
+        const std::vector<float> actual = drainRenderer(renderer, kBlockSize);
+        const double a = gainSmoothing(kSampleRate);
+        checkClose(leftAt(actual, 0), 0.0, 1e-9);
+        // Frame 9000 (local 0): restored T, pending CC11=64 sets target T^2 and steps once.
+        const double g0 = target + a * (squared - target);
+        // Frame 9001 (local 1): second step.
+        const double g1 = squared + (1.0 - a) * (g0 - squared);
+        checkClose(leftAt(actual, 1), flatVoice(1, 60, 127, kSampleRate) * g1, 1e-7);
+        checkClose(leftAt(actual, 2),
+                   flatVoice(2, 60, 127, kSampleRate) *
+                       (squared + (1.0 - a) * (g1 - squared)),
+                   1e-7);
+    }
+    // Same-sample merge seen through locate(): CC7=64 then CC11=0 at tick 240 both fold
+    // into one point (volume T, expression 0); probing right after that sample restores 0.
+    {
+        RenderSnapshot snapshot;
+        snapshot.tempoMap = {{0, 500000}};
+        snapshot.tracks = {makeTrack()};
+        snapshot.events = {
+            controlEvent(240, 0, 0, 7, 64),
+            controlEvent(240, 0, 0, 11, 0),
+            noteEvent(280, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        };
+        Renderer renderer(snapshot);
+        renderer.prepare(config);
+        renderer.locate(6001);
+        const std::vector<float> actual = drainRenderer(renderer, kBlockSize);
+        for (std::size_t frame = 0; frame < actual.size() / 2; ++frame) {
+            CHECK(actual[frame * 2] == 0.0f);
+        }
+    }
+    // Same-sample CC7=64 then CC11=64 folds into one point (T, T); locate at the NoteOn
+    // frame restores T*T (the pending NoteOn then sounds scaled by T*T).
+    {
+        RenderSnapshot snapshot;
+        snapshot.tempoMap = {{0, 500000}};
+        snapshot.tracks = {makeTrack()};
+        snapshot.events = {
+            controlEvent(240, 0, 0, 7, 64),
+            controlEvent(240, 0, 0, 11, 64),
+            noteEvent(280, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        };
+        Renderer renderer(snapshot);
+        renderer.prepare(config);
+        renderer.locate(7000);
+        const std::vector<float> actual = drainRenderer(renderer, kBlockSize);
+        CHECK(actual.size() == static_cast<std::size_t>(24000 - 7000) * 2);
+        checkClose(leftAt(actual, 1), flatVoice(1, 60, 127, kSampleRate) * squared, 1e-7);
+        checkClose(leftAt(actual, 100), flatVoice(100, 60, 127, kSampleRate) * squared, 1e-7);
+    }
+}
+
+TEST_CASE(rendererLocateDoesNotRebuildSmoothingHistory) {
+    // CC7=64 at 6000; locate(7000) with a note starting at 7000 gives exactly the target
+    // gain, while the offline render at 7001 is still mid-ramp.
+    RenderSnapshot snapshot;
+    snapshot.tempoMap = {{0, 500000}};
+    snapshot.tracks = {makeTrack()};
+    snapshot.events = {
+        controlEvent(240, 0, 0, 7, 64),
+        noteEvent(280, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    };
+    const double target = 64.0 / 127.0;
+    const RenderConfig config{kSampleRate, kBlockSize};
+    Renderer renderer(snapshot);
+    renderer.prepare(config);
+    renderer.locate(7000);
+    const std::vector<float> actual = drainRenderer(renderer, kBlockSize);
+    checkClose(leftAt(actual, 1), flatVoice(1, 60, 127, kSampleRate) * target, 1e-7);
+    checkClose(leftAt(actual, 100), flatVoice(100, 60, 127, kSampleRate) * target, 1e-7);
+    // Offline at 7001 is 1002 steps into the ramp (frames 6000..7001), still below target.
+    const OfflineRenderResult offline = renderOffline(snapshot, config);
+    const double offlineGain = leftAt(offline, 7001) / flatVoice(1, 60, 127, kSampleRate);
+    checkClose(offlineGain, gainAfter(1.0, target, 1002, kSampleRate), 1e-6);
+    CHECK(offlineGain - target > 1e-5);
+    CHECK(std::fabs(leftAt(actual, 1) - leftAt(offline, 7001)) > 1e-5);
+}
+
+TEST_CASE(rendererLocateWithoutControlEventsUsesUnityGain) {
+    const RenderSnapshot snapshot = singleTrackSnapshot({
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(480, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        noteEvent(480, RenderEventKind::NoteOn, 0, 60, 127, 2),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 2),
+    });
+    const RenderConfig config{kSampleRate, kBlockSize};
+    Renderer renderer(snapshot);
+    renderer.prepare(config);
+    renderer.locate(12000);
+    const std::vector<float> actual = drainRenderer(renderer, kBlockSize);
+    for (std::size_t i = 0; i < 128; ++i) {
+        checkClose(leftAt(actual, i), flatVoice(i, 60, 127, kSampleRate), 1e-7);
+    }
+}
+
+TEST_CASE(rendererLocatePastTotalFramesClampsToTotal) {
+    // CC7=0 at frame 6000. locate(total + 5000) clamps to totalFrames; locate(0) resets the
+    // gain to 1.0 and replays the offline render byte for byte.
+    const RenderSnapshot snapshot = notedSnapshot(0, {controlEvent(240, 0, 0, 7, 0)});
+    const RenderConfig config{kSampleRate, kBlockSize};
+    const OfflineRenderResult offline = renderOffline(snapshot, config);
+    Renderer renderer(snapshot);
+    renderer.prepare(config);
+    const std::size_t total = renderer.totalFrames();
+    CHECK(total == 24000);
+    renderer.locate(total + 5000);
+    CHECK(renderer.positionFrames() == total);
+    std::vector<float> scratch(16, 0.0f);
+    CHECK(renderer.renderBlock(std::span<float>(scratch), 8) == 0);
+    renderer.locate(0);
+    const std::vector<float> actual = drainRenderer(renderer, kBlockSize);
+    checkVectorEquals(actual, offline.interleaved);
+
+    // locate(total + 5000) and locate(total) restore the same clamped state (last
+    // GainPoint = 0 at 6000), verified by probing one frame before the end.
+    Renderer viaTotal(snapshot);
+    viaTotal.prepare(config);
+    viaTotal.locate(total);
+    viaTotal.locate(total - 1);
+    Renderer viaOver(snapshot);
+    viaOver.prepare(config);
+    viaOver.locate(total + 5000);
+    viaOver.locate(total - 1);
+    const std::vector<float> a = drainRenderer(viaTotal, kBlockSize);
+    const std::vector<float> b = drainRenderer(viaOver, kBlockSize);
+    CHECK(a.size() == 2);
+    checkVectorEquals(a, b);
+    CHECK(a[0] == 0.0f);
+    CHECK(a[1] == 0.0f);
+}
+
+TEST_CASE(rendererLocateStepsFromRestoredGainWithPendingEvent) {
+    // CC7=64 at 6000, CC7=0 at 12000. locate(12000) restores volume 64/127; the pending
+    // CC7=0 at 12000 sets target 0 and the first step is g = T * (1 - a).
+    RenderSnapshot snapshot;
+    snapshot.tempoMap = {{0, 500000}};
+    snapshot.tracks = {makeTrack()};
+    snapshot.events = {
+        controlEvent(240, 0, 0, 7, 64),
+        controlEvent(480, 0, 0, 7, 0),
+        noteEvent(480, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    };
+    const double target = 64.0 / 127.0;
+    const double a = gainSmoothing(kSampleRate);
+    Renderer renderer(snapshot);
+    renderer.prepare({kSampleRate, kBlockSize});
+    renderer.locate(12000);
+    const std::vector<float> actual = drainRenderer(renderer, kBlockSize);
+    // Voice local frame at absolute 12001 is 1; the pending event at 12000 already took
+    // one step toward 0, so 12001 is the second step: target + (1-a)(g1 - target) with
+    // g1 = T + a(0 - T) = T(1 - a).
+    const double g1 = target * (1.0 - a);
+    const double g2 = 0.0 + (1.0 - a) * (g1 - 0.0);
+    checkClose(leftAt(actual, 1), flatVoice(1, 60, 127, kSampleRate) * g2, 1e-7);
+    checkClose(leftAt(actual, 0), 0.0, 1e-9);
+}
+
+// --- Snapshot switch through PlaybackSession -------------------------------------------
+
+TEST_CASE(rendererSnapshotSwitchRestoresNewSnapshotChannelGain) {
+    // Old snapshot: CC7=64 at tick 0 (converged). New snapshot: CC7=0 at tick 0 and a note
+    // starting at tick 48 (frame 1200, the switch position). Switching at 1200 restores
+    // gain 0 from the new snapshot's point table, so the note is silent.
+    RenderSnapshot oldSnapshot;
+    oldSnapshot.tempoMap = {{0, 500000}};
+    oldSnapshot.tracks = {makeTrack()};
+    oldSnapshot.events = {
+        controlEvent(0, 0, 0, 7, 64),
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    };
+    RenderSnapshot newSnapshot;
+    newSnapshot.tempoMap = {{0, 500000}};
+    newSnapshot.tracks = {makeTrack()};
+    newSnapshot.events = {
+        controlEvent(0, 0, 0, 7, 0),
+        noteEvent(48, RenderEventKind::NoteOn, 0, 69, 127, 2),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 69, 127, 2),
+    };
+    const RenderConfig config{kSampleRate, kBlockSize};
+    PlaybackSession session(oldSnapshot, config);
+    session.play();
+    const std::vector<float> before = streamPlayback(session, 1200, 128);
+    CHECK(session.positionFrames() == 1200);
+    checkClose(leftAt(before, 1199),
+               flatVoice(1199, 60, 127, kSampleRate) *
+                   gainAfter(1.0, 64.0 / 127.0, 1200, kSampleRate),
+               1e-6);
+    session.updateSnapshot(newSnapshot);
+    const std::vector<float> after = renderSessionBlock(session, 512);
+    CHECK(session.positionFrames() == 1200 + 512);
+    for (const float sample : after) {
+        CHECK(sample == 0.0f);
+    }
+    const std::vector<float> rest = streamPlayback(session, 1024, 256);
+    for (const float sample : rest) {
+        CHECK(sample == 0.0f);
+    }
+}
+
+TEST_CASE(rendererSnapshotSwitchToDifferentGainValue) {
+    // Old snapshot has no control events (unity). New snapshot has CC7=64 at tick 0 and a
+    // note starting at the switch frame 1200: locate restores 64/127 directly (no ramp).
+    RenderSnapshot oldSnapshot;
+    oldSnapshot.tempoMap = {{0, 500000}};
+    oldSnapshot.tracks = {makeTrack()};
+    oldSnapshot.events = {
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    };
+    RenderSnapshot newSnapshot;
+    newSnapshot.tempoMap = {{0, 500000}};
+    newSnapshot.tracks = {makeTrack()};
+    newSnapshot.events = {
+        controlEvent(0, 0, 0, 7, 64),
+        noteEvent(48, RenderEventKind::NoteOn, 0, 69, 127, 2),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 69, 127, 2),
+    };
+    const double target = 64.0 / 127.0;
+    const RenderConfig config{kSampleRate, kBlockSize};
+    PlaybackSession session(oldSnapshot, config);
+    session.play();
+    const std::vector<float> before = streamPlayback(session, 1200, 128);
+    checkClose(leftAt(before, 1199), flatVoice(1199, 60, 127, kSampleRate), 1e-7);
+    session.updateSnapshot(newSnapshot);
+    const std::vector<float> after = streamPlayback(session, 1024, 256);
+    CHECK(session.positionFrames() == 1200 + 1024);
+    checkClose(leftAt(after, 1), flatVoice(1, 69, 127, kSampleRate) * target, 1e-7);
+    checkClose(leftAt(after, 100), flatVoice(100, 69, 127, kSampleRate) * target, 1e-7);
+}
+
+TEST_CASE(rendererSnapshotSwitchFromControlToPlainRestoresUnityGain) {
+    // Old snapshot: CC7=0 at tick 0. New snapshot: no control events, note starting at the
+    // switch frame 1200. locate restores gain 1.0 so the note is heard at unity.
+    RenderSnapshot oldSnapshot;
+    oldSnapshot.tempoMap = {{0, 500000}};
+    oldSnapshot.tracks = {makeTrack()};
+    oldSnapshot.events = {
+        controlEvent(0, 0, 0, 7, 0),
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    };
+    RenderSnapshot newSnapshot;
+    newSnapshot.tempoMap = {{0, 500000}};
+    newSnapshot.tracks = {makeTrack()};
+    newSnapshot.events = {
+        noteEvent(48, RenderEventKind::NoteOn, 0, 69, 127, 2),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 69, 127, 2),
+    };
+    const RenderConfig config{kSampleRate, kBlockSize};
+    PlaybackSession session(oldSnapshot, config);
+    session.play();
+    const std::vector<float> before = streamPlayback(session, 1200, 128);
+    // Old snapshot is mid-decay toward 0: frame f has taken f + 1 steps.
+    checkClose(leftAt(before, 600),
+               flatVoice(600, 60, 127, kSampleRate) * gainAfter(1.0, 0.0, 601, kSampleRate),
+               1e-7);
+    checkClose(leftAt(before, 1199),
+               flatVoice(1199, 60, 127, kSampleRate) * gainAfter(1.0, 0.0, 1200, kSampleRate),
+               1e-7);
+    session.updateSnapshot(newSnapshot);
+    const std::vector<float> after = streamPlayback(session, 1024, 256);
+    CHECK(session.positionFrames() == 1200 + 1024);
+    checkClose(leftAt(after, 1), flatVoice(1, 69, 127, kSampleRate), 1e-7);
+    checkClose(leftAt(after, 100), flatVoice(100, 69, 127, kSampleRate), 1e-7);
+}
+
+TEST_CASE(rendererSnapshotSwitchSmoothsFromRestoredStateOnPendingEvent) {
+    // New snapshot: CC7=0 at tick 0, CC7=64 and NoteOn at tick 48 (frame 1200, the switch
+    // sample). locate(1200) restores gain 0 (from CC7=0); the pending CC7=64 at 1200 then
+    // starts smoothing from 0, so frame 1201 shows step a * T (not a step from 1.0).
+    RenderSnapshot oldSnapshot;
+    oldSnapshot.tempoMap = {{0, 500000}};
+    oldSnapshot.tracks = {makeTrack()};
+    oldSnapshot.events = {
+        controlEvent(0, 0, 0, 7, 64),
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    };
+    RenderSnapshot newSnapshot;
+    newSnapshot.tempoMap = {{0, 500000}};
+    newSnapshot.tracks = {makeTrack()};
+    newSnapshot.events = {
+        controlEvent(0, 0, 0, 7, 0),
+        controlEvent(48, 0, 0, 7, 64),
+        noteEvent(48, RenderEventKind::NoteOn, 0, 69, 127, 2),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 69, 127, 2),
+    };
+    const double target = 64.0 / 127.0;
+    const double a = gainSmoothing(kSampleRate);
+    const RenderConfig config{kSampleRate, kBlockSize};
+    PlaybackSession session(oldSnapshot, config);
+    session.play();
+    (void)streamPlayback(session, 1200, 128);
+    session.updateSnapshot(newSnapshot);
+    const std::vector<float> after = streamPlayback(session, 1024, 256);
+    // Sample 1200 (local 0, silent) applies CC7=64 from restored gain 0 -> g = a * T.
+    // Sample 1201 is local frame 1: g1 = a * T, g2 = T + (1 - a)(g1 - T).
+    const double g1 = a * target;
+    const double g2 = target + (1.0 - a) * (g1 - target);
+    checkClose(leftAt(after, 1), flatVoice(1, 69, 127, kSampleRate) * g2, 1e-7);
+    checkClose(leftAt(after, 2),
+               flatVoice(2, 69, 127, kSampleRate) * (target + (1.0 - a) * (g2 - target)), 1e-7);
+}
+
+// --- prepare validation ----------------------------------------------------------------
+
+TEST_CASE(rendererPrepareRejectsOutOfRangeControlEvents) {
+    const RenderSnapshot good = notedSnapshot(0, {controlEvent(240, 0, 0, 7, 64)});
+    {
+        Renderer renderer(good);
+        CHECK(!throwsInvalidArgument([&] { renderer.prepare({kSampleRate, kBlockSize}); }));
+    }
+    const auto rejectsWithControl = [&good](RenderEvent control) {
+        RenderSnapshot snapshot = good;
+        snapshot.events = {good.events[0], good.events[1], control};
+        Renderer renderer(snapshot);
+        return throwsInvalidArgument([&] { renderer.prepare({kSampleRate, kBlockSize}); });
+    };
+    // Controller not in {7, 11, 64}.
+    CHECK(rejectsWithControl(controlEvent(240, 0, 0, 1, 64)));
+    CHECK(rejectsWithControl(controlEvent(240, 0, 0, 74, 64)));
+    CHECK(rejectsWithControl(controlEvent(240, 0, 0, -1, 64)));
+    CHECK(rejectsWithControl(controlEvent(240, 0, 0, 128, 64)));
+    // Value out of 0..127 for the consumed controllers.
+    CHECK(rejectsWithControl(controlEvent(240, 0, 0, 7, 128)));
+    CHECK(rejectsWithControl(controlEvent(240, 0, 0, 7, -1)));
+    CHECK(rejectsWithControl(controlEvent(240, 0, 0, 11, 128)));
+    CHECK(rejectsWithControl(controlEvent(240, 0, 0, 64, -1)));
+    CHECK(rejectsWithControl(controlEvent(240, 0, 0, 11, -1)));
+    CHECK(rejectsWithControl(controlEvent(240, 0, 0, 64, 128)));
+    // Channel out of 0..15.
+    CHECK(rejectsWithControl(controlEvent(240, 0, 16, 7, 64)));
+    CHECK(rejectsWithControl(controlEvent(240, 0, -1, 7, 64)));
+    CHECK(rejectsWithControl(controlEvent(240, 0, 16, 64, 127)));
+    CHECK(rejectsWithControl(controlEvent(240, 0, 16, 11, 64)));
+    // Track index equal to tracks.size().
+    CHECK(rejectsWithControl(controlEvent(240, 1, 0, 7, 64)));
+    // Pitch Bend value out of 0..16383, channel and track out of range.
+    CHECK(rejectsWithControl(bendEvent(240, 0, 0, 16384)));
+    CHECK(rejectsWithControl(bendEvent(240, 0, 0, -1)));
+    CHECK(rejectsWithControl(bendEvent(240, 0, 16, 8192)));
+    CHECK(rejectsWithControl(bendEvent(240, 1, 0, 8192)));
+    // Note channels are range-checked too (defensive against hand-built snapshots).
+    {
+        RenderSnapshot snapshot = good;
+        snapshot.events[0].channel = 16;
+        Renderer renderer(snapshot);
+        CHECK(throwsInvalidArgument([&] { renderer.prepare({kSampleRate, kBlockSize}); }));
+    }
+    {
+        RenderSnapshot snapshot = good;
+        snapshot.events[1].channel = -1;
+        Renderer renderer(snapshot);
+        CHECK(throwsInvalidArgument([&] { renderer.prepare({kSampleRate, kBlockSize}); }));
+    }
+    // Boundary values are accepted.
+    RenderSnapshot boundary = good;
+    boundary.events = {
+        boundary.events[0],
+        boundary.events[1],
+        controlEvent(0, 0, 0, 7, 0),
+        controlEvent(0, 0, 15, 11, 127),
+        controlEvent(0, 0, 15, 64, 127),
+        bendEvent(0, 0, 0, 0),
+        bendEvent(0, 0, 15, 16383),
+    };
+    Renderer boundaryRenderer(boundary);
+    CHECK(!throwsInvalidArgument([&] { boundaryRenderer.prepare({kSampleRate, kBlockSize}); }));
+}
+
+TEST_CASE(rendererPrepareFailureKeepsPriorPreparedState) {
+    // The renderer keeps a reference to the snapshot, so mutating it after a successful
+    // prepare exercises a failing prepare() on an already-prepared renderer.
+    RenderSnapshot snapshot = notedSnapshot(0, {controlEvent(240, 0, 0, 7, 64)});
+    Renderer renderer(snapshot);
+    renderer.prepare({kSampleRate, kBlockSize});
+    const std::size_t totalBefore = renderer.totalFrames();
+    const std::uint64_t tickFrameBefore = renderer.frameForTick(480);
+    // Render through the CC7 event so the voice and the channel gain state are non-trivial.
+    const OfflineRenderResult reference = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(reference.frameCount == 24000);
+    std::vector<float> block(512 * 2, 0.0f);
+    for (int i = 0; i < 14; ++i) {
+        CHECK(renderer.renderBlock(std::span<float>(block), 512) == 512);
+    }
+    CHECK(renderer.positionFrames() == 7168);
+    const std::uint64_t positionBefore = renderer.positionFrames();
+
+    // Corrupt the snapshot after prepare: controller 1 is not consumed.
+    snapshot.events[2].controller = 1;
+    CHECK(throwsInvalidArgument([&] { renderer.prepare({kSampleRate, kBlockSize}); }));
+    CHECK(renderer.positionFrames() == positionBefore);
+    CHECK(renderer.totalFrames() == totalBefore);
+    CHECK(renderer.frameForTick(480) == tickFrameBefore);
+
+    // The preserved prepared state (schedule, voice pool, channel gain, cursor) renders
+    // exactly like the untouched offline render for every remaining frame.
+    const std::vector<float> rest = drainRenderer(renderer, kBlockSize);
+    const std::vector<float> expected(reference.interleaved.begin() + 7168 * 2,
+                                      reference.interleaved.end());
+    checkVectorEquals(rest, expected);
+
+    // The old gain point table also survives a failing prepare: locate() past the CC7
+    // event must still restore 64/127 rather than 1.0.
+    RenderSnapshot locatedSnapshot = notedSnapshot(0, {controlEvent(240, 0, 0, 7, 64)});
+    locatedSnapshot.events.push_back(noteEvent(400, RenderEventKind::NoteOn, 0, 60, 127, 2));
+    locatedSnapshot.events.push_back(noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 2));
+    Renderer located(locatedSnapshot);
+    located.prepare({kSampleRate, kBlockSize});
+    locatedSnapshot.events[2].controller = 1;
+    CHECK(throwsInvalidArgument([&] { located.prepare({kSampleRate, kBlockSize}); }));
+    located.locate(10000);
+    const std::vector<float> afterLocate = drainRenderer(located, kBlockSize);
+    const double target = 64.0 / 127.0;
+    // The NoteOn at tick 400 (frame 10000) is pending at locate position 10000; its first
+    // audible frame (local frame 1) is scaled by the restored 64/127.
+    CHECK(afterLocate.size() == static_cast<std::size_t>(24000 - 10000) * 2);
+    checkClose(leftAt(afterLocate, 1), flatVoice(1, 60, 127, kSampleRate) * target, 1e-6);
+    checkClose(leftAt(afterLocate, 100), flatVoice(100, 60, 127, kSampleRate) * target, 1e-6);
+}
+
+TEST_CASE(rendererPrepareAcceptsBuiltSnapshotControls) {
+    // buildRenderSnapshot output with all four control kinds never throws prepare() and
+    // keeps the v0.5 totalFrames rule (last NoteOff + release; control events add nothing).
+    Project project;
+    project.tempoMap = {{0, 500000}};
+    project.timeSignatures = {{0, 4, 4}};
+    Track coreTrack = makeCoreTrack("t1", "Track");
+    Clip clip;
+    clip.id = "c1";
+    clip.lengthTicks = 1920;
+    clip.notes = {Note{"n1", 60, 100, 0, 0, 720}};
+    clip.controlEvents = {
+        ControlEvent{"e1", 0, ControlEventType::ControlChange, 0, 7, 64, 0},
+        ControlEvent{"e2", 120, ControlEventType::ControlChange, 0, 11, 100, 0},
+        ControlEvent{"e3", 240, ControlEventType::ControlChange, 0, 64, 127, 0},
+        ControlEvent{"e4", 360, ControlEventType::PitchBend, 0, 0, 8192, 0},
+        ControlEvent{"e5", 480, ControlEventType::ControlChange, 15, 7, 0, 0},
+    };
+    coreTrack.clips = {clip};
+    project.tracks = {coreTrack};
+    const RenderSnapshot snapshot = buildRenderSnapshot(project);
+    CHECK(snapshot.events.size() == 7);
+    Renderer renderer(snapshot);
+    CHECK(!throwsInvalidArgument([&] { renderer.prepare({kSampleRate, kBlockSize}); }));
+    CHECK(renderer.totalFrames() == 18000 + 2400);
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(result.frameCount == 20400);
+
+    // Built project with CC7=64 and CC11=100 on the note's channel vs the same project
+    // without controls: once settled, the ratio is (64/127) * (100/127).
+    Project plain = project;
+    plain.tracks[0].clips[0].controlEvents.clear();
+    const RenderSnapshot plainSnapshot = buildRenderSnapshot(plain);
+    const OfflineRenderResult plainResult =
+        renderOffline(plainSnapshot, {kSampleRate, kBlockSize});
+    // Frame 20000 is inside the note (onset 0, NoteOff 18000); CC7/CC11 at 0 have settled.
+    const std::size_t probe = 20000;
+    CHECK(std::fabs(leftAt(plainResult, probe)) > 1e-5);
+    checkClose(leftAt(result, probe),
+               leftAt(plainResult, probe) * (64.0 / 127.0) * (100.0 / 127.0), 1e-6);
+}
+
+// --- Determinism, block size, totalFrames ---------------------------------------------
+
+TEST_CASE(rendererControlEventsBlockSizeIndependentAndDeterministic) {
+    // Two voices on channels 0 and 1, each driven by CC7/CC11 events on both channels.
+    std::vector<RenderEvent> events = {
+        noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        noteEvent(0, RenderEventKind::NoteOn, 0, 69, 127, 2),
+        controlEvent(120, 0, 0, 7, 64),
+        controlEvent(180, 0, 1, 11, 100),
+        controlEvent(240, 0, 0, 11, 100),
+        controlEvent(360, 0, 1, 7, 0),
+        controlEvent(480, 0, 0, 7, 127),
+        controlEvent(600, 0, 1, 11, 0),
+        controlEvent(720, 0, 0, 11, 64),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 69, 127, 2),
+    };
+    events[0].channel = 0;
+    events[1].channel = 1;
+    events[9].channel = 0;
+    events[10].channel = 1;
+    const RenderSnapshot snapshot = singleTrackSnapshot(std::move(events));
+    const OfflineRenderResult r32 = renderOffline(snapshot, {kSampleRate, 32});
+    const OfflineRenderResult r64 = renderOffline(snapshot, {kSampleRate, 64});
+    const OfflineRenderResult r512 = renderOffline(snapshot, {kSampleRate, 512});
+    CHECK(r32.frameCount == 24000);
+    CHECK(r64.frameCount == 24000);
+    CHECK(r512.frameCount == 24000);
+    CHECK(r32.interleaved == r64.interleaved);
+    CHECK(r32.interleaved == r512.interleaved);
+    const OfflineRenderResult again = renderOffline(snapshot, {kSampleRate, 512});
+    CHECK(std::memcmp(again.interleaved.data(), r512.interleaved.data(),
+                      r512.interleaved.size() * sizeof(float)) == 0);
+}
+
+TEST_CASE(rendererControlEventsDoNotChangeTotalFrames) {
+    const RenderSnapshot plain = notedSnapshot(0);
+    RenderSnapshot controlled = notedSnapshot(0);
+    controlled.events.push_back(controlEvent(0, 0, 0, 7, 64));
+    controlled.events.push_back(controlEvent(480, 0, 0, 11, 0));
+    controlled.events.push_back(controlEvent(960, 0, 0, 7, 0));
+    Renderer plainRenderer(plain);
+    plainRenderer.prepare({kSampleRate, kBlockSize});
+    Renderer controlledRenderer(controlled);
+    controlledRenderer.prepare({kSampleRate, kBlockSize});
+    CHECK(controlledRenderer.totalFrames() == plainRenderer.totalFrames());
+    CHECK(controlledRenderer.totalFrames() == 24000);
+
+    // Control events alone (no notes) produce no frames.
+    const RenderSnapshot controlsOnly = singleTrackSnapshot({
+        controlEvent(0, 0, 0, 7, 64),
+        controlEvent(240, 0, 0, 11, 0),
+    });
+    Renderer emptyRenderer(controlsOnly);
+    emptyRenderer.prepare({kSampleRate, kBlockSize});
+    CHECK(emptyRenderer.totalFrames() == 0);
+    const OfflineRenderResult emptyResult = renderOffline(controlsOnly, {kSampleRate, kBlockSize});
+    CHECK(emptyResult.frameCount == 0);
+    CHECK(emptyResult.interleaved.empty());
+}
+
+TEST_CASE(rendererControlEventsMultiplyWithTrackGain) {
+    // Track gain 0.5 multiplies the channel gain: settled output = voice * 0.5 * 64/127.
+    RenderTrack track = makeTrack(0.5, 0.0, true, kFlatPreset);
+    const RenderSnapshot snapshot = makeSnapshot(
+        {track},
+        {
+            noteEvent(0, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            controlEvent(0, 0, 0, 7, 64),
+            noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        });
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    const std::size_t settled = 20000;
+    const double expected = flatVoice(settled, 60, 127, kSampleRate) * 0.5 * (64.0 / 127.0);
+    checkClose(leftAt(result, settled), expected, 1e-6);
+    checkClose(rightAt(result, settled), expected, 1e-6);
+}
+
+TEST_CASE(rendererCc7SmallValueUsesFloatingDivision) {
+    // CC7=1 -> 1/127 (0.00787...), not integer 0: the output stays non-zero after settling.
+    const RenderSnapshot snapshot = notedSnapshot(0, {controlEvent(0, 0, 0, 7, 1)});
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    const std::size_t settled = 20000;
+    checkClose(leftAt(result, settled),
+               flatVoice(settled, 60, 127, kSampleRate) * (1.0 / 127.0), 1e-7);
+    CHECK(std::fabs(leftAt(result, settled)) > 1e-5);
+}
+
+TEST_CASE(rendererCc7ZeroOnNoteOnSampleThenRestoreBeforeNoteOff) {
+    // CC7=0 and NoteOn at frame 6000 (tick 240), CC7=127 at frame 12000 (tick 480), NoteOff
+    // at 24000. Sample 6000 is phase 0; the note's first audible frame 6001 shows the second
+    // step (1 - a)^2, and after the restore the voice returns to unity before NoteOff.
+    RenderSnapshot snapshot;
+    snapshot.tempoMap = {{0, 500000}};
+    snapshot.tracks = {makeTrack()};
+    snapshot.events = {
+        controlEvent(240, 0, 0, 7, 0),
+        noteEvent(240, RenderEventKind::NoteOn, 0, 60, 127, 1),
+        controlEvent(480, 0, 0, 7, 127),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+    };
+    const double a = gainSmoothing(kSampleRate);
+    const OfflineRenderResult result = renderOffline(snapshot, {kSampleRate, kBlockSize});
+    CHECK(result.frameCount == 24000);
+    checkClose(leftAt(result, 6001), flatVoice(1, 60, 127, kSampleRate) * (1.0 - a) * (1.0 - a),
+               1e-7);
+    // The note's local frame at 23999 is 23999 - 6000 = 17999.
+    checkClose(leftAt(result, 23999), flatVoice(17999, 60, 127, kSampleRate), 1e-7);
+}

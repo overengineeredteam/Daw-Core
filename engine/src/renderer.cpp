@@ -19,6 +19,9 @@ constexpr double kReferencePitchHz = 440.0;
 constexpr int kReferencePitch = 69;
 constexpr double kAmplitudeScale = 0.1;
 constexpr double kFilterBypassRatio = 0.45;
+constexpr int kMidiChannelCount = 16;
+// 5 ms time constant for the channel-gain one-pole (docs/data-models.md 12.2).
+constexpr double kChannelGainSmoothingSeconds = 0.005;
 
 struct ScheduledEvent {
     std::size_t sample = 0;
@@ -28,6 +31,16 @@ struct ScheduledEvent {
     std::uint32_t noteInstance = 0;
     RenderEventKind kind = RenderEventKind::NoteOn;
     int channel = 0;
+    int controller = 0;
+    int value = 0;
+};
+
+// One entry per CC7/CC11-relevant sample per channel; same-sample events are merged into
+// the last entry of that sample (docs/data-models.md 12.5).
+struct GainPoint {
+    std::size_t sample = 0;
+    double volume = 1.0;
+    double expression = 1.0;
 };
 
 struct TrackVoiceParams {
@@ -262,6 +275,12 @@ struct Renderer::Impl {
     std::size_t currentSample_ = 0;
     std::size_t totalFrames_ = 0;
     std::size_t ignoredNoteOns_ = 0;
+    std::array<double, kMidiChannelCount> volume_{};
+    std::array<double, kMidiChannelCount> expression_{};
+    std::array<double, kMidiChannelCount> channelGainTarget_{};
+    std::array<double, kMidiChannelCount> channelGain_{};
+    double gainSmoothing_ = 0.0;
+    std::array<std::vector<GainPoint>, kMidiChannelCount> gainPoints_;
 
     void startNoteOn(const ScheduledEvent& event) {
         Voice* slot = nullptr;
@@ -325,8 +344,29 @@ struct Renderer::Impl {
                 startNoteOn(event);
             } else if (event.kind == RenderEventKind::NoteOff) {
                 startNoteOff(event);
+            } else if (event.kind == RenderEventKind::ControlChange) {
+                const int channel = event.channel;
+                if (event.controller == 7) {
+                    volume_[channel] = static_cast<double>(event.value) / 127.0;
+                    channelGainTarget_[channel] = volume_[channel] * expression_[channel];
+                } else if (event.controller == 11) {
+                    expression_[channel] = static_cast<double>(event.value) / 127.0;
+                    channelGainTarget_[channel] = volume_[channel] * expression_[channel];
+                } else if (event.controller == 64) {
+                    // Sustain pedal is consumed starting with M-3 (docs/data-models.md 12.3).
+                }
+            } else if (event.kind == RenderEventKind::PitchBend) {
+                // Pitch bend is consumed starting with M-4 (docs/data-models.md 12.3).
             }
             ++eventCursor_;
+        }
+
+        // One smoothing step per sample after events, before any voice reads the gain, so
+        // the event sample already uses the new target. Fixed 0..15 order keeps the
+        // floating-point state deterministic.
+        for (int channel = 0; channel < kMidiChannelCount; ++channel) {
+            channelGain_[channel] +=
+                gainSmoothing_ * (channelGainTarget_[channel] - channelGain_[channel]);
         }
 
         std::fill(trackLeft_.begin(), trackLeft_.end(), 0.0);
@@ -374,8 +414,10 @@ struct Renderer::Impl {
                 voice.filterState += voice.filterAlpha * (x - voice.filterState);
                 x = voice.filterState;
             }
-            trackLeft_[voice.trackIndex] += x * trackMix_[voice.trackIndex].currentLeft;
-            trackRight_[voice.trackIndex] += x * trackMix_[voice.trackIndex].currentRight;
+            trackLeft_[voice.trackIndex] +=
+                x * trackMix_[voice.trackIndex].currentLeft * channelGain_[voice.channel];
+            trackRight_[voice.trackIndex] +=
+                x * trackMix_[voice.trackIndex].currentRight * channelGain_[voice.channel];
 
             voice.phase += voice.phaseIncrement;
             voice.age += 1;
@@ -417,11 +459,24 @@ void Renderer::prepare(const RenderConfig& config) {
     // Built first so an invalid tempoMap throws before any renderer state is modified.
     const core::TempoMap tempoMap(impl_->snapshot_.tempoMap);
     for (const RenderEvent& event : impl_->snapshot_.events) {
-        if (event.kind != RenderEventKind::NoteOn && event.kind != RenderEventKind::NoteOff) {
-            continue;
-        }
+        // All four kinds enter scheduled_; validate every field range here so a hand-built
+        // RenderSnapshot cannot index outside the fixed per-channel / per-track arrays.
         if (event.trackIndex >= impl_->snapshot_.tracks.size()) {
             throw std::invalid_argument("RenderSnapshot: event references an unknown track");
+        }
+        if (event.channel < 0 || event.channel >= kMidiChannelCount) {
+            throw std::invalid_argument("RenderSnapshot: event channel out of range");
+        }
+        if (event.kind == RenderEventKind::ControlChange) {
+            const bool knownController =
+                event.controller == 7 || event.controller == 11 || event.controller == 64;
+            if (!knownController || event.value < 0 || event.value > 127) {
+                throw std::invalid_argument("RenderSnapshot: control change out of range");
+            }
+        } else if (event.kind == RenderEventKind::PitchBend) {
+            if (event.value < 0 || event.value > 16383) {
+                throw std::invalid_argument("RenderSnapshot: pitch bend out of range");
+            }
         }
     }
 
@@ -441,9 +496,6 @@ void Renderer::prepare(const RenderConfig& config) {
     impl.scheduled_.clear();
     impl.scheduled_.reserve(impl.snapshot_.events.size());
     for (const RenderEvent& event : impl.snapshot_.events) {
-        if (event.kind != RenderEventKind::NoteOn && event.kind != RenderEventKind::NoteOff) {
-            continue;
-        }
         ScheduledEvent scheduled;
         scheduled.sample =
             static_cast<std::size_t>(tempoMap.framesForTick(event.tick, config.sampleRate));
@@ -453,6 +505,8 @@ void Renderer::prepare(const RenderConfig& config) {
         scheduled.noteInstance = event.noteInstance;
         scheduled.kind = event.kind;
         scheduled.channel = event.channel;
+        scheduled.controller = event.controller;
+        scheduled.value = event.value;
         impl.scheduled_.push_back(scheduled);
     }
     // Stable: same-sample events keep the snapshot's tick -> kind -> noteInstance order.
@@ -475,6 +529,40 @@ void Renderer::prepare(const RenderConfig& config) {
         impl.totalFrames_ = std::max(
             impl.totalFrames_, lastNoteOff[track] + impl.trackParams_[track].releaseSamples);
     }
+
+    // Gain point tables for locate() restoration: volume/expression follow scheduled_ order;
+    // events sharing a sample merge into one point, each field keeping its last value.
+    for (auto& points : impl.gainPoints_) {
+        points.clear();
+    }
+    std::array<double, kMidiChannelCount> volume;
+    std::array<double, kMidiChannelCount> expression;
+    volume.fill(1.0);
+    expression.fill(1.0);
+    for (const ScheduledEvent& event : impl.scheduled_) {
+        if (event.kind != RenderEventKind::ControlChange) continue;
+        if (event.controller != 7 && event.controller != 11) continue;
+        const int channel = event.channel;
+        if (event.controller == 7) {
+            volume[channel] = static_cast<double>(event.value) / 127.0;
+        } else {
+            expression[channel] = static_cast<double>(event.value) / 127.0;
+        }
+        std::vector<GainPoint>& points = impl.gainPoints_[channel];
+        if (points.empty() || points.back().sample != event.sample) {
+            points.push_back(GainPoint{event.sample, volume[channel], expression[channel]});
+        } else {
+            points.back().volume = volume[channel];
+            points.back().expression = expression[channel];
+        }
+    }
+
+    impl.volume_.fill(1.0);
+    impl.expression_.fill(1.0);
+    impl.channelGainTarget_.fill(1.0);
+    impl.channelGain_.fill(1.0);
+    impl.gainSmoothing_ = 1.0 - std::exp(-1.0 / (kChannelGainSmoothingSeconds *
+                                                 static_cast<double>(config.sampleRate)));
 
     impl.trackLeft_.assign(impl.trackParams_.size(), 0.0);
     impl.trackRight_.assign(impl.trackParams_.size(), 0.0);
@@ -534,6 +622,26 @@ void Renderer::locate(std::uint64_t frame) {
     for (TrackMix& mix : impl.trackMix_) {
         mix.gainCurve.reset(position);
         mix.panCurve.reset(position);
+    }
+    // Restore the state strictly before position: events at exactly position are left for
+    // the next renderBlock. channelGain jumps straight to the target with no smooth history.
+    for (int channel = 0; channel < kMidiChannelCount; ++channel) {
+        const std::vector<GainPoint>& points = impl.gainPoints_[channel];
+        const auto it = std::lower_bound(
+            points.begin(), points.end(), position,
+            [](const GainPoint& point, std::size_t sample) { return point.sample < sample; });
+        if (points.empty() || it == points.begin()) {
+            impl.volume_[channel] = 1.0;
+            impl.expression_[channel] = 1.0;
+            impl.channelGainTarget_[channel] = 1.0;
+            impl.channelGain_[channel] = 1.0;
+        } else {
+            const GainPoint& point = *(it - 1);
+            impl.volume_[channel] = point.volume;
+            impl.expression_[channel] = point.expression;
+            impl.channelGainTarget_[channel] = point.volume * point.expression;
+            impl.channelGain_[channel] = impl.channelGainTarget_[channel];
+        }
     }
 }
 

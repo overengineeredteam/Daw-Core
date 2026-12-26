@@ -36,8 +36,10 @@ public:
     Renderer& operator=(Renderer&&) noexcept;
 
     // Validates config, converts ticks to samples, resets the voice pool and cursors.
-    // Throws std::invalid_argument for a non-positive sampleRate/blockSize or an invalid
-    // snapshot tempoMap (via core::TempoMap).
+    // Throws std::invalid_argument for a non-positive sampleRate/blockSize, an invalid
+    // snapshot tempoMap (via core::TempoMap), or an event with an out-of-range track,
+    // channel, controller or value (docs/data-models.md 12.2); any throw leaves the
+    // previous prepared state untouched.
     void prepare(const RenderConfig& config);
 
     // Renders min(frames, blockSize, totalFrames - currentSample) stereo frames into
@@ -52,9 +54,12 @@ public:
     std::size_t ignoredNoteOns() const;
 
     // Jumps the render position to min(frame, totalFrames): clears the voice pool (including
-    // filter state), moves the event cursor to the first event at or after the new position
-    // and resets the automation cursors. No note chase, no fade. Requires prepare(); before
-    // prepare() it is a defensive no-op. Audio thread: no allocation, no throw.
+    // filter state), moves the event cursor to the first event at or after the new position,
+    // resets the automation cursors and restores each channel's CC7/CC11 state from the last
+    // gain point strictly before the position (channelGain set directly to the target, no
+    // smoothing history; docs/data-models.md 12.5). No note chase, no fade. Requires
+    // prepare(); before prepare() it is a defensive no-op. Audio thread: no allocation, no
+    // throw.
     void locate(std::uint64_t frame);
 
     // Converts a tick to an absolute frame with the TempoMap saved by prepare().

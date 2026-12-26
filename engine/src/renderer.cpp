@@ -353,11 +353,10 @@ struct Renderer::Impl {
                     expression_[channel] = static_cast<double>(event.value) / 127.0;
                     channelGainTarget_[channel] = volume_[channel] * expression_[channel];
                 } else if (event.controller == 64) {
-                    // Sustain pedal and pitch bend are not consumed yet; explicit empty
-                    // branches keep the fixed sample-order handling visible.
+                    // Sustain pedal is consumed starting with M-3 (docs/data-models.md 12.3).
                 }
             } else if (event.kind == RenderEventKind::PitchBend) {
-                // Not consumed yet (see controller 64 above).
+                // Pitch bend is consumed starting with M-4 (docs/data-models.md 12.3).
             }
             ++eventCursor_;
         }
@@ -562,8 +561,8 @@ void Renderer::prepare(const RenderConfig& config) {
     impl.expression_.fill(1.0);
     impl.channelGainTarget_.fill(1.0);
     impl.channelGain_.fill(1.0);
-    impl.gainSmoothing_ =
-        1.0 - std::exp(-1.0 / (kChannelGainSmoothingSeconds * static_cast<double>(config.sampleRate)));
+    impl.gainSmoothing_ = 1.0 - std::exp(-1.0 / (kChannelGainSmoothingSeconds *
+                                                 static_cast<double>(config.sampleRate)));
 
     impl.trackLeft_.assign(impl.trackParams_.size(), 0.0);
     impl.trackRight_.assign(impl.trackParams_.size(), 0.0);

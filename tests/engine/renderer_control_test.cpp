@@ -245,8 +245,9 @@ TEST_CASE(rendererControlChangeAbsentKeepsOutputByteIdentical) {
 }
 
 TEST_CASE(rendererBuiltProjectWithoutControlsMatchesStrippedSnapshot) {
-    // Built snapshot of a project without any control events matches a copy stripped of
-    // control events (there are none) and renders non-empty frames.
+    // Built snapshot of a project whose only control events are CC64 and PitchBend (not
+    // consumed until M-3/M-4) equals the same snapshot stripped of those events, and a
+    // project without CC7/CC11 renders identically after the events are stripped.
     Project project;
     project.tempoMap = {{0, 500000}};
     project.timeSignatures = {{0, 4, 4}};
@@ -255,9 +256,14 @@ TEST_CASE(rendererBuiltProjectWithoutControlsMatchesStrippedSnapshot) {
     clip.id = "c1";
     clip.lengthTicks = 480;
     clip.notes = {Note{"n1", 69, 127, 0, 0, 480}};
+    clip.controlEvents = {
+        ControlEvent{"e1", 120, ControlEventType::ControlChange, 0, 64, 127, 0},
+        ControlEvent{"e2", 240, ControlEventType::PitchBend, 0, 0, 16383, 0},
+    };
     coreTrack.clips = {clip};
     project.tracks = {coreTrack};
     const RenderSnapshot built = buildRenderSnapshot(project);
+    CHECK(built.events.size() == 4);
     RenderSnapshot stripped = built;
     stripped.events.erase(
         std::remove_if(stripped.events.begin(), stripped.events.end(),
@@ -266,6 +272,7 @@ TEST_CASE(rendererBuiltProjectWithoutControlsMatchesStrippedSnapshot) {
                                   event.kind == RenderEventKind::PitchBend;
                        }),
         stripped.events.end());
+    CHECK(stripped.events.size() == 2);
     const OfflineRenderResult a = renderOffline(built, {kSampleRate, kBlockSize});
     const OfflineRenderResult b = renderOffline(stripped, {kSampleRate, kBlockSize});
     CHECK(a.frameCount == 14400);
@@ -797,6 +804,46 @@ TEST_CASE(rendererLocateAfterMultipleControlEventsUsesLastTarget) {
                        (squared + (1.0 - a) * (g1 - squared)),
                    1e-7);
     }
+    // Same-sample merge seen through locate(): CC7=64 then CC11=0 at tick 240 both fold
+    // into one point (volume T, expression 0); probing right after that sample restores 0.
+    {
+        RenderSnapshot snapshot;
+        snapshot.tempoMap = {{0, 500000}};
+        snapshot.tracks = {makeTrack()};
+        snapshot.events = {
+            controlEvent(240, 0, 0, 7, 64),
+            controlEvent(240, 0, 0, 11, 0),
+            noteEvent(280, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        };
+        Renderer renderer(snapshot);
+        renderer.prepare(config);
+        renderer.locate(6001);
+        const std::vector<float> actual = drainRenderer(renderer, kBlockSize);
+        for (std::size_t frame = 0; frame < actual.size() / 2; ++frame) {
+            CHECK(actual[frame * 2] == 0.0f);
+        }
+    }
+    // Same-sample CC7=64 then CC11=64 folds into one point (T, T); locate at the NoteOn
+    // frame restores T*T (the pending NoteOn then sounds scaled by T*T).
+    {
+        RenderSnapshot snapshot;
+        snapshot.tempoMap = {{0, 500000}};
+        snapshot.tracks = {makeTrack()};
+        snapshot.events = {
+            controlEvent(240, 0, 0, 7, 64),
+            controlEvent(240, 0, 0, 11, 64),
+            noteEvent(280, RenderEventKind::NoteOn, 0, 60, 127, 1),
+            noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 1),
+        };
+        Renderer renderer(snapshot);
+        renderer.prepare(config);
+        renderer.locate(7000);
+        const std::vector<float> actual = drainRenderer(renderer, kBlockSize);
+        CHECK(actual.size() == static_cast<std::size_t>(24000 - 7000) * 2);
+        checkClose(leftAt(actual, 1), flatVoice(1, 60, 127, kSampleRate) * squared, 1e-7);
+        checkClose(leftAt(actual, 100), flatVoice(100, 60, 127, kSampleRate) * squared, 1e-7);
+    }
 }
 
 TEST_CASE(rendererLocateDoesNotRebuildSmoothingHistory) {
@@ -1151,6 +1198,24 @@ TEST_CASE(rendererPrepareFailureKeepsPriorPreparedState) {
     const std::vector<float> expected(reference.interleaved.begin() + 7168 * 2,
                                       reference.interleaved.end());
     checkVectorEquals(rest, expected);
+
+    // The old gain point table also survives a failing prepare: locate() past the CC7
+    // event must still restore 64/127 rather than 1.0.
+    RenderSnapshot locatedSnapshot = notedSnapshot(0, {controlEvent(240, 0, 0, 7, 64)});
+    locatedSnapshot.events.push_back(noteEvent(400, RenderEventKind::NoteOn, 0, 60, 127, 2));
+    locatedSnapshot.events.push_back(noteEvent(960, RenderEventKind::NoteOff, 0, 60, 127, 2));
+    Renderer located(locatedSnapshot);
+    located.prepare({kSampleRate, kBlockSize});
+    locatedSnapshot.events[2].controller = 1;
+    CHECK(throwsInvalidArgument([&] { located.prepare({kSampleRate, kBlockSize}); }));
+    located.locate(10000);
+    const std::vector<float> afterLocate = drainRenderer(located, kBlockSize);
+    const double target = 64.0 / 127.0;
+    // The NoteOn at tick 400 (frame 10000) is pending at locate position 10000; its first
+    // audible frame (local frame 1) is scaled by the restored 64/127.
+    CHECK(afterLocate.size() == static_cast<std::size_t>(24000 - 10000) * 2);
+    checkClose(leftAt(afterLocate, 1), flatVoice(1, 60, 127, kSampleRate) * target, 1e-6);
+    checkClose(leftAt(afterLocate, 100), flatVoice(100, 60, 127, kSampleRate) * target, 1e-6);
 }
 
 TEST_CASE(rendererPrepareAcceptsBuiltSnapshotControls) {

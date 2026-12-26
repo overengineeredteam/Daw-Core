@@ -2745,7 +2745,8 @@ TEST_CASE(rendererDataModel127LocateRestoresGainPedalAndBend) {
                std::sin(1000.0 * delta67) * 0.1 * pedalEnvelope(1000) * target, 1e-7);
     const double at17500 = std::sin(1500.0 * delta67) * 0.1 * pedalEnvelope(1500) * target;
     checkClose(leftAt(after, 17500 - 15000), at17500, 1e-7);
-    // A restored pedal that was up would have released the voice at 17000 instead.
+    // A restored pedal that was up would have released the voice at 17000 instead: at
+    // 17500 the release age would be 500, so the release envelope would be 1900/2400.
     const double ifReleased =
         std::sin(1500.0 * delta67) * 0.1 * pedalEnvelope(1000) * (1900.0 / 2400.0) * target;
     CHECK(std::fabs(at17500 - ifReleased) > 1e-3);

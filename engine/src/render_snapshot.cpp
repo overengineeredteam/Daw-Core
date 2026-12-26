@@ -101,6 +101,42 @@ bool renderEventLess(const RenderEvent& left, const RenderEvent& right) {
     return left.noteInstance < right.noteInstance;
 }
 
+bool isExpandedControlEvent(const core::ControlEvent& event) {
+    if (event.type == core::ControlEventType::PitchBend) return true;
+    return event.type == core::ControlEventType::ControlChange &&
+           (event.number == 7 || event.number == 11 || event.number == 64);
+}
+
+void appendControlEvent(std::vector<RenderEvent>& events, std::size_t trackIndex,
+                        const core::Clip& clip, core::Tick windowStart, core::Tick windowEnd,
+                        const core::ControlEvent& event) {
+    if (!isExpandedControlEvent(event)) return;
+    const bool isPitchBend = event.type == core::ControlEventType::PitchBend;
+    if (event.tick < 0 || clip.startTick > core::kMaxTick - event.tick) {
+        throw std::invalid_argument("render snapshot: control event tick out of range");
+    }
+    if (event.channel < 0 || event.channel > 15) {
+        throw std::invalid_argument("render snapshot: control event channel out of range");
+    }
+    const int maxValue = isPitchBend ? 16383 : 127;
+    if (event.value < 0 || event.value > maxValue) {
+        throw std::invalid_argument("render snapshot: control event value out of range");
+    }
+
+    const core::Tick tick = clip.startTick + event.tick;
+    if (tick < windowStart || tick >= windowEnd) return;
+    events.push_back(RenderEvent{tick,
+                                 isPitchBend ? RenderEventKind::PitchBend
+                                             : RenderEventKind::ControlChange,
+                                 trackIndex,
+                                 0,
+                                 0,
+                                 0,
+                                 event.channel,
+                                 isPitchBend ? 0 : event.number,
+                                 event.value});
+}
+
 }  // namespace
 
 RenderSnapshot buildRenderSnapshot(const core::Project& project) {
@@ -135,10 +171,17 @@ RenderSnapshot buildRenderSnapshot(const core::Project& project) {
                                                       note.pitch, note.velocity, instance,
                                                       note.channel, 0, 0});
             }
+            // Array order is canonical for validated projects; unvalidated input keeps it
+            // so same-tick same-kind control events retain their insertion order.
+            for (const auto& event : clip.controlEvents) {
+                appendControlEvent(snapshot.events, trackIndex, clip, windowStart, windowEnd,
+                                   event);
+            }
         }
     }
 
-    std::sort(snapshot.events.begin(), snapshot.events.end(), renderEventLess);
+    // Stable so same-tick same-kind control events keep their insertion order.
+    std::stable_sort(snapshot.events.begin(), snapshot.events.end(), renderEventLess);
     snapshot.endTick = snapshot.events.empty() ? 0 : snapshot.events.back().tick;
     return snapshot;
 }

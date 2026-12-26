@@ -522,25 +522,43 @@ TEST_CASE(renderSnapshotEventSortOrder) {
     CHECK(snapshot.endTick == 580);
 }
 
-TEST_CASE(renderSnapshotControlEventsAreExcluded) {
+TEST_CASE(renderSnapshotExpandsSelectedControlEvents) {
     Project project = makeExampleProject();
     Clip clip = makeClip("c2", 0, 960, {Note{"n3", 60, 100, 0, 0, 480}});
     clip.controlEvents = {
-        ControlEvent{"e1", 0, ControlEventType::ControlChange, 0, 64, 127, 0},
-        ControlEvent{"e2", 900, ControlEventType::ControlChange, 0, 64, 0, 0},
-        ControlEvent{"e3", 950, ControlEventType::PitchBend, 0, 0, 8192, 0},
+        ControlEvent{"e1", 0, ControlEventType::ControlChange, 0, 7, 100, 0},
+        ControlEvent{"e2", 0, ControlEventType::ControlChange, 0, 11, 64, 0},
+        ControlEvent{"e3", 0, ControlEventType::ControlChange, 0, 64, 127, 0},
+        ControlEvent{"e4", 0, ControlEventType::PitchBend, 0, 0, 8192, 0},
+        ControlEvent{"e5", 0, ControlEventType::ControlChange, 0, 1, 64, 0},
+        ControlEvent{"e6", 0, ControlEventType::ProgramChange, 0, 0, 0, 5},
+        ControlEvent{"e7", 0, ControlEventType::PolyPressure, 0, 60, 64, 0},
+        ControlEvent{"e8", 0, ControlEventType::ChannelPressure, 0, 0, 64, 0},
+        ControlEvent{"e9", 480, ControlEventType::ControlChange, 0, 64, 0, 0},
     };
     project.tracks[0].clips = {clip};
 
     const RenderSnapshot snapshot = buildRenderSnapshot(project);
-    CHECK(snapshot.events.size() == 2);
-    CHECK(snapshot.events[0].kind == RenderEventKind::NoteOn);
-    CHECK(snapshot.events[1].kind == RenderEventKind::NoteOff);
-    // Control events do not contribute to endTick.
+    CHECK(snapshot.events.size() == 7);
+    CHECK(snapshot.events[0] ==
+          (RenderEvent{0, RenderEventKind::ControlChange, 0, 0, 0, 0, 0, 7, 100}));
+    CHECK(snapshot.events[1] ==
+          (RenderEvent{0, RenderEventKind::ControlChange, 0, 0, 0, 0, 0, 11, 64}));
+    CHECK(snapshot.events[2] ==
+          (RenderEvent{0, RenderEventKind::ControlChange, 0, 0, 0, 0, 0, 64, 127}));
+    CHECK(snapshot.events[3] ==
+          (RenderEvent{0, RenderEventKind::PitchBend, 0, 0, 0, 0, 0, 0, 8192}));
+    CHECK(snapshot.events[4] ==
+          (RenderEvent{0, RenderEventKind::NoteOn, 0, 60, 100, 1, 0, 0, 0}));
+    CHECK(snapshot.events[5] ==
+          (RenderEvent{480, RenderEventKind::ControlChange, 0, 0, 0, 0, 0, 64, 0}));
+    CHECK(snapshot.events[6] ==
+          (RenderEvent{480, RenderEventKind::NoteOff, 0, 60, 100, 1, 0, 0, 0}));
     CHECK(snapshot.endTick == 480);
 }
 
-TEST_CASE(renderSnapshotOnlyControlEventsYieldsNoEvents) {
+TEST_CASE(renderSnapshotControlEventsOutsideWindowAreDropped) {
+    // A CC7 outside the clip window [0, 960) is still excluded, so it produces no events.
     Project project = makeExampleProject();
     Clip clip = makeClip("c2", 0, 960, {});
     clip.controlEvents = {

@@ -931,6 +931,7 @@
 
 验收：
 - 同 tick 的 CC64 抬起 + NoteOff：NoteOff 不被延音；同 tick 的 CC64 按下 + NoteOff：NoteOff 被延音；不同 tick 折叠到同一 sample（`NoteOff` tick 早于 `NoteOff` 之后的 CC64 抬起 tick）时 NoteOff 被延音。
+- 不同 tick 折叠到同一 sample（如 tempo 使 tick 960 与 961 落在同一 sample）：按 tick 先后处理（不按 kind 重排）；CC64 抬起 tick 晚于 NoteOff tick 时 NoteOff 先处理并被按下中的踏板延音，`totalFrames` 按该 NoteOff 的延音结算。
 - 总帧数：延音使 `totalFrames` 变大（= CC64 抬起 sample + `releaseSamples`，或工程最后 NoteOff sample + `releaseSamples`，取大者）；无 CC64 时与 v0.3.0 相同（回归）。
 - `NoteOff` 恰在 sample 0 的轨道（手写 `RenderSnapshot`）：`totalFrames = releaseSamples`（`hasRelease` 规则，不被 0 哨兵吞掉）。
 - block size 32/64/512 下带四类控制事件的工程输出逐样本一致；同一输入两次渲染逐字节一致。

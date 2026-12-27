@@ -1658,7 +1658,7 @@ stdout（12 行，按输入逐条对应）：
 
 本节描述 v0.8.0「音频能力」对权威文档模型与引擎模型的增量：`Clip` 增加种类与音频字段、工程级 `audioSources` 表、`daw.project` schema v4、`io::WavReader`、MIDI clip 循环在 `RenderSnapshot` 的展开、`Renderer` 的音频 clip 与采样器回放。第 8 节的 `Project`/`Track`/`Clip`/`Note`/`ControlEvent`、第 9–12 节的引擎模型与第 13 节的 marker/v3 模型是输入与渲染核心；第 11 节的查询/命令入口模型按本节增量扩展（`CommandResult.affectedAudioSources`、`daw.query` 加 `list_audio_sources`，见 14.1/14.2 与 `docs/requirements.md` v0.8.0 FR-2）。流式磁盘读取与时间拉伸/变调不在本版本（ADR-0007 决策 1）。
 
-### 14.0 对第 8、9、13 节冻结条款的修订（v0.8.0 起生效）
+### 14.0 对第 8、9、12、13 节冻结条款的修订（v0.8.0 起生效）
 
 | 位置 | 原冻结原文 | v0.8.0 起 |
 |---|---|---|

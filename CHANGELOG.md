@@ -24,6 +24,9 @@
 - `io`：命令 JSON 解析 `split_clip`、`merge_clips`（`clipId`+`tick`、`firstClipId`+`secondClipId`；命令 JSON 共 37 个 op）。
 
 - `tests`：`tests/core/editing_commands_test.cpp` 追加 14 个切分/合并用例（含 1000 音符计时），`tests/io/command_json_test.cpp` 追加 5 个、`tests/cli_test.cpp` 追加 3 个（`edit`/`session batch` 的 `split_clip`/`merge_clips`）。
+- `core`：`Editor::setUndoLimit(std::size_t limit)`（把 `undoLimit_` 设为 `limit`，`undo_.size() > limit` 时从 `undo_.front()` 丢弃最旧快照直到相等，`limit == 0` 清空 `undo_`；`redo_`/`project_`/`version_` 不变、不抛异常；之后 `pushUndo` 按新上限保留）。
+
+- `tests`：`tests/core/editor_test.cpp` 追加 5 个 `setUndoLimit` 用例；`tests/io/command_json_test.cpp` 追加 3 个（`commandJsonParsesAllThirtySevenOps` 37 op 汇总、6 个新 op 混合执行与直接 C++ 一致、6 个新 op 缺字段/类型错 `CommandJsonError`；原 31 op 用例不变）。
 
 ## v0.6.0 - 2026-12-27
 

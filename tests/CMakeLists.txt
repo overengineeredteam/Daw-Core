@@ -3,6 +3,7 @@ add_executable(daw_tests
     core/commands_a_test.cpp
     core/commands_b_test.cpp
     core/document_test.cpp
+    core/editing_commands_test.cpp
     core/editor_test.cpp
     core/marker_test.cpp
     core/query_test.cpp

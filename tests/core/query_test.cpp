@@ -381,3 +381,39 @@ TEST_CASE(queryDoesNotAffectEditorStateOrVersion) {
     CHECK(findTrack(editor.project(), "t1").has_value());
     CHECK(editor.project() == before);
 }
+
+TEST_CASE(queryListMarkersEmptyAndCanonicalOrder) {
+    // A project without markers returns an empty vector, not an error.
+    CHECK(listMarkers(Project{}).empty());
+    CHECK(listMarkers(makeProject()).empty());
+
+    Project project = makeProject();
+    project.markers = {
+        Marker{"m6", 960, "Verse"},
+        Marker{"m9", 960, "B"},
+        Marker{"m10", 960, "A"},
+        Marker{"m5", 0, "Intro"},
+    };
+    const Project stored = project;
+    const std::vector<Marker> markers = listMarkers(project);
+    // tick ascending, then id string ascending ("m10" precedes "m6" and "m9").
+    CHECK(markers == (std::vector<Marker>{
+                          Marker{"m5", 0, "Intro"},
+                          Marker{"m10", 960, "A"},
+                          Marker{"m6", 960, "Verse"},
+                          Marker{"m9", 960, "B"},
+                      }));
+    // The project itself is untouched by the canonical re-sort.
+    CHECK(project == stored);
+}
+
+TEST_CASE(queryListMarkersReturnsCopies) {
+    Project project = makeProject();
+    project.markers = {Marker{"m5", 0, "Intro"}};
+    std::vector<Marker> markers = listMarkers(project);
+    CHECK(markers.size() == 1U);
+    markers[0].tick = 500;
+    markers[0].name = "Changed";
+    markers.clear();
+    CHECK(project.markers == (std::vector<Marker>{Marker{"m5", 0, "Intro"}}));
+}

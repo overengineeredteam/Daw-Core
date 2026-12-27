@@ -64,6 +64,12 @@ std::vector<Track> listTracks(const Project& project) {
     return tracks;
 }
 
+std::vector<Marker> listMarkers(const Project& project) {
+    std::vector<Marker> markers = project.markers;
+    sortMarkers(markers);
+    return markers;
+}
+
 std::optional<Track> findTrack(const Project& project, std::string_view trackId) {
     const Track* track = locateTrack(project, trackId);
     if (track == nullptr) return std::nullopt;

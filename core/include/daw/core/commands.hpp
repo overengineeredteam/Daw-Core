@@ -30,6 +30,7 @@ struct CommandResult {
     std::size_t affectedControlEvents = 0;
     std::size_t affectedAutomationLanes = 0;
     std::size_t affectedAutomationPoints = 0;
+    std::size_t affectedMarkers = 0;
     std::vector<std::string> createdIds;
 };
 
@@ -250,6 +251,23 @@ struct RemoveAutomationLaneCommand {
     std::string parameter;
 };
 
+// Markers are project-level single-point markers (docs/data-models.md 13.1); they never
+// enter the engine. set_marker updates only the fields that are provided.
+struct AddMarkerCommand {
+    Tick tick = 0;
+    std::string name;
+};
+
+struct RemoveMarkerCommand {
+    std::string markerId;
+};
+
+struct SetMarkerCommand {
+    std::string markerId;
+    std::optional<Tick> tick = std::nullopt;
+    std::optional<std::string> name = std::nullopt;
+};
+
 // Each command validates its arguments, then mutates the project or throws CommandError
 // (on a valid project, validation happens before any mutation). Editor restores the
 // pre-batch snapshot if any command throws, so a command never has to undo its own
@@ -288,6 +306,9 @@ void apply(const AddAutomationPointsCommand& command, Project& project, CommandR
 void apply(const SetAutomationPointCommand& command, Project& project, CommandResult& result);
 void apply(const RemoveAutomationPointsCommand& command, Project& project, CommandResult& result);
 void apply(const RemoveAutomationLaneCommand& command, Project& project, CommandResult& result);
+void apply(const AddMarkerCommand& command, Project& project, CommandResult& result);
+void apply(const RemoveMarkerCommand& command, Project& project, CommandResult& result);
+void apply(const SetMarkerCommand& command, Project& project, CommandResult& result);
 
 using EditCommand = std::variant<
     TestCommand,
@@ -321,6 +342,9 @@ using EditCommand = std::variant<
     AddAutomationPointsCommand,
     SetAutomationPointCommand,
     RemoveAutomationPointsCommand,
-    RemoveAutomationLaneCommand>;
+    RemoveAutomationLaneCommand,
+    AddMarkerCommand,
+    RemoveMarkerCommand,
+    SetMarkerCommand>;
 
 }  // namespace daw::core

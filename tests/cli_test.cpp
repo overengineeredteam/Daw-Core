@@ -2144,3 +2144,93 @@ TEST_CASE(cliSessionQuitAndEofStopPlaybackSilently) {
     CHECK(exitFactory.stats.size() == 1U);
     CHECK(exitFactory.stats[0].stopCalls == 1);
 }
+
+TEST_CASE(cliEditAddMarkerAndQueryListMarkers) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "marker_edit_in.json";
+    const auto commandsPath = dir / "marker_commands.json";
+    const auto outPath = dir / "marker_edit_out.json";
+    const auto outPath2 = dir / "marker_edit_out2.json";
+    const auto queryPath = dir / "marker_query.json";
+    std::filesystem::remove(outPath);
+    std::filesystem::remove(outPath2);
+    daw::io::ProjectJson::save(makeProject(), projectPath);
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"add_marker","args":{"tick":240,"name":"A"}},
+        {"op":"add_marker","args":{"tick":0,"name":"Intro"}}
+    ]})");
+
+    const CapturedOutput edit = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), outPath.string()});
+    CHECK(edit.exitCode == 0);
+    CHECK(edit.stderrText.empty());
+    CHECK(edit.stdoutText == "tracks=1 notes=2 controlEvents=2 created=m7,m8\n");
+
+    const daw::core::Project saved = daw::io::ProjectJson::load(outPath);
+    CHECK(saved.nextId == 9U);
+    CHECK(saved.markers ==
+          (std::vector<daw::core::Marker>{daw::core::Marker{"m8", 0, "Intro"},
+                                          daw::core::Marker{"m7", 240, "A"}}));
+
+    writeText(queryPath, R"({"schema":1,"queries":[{"op":"list_markers"}]})");
+    const CapturedOutput query =
+        runCliCapturingBoth({"daw_cli", "query", outPath.string(), queryPath.string()});
+    CHECK(query.exitCode == 0);
+    CHECK(query.stderrText.empty());
+    CHECK(query.stdoutText ==
+          "[[{\"id\":\"m8\",\"tick\":0,\"name\":\"Intro\"},"
+          "{\"id\":\"m7\",\"tick\":240,\"name\":\"A\"}]]\n");
+
+    // set_marker and remove_marker also work through `edit`.
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"set_marker","args":{"markerId":"m7","tick":480,"name":"Hook"}},
+        {"op":"remove_marker","args":{"markerId":"m8"}}
+    ]})");
+    const CapturedOutput edited = runCliCapturingBoth(
+        {"daw_cli", "edit", outPath.string(), commandsPath.string(), outPath2.string()});
+    CHECK(edited.exitCode == 0);
+    CHECK(edited.stderrText.empty());
+    CHECK(edited.stdoutText == "tracks=1 notes=2 controlEvents=2 created=\n");
+    const CapturedOutput queryAgain =
+        runCliCapturingBoth({"daw_cli", "query", outPath2.string(), queryPath.string()});
+    CHECK(queryAgain.exitCode == 0);
+    CHECK(queryAgain.stderrText.empty());
+    CHECK(queryAgain.stdoutText == "[[{\"id\":\"m7\",\"tick\":480,\"name\":\"Hook\"}]]\n");
+}
+
+TEST_CASE(cliSessionBatchAddMarkerAndSave) {
+    const auto dir = tempDir();
+    const auto commandsPath = dir / "session_marker_commands.json";
+    const auto outPath = dir / "session_marker_out.json";
+    const auto queryPath = dir / "session_marker_query.json";
+    std::filesystem::remove(outPath);
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"add_marker","args":{"tick":480,"name":"Bridge"}}
+    ]})");
+
+    const SessionRun run = runSessionText(makeSessionProject(),
+                                          "batch " + commandsPath.string() + "\n"
+                                          "status\n"
+                                          "save " + outPath.string() + "\n"
+                                          "quit\n");
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(run.factoryCalls == 0);
+    CHECK(run.outText ==
+          "applied: tracks=1 notes=2 controlEvents=0 created=m5\n"
+          "version=1 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
+          "playback: inactive loop=off metronome=off\n"
+          "saved: " + outPath.string() + "\n");
+
+    const daw::core::Project saved = daw::io::ProjectJson::load(outPath);
+    CHECK(saved.nextId == 6U);
+    CHECK(saved.markers ==
+          (std::vector<daw::core::Marker>{daw::core::Marker{"m5", 480, "Bridge"}}));
+
+    writeText(queryPath, R"({"schema":1,"queries":[{"op":"list_markers"}]})");
+    const CapturedOutput query =
+        runCliCapturingBoth({"daw_cli", "query", outPath.string(), queryPath.string()});
+    CHECK(query.exitCode == 0);
+    CHECK(query.stderrText.empty());
+    CHECK(query.stdoutText == "[[{\"id\":\"m5\",\"tick\":480,\"name\":\"Bridge\"}]]\n");
+}

@@ -362,7 +362,7 @@ TEST_CASE(roundTripJsonToMidiToJsonIsStable) {
 TEST_CASE(roundTripRichProjectKeepsV2Fields) {
     const Project project = makeRichProject();
     const std::string firstJson = ProjectJson::serialize(project);
-    CHECK(firstJson.find("\"version\": 2,") != std::string::npos);
+    CHECK(firstJson.find("\"version\": 3,") != std::string::npos);
     CHECK(firstJson.find("\"nextId\": 16,") != std::string::npos);
     CHECK(firstJson.find("\"id\": \"t1\"") != std::string::npos);
     CHECK(firstJson.find("\"id\": \"t13\"") != std::string::npos);

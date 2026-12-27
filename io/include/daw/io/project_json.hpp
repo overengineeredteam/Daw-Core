@@ -14,19 +14,23 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// Declared before LoadResult so its default sourceVersion can use the current schema version;
+// ProjectJson::kVersion aliases it.
+inline constexpr int kProjectVersion = 3;
+
 struct LoadResult {
     core::Project project;
-    // True when the input was a version 1 document that was migrated to v2
-    // (docs/data-models.md 8.5); lives outside Project so it never affects equality.
-    bool migratedFromV1 = false;
+    // The `version` field read from the document: 1, 2 or 3. Equals the current version when
+    // no migration happened; lives outside Project so it never affects equality.
+    int sourceVersion = kProjectVersion;
 };
 
 class ProjectJson {
 public:
     static constexpr std::string_view kFormat = "daw.project";
-    static constexpr int kVersion = 2;
+    static constexpr int kVersion = kProjectVersion;
 
-    // Always writes version 2; there is no version 1 output switch.
+    // Always writes version 3; v1/v2 inputs are migrated on read.
     static std::string serialize(const core::Project& project);
 
     static LoadResult read(std::string_view json);

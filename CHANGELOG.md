@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `core`：`Marker { id, tick, name }` 模型与 `Project.markers`（放在 `keySignatures` 与 `tracks` 之间）、`IdKind::Marker = 'm'`、`markerLess`/`sortMarkers`/`sortProject`（`tick` 升序 → `id` 字典序）；`validateProject` 增加 marker 校验（空 ID、非法 ID、序号重复（与其它对象共享全局序号）、`tick` 越界、空 name、规范顺序）。
+
+- `io`/`cli`：`daw.project` 升级到 schema v3（顶层 `keySignatures` 与 `tracks` 之间增加 `markers` 数组）；v1、v2 文档自动迁移到 v3（v2 中若带 `markers` 按未知字段丢弃）、只写 v3；`ProjectJson::kVersion = 3`（新增 `kProjectVersion = 3`）；`LoadResult::migratedFromV1` 改为 `int sourceVersion`（读入的 `version`：1/2/3）；CLI 迁移提示改为 `note: migrated project from version <源版本> to version 3`（v1 与 v2 输入分别提示 `1 to 3`/`2 to 3`）。
+
+- `tests`：新增 `tests/core/marker_test.cpp`（12 个用例：Marker 模型、`m` 前缀 ID、`markerLess`/排序、`validateProject` 各错误）与 `tests/io/project_json_v3_test.cpp`（22 个用例：v3 往返与文本、省略/未知字段、v3 拒绝、v2→v3、v1→v3、版本分支、1000 marker 校验/序列化计时）；更新 `project_json_test`/`roundtrip_test`/`roundtrip_migration_test`/`cli_test` 的 schema 版本与迁移断言（`cli_test` 追加 v2→v3 迁移提示用例）。
+
 ## v0.6.0 - 2026-12-27
 
 ### Added

@@ -4,7 +4,7 @@
 
 ## 当前版本
 
-**v0.7.0：编辑增强**（设计已冻结，2026-12-27：音符量化 `quantize_notes`、clip 切分/合并 `split_clip`/`merge_clips`、marker 模型与 `daw.project` v3（v1/v2 自动迁移）、`list_markers`、`Editor::setUndoLimit`；clip 循环推迟到阶段 6、轨道分组/总线推迟到阶段 7；待实现）
+**v0.7.0：编辑增强**（进行中：`Marker` 模型与 `daw.project` v3（v1/v2 自动迁移）已实现；marker 命令/查询、`quantize_notes`、`split_clip`/`merge_clips`、`Editor::setUndoLimit` 待实现）
 
 **v0.6.0：MIDI 语义补全**（已发布，2026-12-27：`buildRenderSnapshot` 展开 CC7/CC11/CC64 与 Pitch Bend 并改为稳定排序；`Renderer` 消费 CC7/CC11 通道增益（5ms 平滑）、CC64 延音踏板与总帧数规则、Pitch Bend（±2 半音）；`locate`/快照切换恢复通道状态；Program Change/Pressure 不消费、SysEx 不进模型）
 
@@ -20,7 +20,7 @@
 
 - SMF（`.mid`，format 0/1）解析为 SMF 原始模型
 - MIDI → `Project`（`ImportReport` 记录转换结果与告警）
-- `Project` ↔ `daw.project` JSON v2（读取 v1 时自动迁移为 v2）；v2 含 Clip、稳定 ID、混音字段、instrument、automation lane
+- `Project` ↔ `daw.project` JSON v3（读取 v1、v2 时自动迁移为 v3）；v3 含 Clip、稳定 ID、混音字段、instrument、automation lane、marker
 - `Project` → SMF format 1 导出（`ExportReport`）
 - CLI：`daw_cli midi2json <in.mid> <out.json>`、`daw_cli json2midi <in.json> <out.mid>`；另有 `edit`/`show`/`notes`/`controls`/`automation`/`query`/`session`、离线渲染 `render <project.json> <out.wav>` 与实时播放 `play <project.json> [--seconds N]`
 - 往返一致性：`MIDI → JSON → MIDI → JSON`、`JSON → MIDI → JSON` 语义逐字段相等

@@ -123,12 +123,13 @@ void printUsage(std::ostream& out) {
         << "  daw_cli session <project.json>\n";
 }
 
-// Every command that reads a project goes through loadProject so the v1 migration notice
-// (docs/decisions/0001-model-v2-decisions.md decision 5) is printed consistently.
+// Every command that reads a project goes through loadProject so the migration notice
+// (docs/data-models.md 13.3) is printed consistently.
 daw::core::Project loadProject(const std::filesystem::path& path) {
     daw::io::LoadResult loaded = daw::io::ProjectJson::loadFile(path);
-    if (loaded.migratedFromV1) {
-        std::cerr << "note: migrated project from version 1 to version 2\n";
+    if (loaded.sourceVersion < daw::io::ProjectJson::kVersion) {
+        std::cerr << "note: migrated project from version " << loaded.sourceVersion
+                  << " to version " << daw::io::ProjectJson::kVersion << "\n";
     }
     return std::move(loaded.project);
 }

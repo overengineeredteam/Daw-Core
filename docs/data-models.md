@@ -1,7 +1,7 @@
 # 数据模型说明
 
-- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 冻结；已实现并发布 v0.5.0）；第 12 节为 v0.6.0 MIDI 语义补全模型（2026-12-26 冻结；已实现并发布 v0.6.0）
-- 日期：2026-12-22（第 9 节 2026-12-24；第 10 节 2026-12-25；第 11 节 2026-12-26；第 12 节 2026-12-26）
+- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 冻结；已实现并发布 v0.5.0）；第 12 节为 v0.6.0 MIDI 语义补全模型（2026-12-26 冻结；已实现并发布 v0.6.0）；第 13 节为 v0.7.0 编辑增强模型（2026-12-27 草案）
+- 日期：2026-12-22（第 9 节 2026-12-24；第 10 节 2026-12-25；第 11 节 2026-12-26；第 12 节 2026-12-26；第 13 节 2026-12-27）
 - 说明：v0.2.0 的模型与 JSON 见第 8 节；v0.3.0 离线引擎的模型见第 9 节；v0.4.0 实时播放的模型见第 10 节；v0.5.0 命令/查询入口的请求/响应模型见第 11 节；第 2、3 节保留为 v0.1.0 的历史格式（`version 1`），并可由 8.5 节迁移。
 
 > 阅读约定：本文中每个英文术语或字段名第一次出现前，都先用中文说明它是什么；后文再次出现时不再重复解释。代码块里的示例保持英文原样。
@@ -1529,3 +1529,123 @@ stdout（12 行，按输入逐条对应）：
 7. 总帧数按 12.4 的 `hasRelease[t]`/`lastRelease[t]` 规则（显式布尔量，不用 0 哨兵）；无 CC64 时与 v0.3.0 一致。
 8. `endTick` 扩大（含控制事件）只影响 `ClickTrack` 的拍点范围与数量（可能因拍点数超过 `kMaxClicks` 使 `ClickTrack::prepare` 抛错），不影响 `totalFrames` 与循环终点；不含控制事件的工程输出与 v0.5.0 逐字节一致，含控制事件的工程按新语义输出（预期语义变化）。
 9. 不改 `Project`/`ControlEvent` 模型、工程 JSON v2、命令 JSON、命令集、CLI、合成器参数（`SynthPreset` 字段不变）；`ScheduledEvent`（`Renderer` 内部）新增 `controller`/`value` 字段；`Renderer::prepare` 校验进入 `scheduled_` 的所有事件（`trackIndex`、`channel`、`controller`、`value`）。
+
+
+---
+
+## 13. v0.7.0：编辑增强数据模型（2026-12-27 草案）
+
+本节描述 v0.7.0「编辑增强」对权威文档模型的增量改动：新增 marker、`Project.markers`、`daw.project` schema v3（含 v2→v3 迁移），以及三个编辑命令（`quantize_notes`、`split_clip`、`merge_clips`）与 `Editor::setUndoLimit` 的语义。第 8 节的 `Project`/`Track`/`Clip`/`Note`/`ControlEvent` 与第 9–12 节的引擎模型是输入与渲染核心；**本节不修改引擎任何模型**（markers 不进 `RenderSnapshot`，不影响渲染与总帧数）。
+
+### 13.0 对第 8 节冻结条款的修订（v0.7.0 起生效）
+
+| 位置 | v0.2.0 原文 | v0.7.0 起 |
+|---|---|---|
+| 8.3 `Project` 字段表 | 无 `markers` | 增加 `markers`（`Marker` 数组，默认空；见 13.1） |
+| 8.4 JSON v2 | `version` 为 2；顶层字段到 `keySignatures` 后是 `tracks` | `daw.project` `version` 为 3；顶层字段顺序 `format`、`version`、`ppq`、`nextId`、`tempoMap`、`timeSignatures`、`keySignatures`、`markers`、`tracks`；v2 文档仍可读并迁移（13.3） |
+| 8.4 ID 前缀 | `t`/`c`/`n`/`e`/`a` | 增加 `m`（`Marker`） |
+| 8.5 迁移 | 只写 v2；`version` 不是 1 或 2 报错 | 读 v1 迁移为 v3、读 v2 迁移为 v3；只写 v3；`version` 不是 1、2、3 报错 |
+| 2.9 / 8.2 规范顺序 | 无 markers | 增加 `markers`：按 `tick` 升序，同 `tick` 按 `id` 字符串字典序升序（同 `clips` 的规则，`m10` 在 `m9` 之前） |
+
+原文在第 8 节与 `docs/requirements.md` v0.2.0 节保持不动（作为 v0.2.0 发布时的历史描述）；本节是 v0.7.0 起生效的增量定义，冲突处以本节为准。
+
+### 13.1 `Marker` 与 `Project.markers`
+
+`Marker`（`core/include/daw/core/document.hpp`）：
+
+| 字段（英文） | 中文说明 | 类型 | 默认值 | 约束 |
+|---|---|---|---|---|
+| `id` | 标记 ID，格式 `m` + 序号 | string | 必填 | `m` 前缀 + 正整数、无前导零、全工程序号唯一、不复用；由 `Project.nextId` 分配 |
+| `tick` | 绝对工程 tick | int64 | `0` | 0..`kMaxTick`（`0x0FFFFFFF`） |
+| `name` | 标记名称 | string | 必填 | 非空字符串 |
+
+- `Project` 增加 `std::vector<Marker> markers`，放在 `keySignatures` 之后、`tracks` 之前（与 JSON 字段顺序一致）；默认空。
+- `IdKind` 增加 `Marker = 'm'`；`parseId`/`formatId`/`allocateId` 对 `m` 与其它类型使用同一套规则（`parseId("m5", IdKind::Marker)` 合法，`parseId("m5", IdKind::Note)` 非法）。
+- 规范顺序：`markerLess(left, right)` = `tick` 升序 → `id` 字典序升序；`sortMarkers` 用 `std::stable_sort`；`sortProject` 同时调用 `sortMarkers`。同一 `tick` 允许多个 marker；同一 `tick` 的 marker 不合并。
+- 校验（`validateProject`，路径 `/markers/<i>/...`）：`id` 非空且为合法 `m` ID（`invalid ID '<id>'`）、序号全局唯一（`duplicate ID sequence in '<id>'`）并计入 `nextId` 上限检查（`nextId must be greater than the largest assigned ID sequence (N)`）；`tick` 越界（`marker tick out of range`）；`name` 为空（`marker name must not be empty`）；数组未按 `markerLess` 排序（`markers must be sorted by tick then id`，路径 `/markers/<i>`）。
+- 命令与查询：`add_marker`/`remove_marker`/`set_marker`（`docs/requirements.md` v0.7.0 FR-2）；`core::query::listMarkers`；`QueryJson::markers`；`daw.query` op `list_markers`；命令 JSON 37 个 op、查询文件 9 个 op。
+- marker 不进入 `RenderSnapshot`、不影响 `endTick`/总帧数/`TotalFrames`/播放/节拍器；SMF 导出不写 marker meta（13.6）。
+
+### 13.2 `daw.project` v3
+
+在 v2（8.4 节）基础上只增加顶层 `markers` 数组，`version` 从 2 升为 3：
+
+- 顶层字段顺序固定：`format`、`version`、`ppq`、`nextId`、`tempoMap`、`timeSignatures`、`keySignatures`、`markers`、`tracks`。
+- `markers` 为数组；元素对象键序固定：`id`、`tick`、`name`，单行写法：
+  ```json
+  { "id": "m5", "tick": 0, "name": "Intro" }
+  ```
+  空数组与 `keySignatures` 空数组同样写作 `"markers": [\n  ],`（紧跟在前一个字段的逗号后，换行缩进两格）。
+- 解析：`markers` 可省略（等价于空数组，与 v2 的 `keySignatures` 规则相同）；存在时必须是数组、元素必须是对象；`id` 必须是字符串、`tick` 必须是整数 tick（0..`kMaxTick`，非整数或越界报 `markers[i].tick must be an integer tick`/`markers[i].tick is out of range`）、`name` 必须是字符串；未知字段忽略。解析后 `validateProject` 校验 ID/名称/规范顺序。
+- 写出：`ProjectJson::kVersion = 3`；总是写 `markers`（空时写空数组）；`validateProject` 通过后才写。
+- 加载器分支：`version == 1` → 按 8.5 迁移为 v2 再补空 `markers`（得到 v3 工程）；`version == 2` → 按 8.4 的 v2 规则严格解析（`nextId` 必填、`keySignatures` 可省略、未知字段忽略、`markers` 若存在也被忽略——但 v2 不应有 markers；实现上按 v2 规则解析，不把 `markers` 作为必填，解析后 `markers` 为空）再得到 v3 工程；`version == 3` → 按本节解析；其他整数 → `unsupported version N`。
+  - v2 文档里出现的 `markers` 字段：按 v2「未知字段忽略」规则处理（丢弃，不迁移进 v3 的 `markers`）；v2 没有 markers 的定义。
+- `LoadResult`：`int sourceVersion = ProjectJson::kVersion`（读入文档的 `version`：1、2 或 3；未迁移时为 `ProjectJson::kVersion`）。原 `migratedFromV1` 布尔字段删除（不保留别名；调用方按 `sourceVersion < ProjectJson::kVersion` 判断迁移）。
+- CLI：`loadProject` 在 `sourceVersion < ProjectJson::kVersion` 时输出 `note: migrated project from version <sourceVersion> to version 3`（如 `note: migrated project from version 2 to version 3`）；不迁移不输出。
+
+### 13.3 迁移 v2 → v3 与 v1 → v3
+
+- v2 → v3：按 8.4 节校验 v2 文档（与 v0.6.0 的 v2 解析等价），得到 `Project`，`markers` 留空，按 13.1 的规则重新 `validateProject`（必然通过）；`sourceVersion = 2`。
+- v1 → v3：先按 8.5 节 v1 → v2 迁移（生成 clip、分配 ID、补默认字段），`markers` 留空；`sourceVersion = 1`。
+- 只写 v3；`version` 不是 1、2、3 报错（如 `unsupported version 4`）。
+- 迁移不分配 marker ID，不改变 `nextId` 与已有 ID 顺序。
+- CLI 迁移提示：v1 输入 `note: migrated project from version 1 to version 3`；v2 输入 `note: migrated project from version 2 to version 3`；提示在读取工程后、任何命令输出之前写到 stderr（与 v0.5 `query` 的规则一致）。
+
+### 13.4 量化命令 `quantize_notes` 的语义
+
+- 命令：`quantize_notes { clipId, gridTicks, noteIds? }`（命令 JSON 同名字段）。
+- 校验顺序：`clipId` 存在（`clip '<id>' does not exist`）→ `gridTicks ∈ 1..kMaxTick`（`gridTicks out of range 1..0x0FFFFFFF`）→ `noteIds`（省略 = 全部音符；给出时每个 ID 属于 clip，重复计一次、未知报 `note '<id>' does not belong to clip '<clipId>'`）→ 对每个选中音符计算并校验 `fitsInClip`（`fitsInClip(clip.startTick, newRel, note.durationTicks)` 不通过报 `note '<id>' would fall outside clip tick range after quantize`）→ 统一写入。
+- 取整公式（整数运算，无浮点）：`abs = clip.startTick + note.startTick`；`r = abs % gridTicks`；`snappedAbs = (2 * r >= gridTicks) ? (abs - r + gridTicks) : (abs - r)`；`newRel = snappedAbs - clip.startTick`。半格（`2 * r == gridTicks`，仅偶数 `gridTicks` 出现）向较大的倍数进位。
+- 只改 `Note.startTick`；其它字段不变；不检查 clip 播放窗口（窗口外音符保留，与 `move_notes` 一致）；不分配 ID；`affectedNotes += 选中音符数`（含 tick 未变的音符）；成功后 `sortNotes`。
+
+### 13.5 切分与合并命令的语义
+
+`split_clip { clipId, tick }`：
+
+- 校验：`clipId` 存在 → `tick ∈ 0..kMaxTick`（`tick out of range 0..0x0FFFFFFF`）→ `clip.startTick < tick < clip.startTick + clip.lengthTicks`（`split tick must be strictly inside clip '<id>'`）。
+- 结果：原 clip 保留 ID、`startTick` 不变、`lengthTicks = tick − clip.startTick`；同轨道新增 clip（新 `c` ID）、`startTick = tick`、`lengthTicks = 原结束 tick − tick`。
+- 音符按绝对区间归属（`absStart = clip.startTick + note.startTick`、`absEnd = absStart + durationTicks`）：
+  - `absEnd <= tick`：留左 clip，ID/相对 tick/时长不变；
+  - `absStart < tick < absEnd`：左 clip 原音符保留 ID、`durationTicks = tick − absStart`；右 clip 新建音符（新 `n` ID），`pitch`/`velocity`/`channel` 同原音符、`startTick = 0`、`durationTicks = absEnd − tick`；
+  - `absStart >= tick`：移入右 clip，ID 不变，`startTick = absStart − tick`，`durationTicks` 不变。
+  - 零时长音符（`durationTicks == 0`）按 `absStart` 归属（`absStart < tick` 留左，`>= tick` 进右），不拆。
+- 控制事件：`abs = clip.startTick + event.tick`；`abs < tick` 留左（相对 tick 不变）；`abs >= tick` 移入右（`tick = abs − tick`）；ID 不变。
+- 新 ID 顺序：先新 clip 的 `c` ID，再按切分前原 clip `notes` 的规范顺序（`noteLess`）为每个跨切点音符分配右半的新 `n` ID；`createdIds` 按此顺序。切分前先把 `clip.notes` 排成规范顺序再遍历（保证新 ID 的分配顺序与输入数组无关）。
+- 计数：`affectedClips += 2`；`affectedNotes +=`（右 clip 音符总数，含移入与新建右半）`+`（跨切点音符数）；`affectedControlEvents +=` 移入右 clip 的控制事件数。两半各自 `sortNotes`/`sortControlEvents`；`sortClips`。空的一半合法。
+
+`merge_clips { firstClipId, secondClipId }`：
+
+- 校验：两个 ID 都存在（`clip '<id>' does not exist`）且不同（`clip '<id>' cannot be merged with itself`）；同轨道（`clip '<second>' is not on the same track as '<first>'`）；`first.startTick + first.lengthTicks == second.startTick`（`clip '<second>' must start at the end of clip '<first>'`）。
+- 结果：first 保留 ID 与 `startTick`，`lengthTicks = first.lengthTicks + second.lengthTicks`；second 的每个音符移入 first，`startTick += second.startTick − first.startTick`，ID 不变；second 的每个控制事件移入 first，`tick += second.startTick − first.startTick`，ID 不变；删除 second。
+- 计数：`affectedClips += 2`；`affectedNotes +=` second 的音符数；`affectedControlEvents +=` second 的控制事件数；不分配 ID。合并后 `sortNotes`/`sortControlEvents`（first 的 `startTick` 不变，无需 `sortClips`）。
+- 对任意合法 clip，`split_clip(c, t)` 后再 `merge_clips(c, newClip)`：不含跨切点音符时恢复原结构与原文本（仅 `nextId` 不回退）；含跨切点音符时原音符保持截短、右半音符以新 ID 留在右位置（两个音符不重新合并）。
+
+### 13.6 不变量与边界
+
+- markers 与 clip 无关：marker 的 `tick` 是绝对 tick，不在 clip 窗口内也合法；marker 不参与 clip 切分/合并/移动/调整大小；切分/合并只动所属轨道的那两个 clip。
+- `Project.nextId` 仍单调递增、不随 undo/redo 回退；切分消耗的 clip/note ID 在合并后不回退（合并删除的右 clip 与右半音符 ID 不复用）。
+- SMF 导出不写 marker meta；SMF 导入不产生 marker（与 v0.1.0 第 2、3 节一致）。MIDI 往返不变（`midi → Project v3 → JSON v3 → Project v3 → MIDI` 语义一致，markers 为空时）。
+- 渲染/实时/MIDI 语义模型（第 9–12 节）与 `RenderSnapshot` 的 `RenderEvent`/`RenderTrack` 等不变；`endTick`/`totalFrames`/`locate`/快照切换不受 markers 影响。
+- `Editor::setUndoLimit(limit)`：设 `undoLimit_ = limit`，`undo_.size() > limit` 时从 `undo_.front()` 丢弃直到 `undo_.size() == limit`；`redo_`/`project_`/`version_` 不变；不抛异常。
+- 既有 31 个命令与 8 个查询 op 的字段、校验、输出与错误消息不变；`QueryJson::showLine` 与 `get_project_summary` 不加 markers 计数；`session` 行协议与 `help` 文本不变。
+
+### 13.7 例子
+
+工程：`nextId = 6`，无 tracks；marker `m5`（`tick 0`、`name "Intro"`）与 `m6`（`tick 960`、`name "Verse"`）；`tempoMap`/`timeSignatures` 为默认 120 BPM、4/4。
+
+- `daw.project` v3 文本（节选）：顶层顺序 `... "keySignatures": [...],\n  "markers": [\n    { "id": "m5", "tick": 0, "name": "Intro" },\n    { "id": "m6", "tick": 960, "name": "Verse" }\n  ],\n  "tracks": []\n}`。
+- `add_marker {tick: 240, name: "A"}`（`nextId = 6`）：分配 `m6`，`createdIds = ["m6"]`，`markers` 顺序为 `m5@0`、`m6@240`、`m7@960`（`m7` 为下一次 `add_marker` 若在 tick 960 之前的插入——具体以 `nextId` 递增为准）；同 `tick` 多个 marker 时按 ID 字符串字典序（`m10` 在 `m9` 前）。
+- `quantize_notes {clipId: "c2", gridTicks: 240}`（`c2` `startTick 0`，音符 `n1@0`、`n2@119`、`n3@120`、`n4@360`）：结果 `n1@0`、`n2@0`、`n3@240`、`n4@480`（半格进位），`affectedNotes = 4`。
+- `split_clip {clipId: "c2", tick: 960}`（`c2` `startTick 0`、`lengthTicks 1920`，音符 `n1` 0..240、`n2` 480..960、`n3` 900..1380，控制事件 `e4@120`、`e5@960`）：左 `c2`（`lengthTicks 960`）含 `n1`、`n2`（不变）、`n3`（截短为 900..960，`durationTicks 60`）、`e4`；新 clip `c5`（`startTick 960`、`lengthTicks 960`）含新音符 `n6`（pitch/velocity/channel 同 `n3`、`startTick 0`、`durationTicks 420`）与 `e5`（`tick 0`）；`createdIds = [c5, n6]`，`affectedClips = 2`、`affectedNotes = 2`（右 clip 音符总数 1 + 跨切点 1）、`affectedControlEvents = 1`。
+- `merge_clips {firstClipId: "c2", secondClipId: "c5"}`：`c2` `lengthTicks` 还原为 1920，`n6` 移到相对 tick 960..1380（`n3` 仍为 900..960），`e5` 回到相对 tick 960；`c5` 删除；`affectedClips = 2`、`affectedNotes = 1`、`affectedControlEvents = 1`、`createdIds` 为空。
+
+### 13.8 已确认的设计点（2026-12-27 冻结）
+
+1. v0.7.0 只做量化、clip 切分/合并、marker、撤销栈上限四项；clip 循环与轨道分组/总线推迟到阶段 6/7（ADR-0006 决策 1）。
+2. `daw.project` 升至 v3，只在 v2 上增加顶层 `markers`；v1/v2 输入自动迁移到 v3；只写 v3；`LoadResult::sourceVersion` 取代 `migratedFromV1`。
+3. marker 是工程级单点标记（`id`/`tick`/`name`，`m` 前缀 ID），规范顺序 `tick` → `id` 字典序；不进入引擎，不参与渲染/总帧数/SMF。
+4. 量化网格从绝对 tick 0 对齐，半格进位到较大倍数，只改 `Note.startTick`，只校验 `fitsInClip`（不校验 clip 播放窗口），不分配 ID。
+5. 切分把跨切点音符拆成左右两个音符（左保留原 ID，右新 ID）；控制事件与音符按绝对 tick 归属；新 ID 顺序固定（新 clip 先，右半音符按原 clip 音符规范顺序）；`merge_clips` 只接受同轨相邻、first 在前的两个 clip。
+6. `Editor::setUndoLimit` 裁剪最旧快照、不动 `redo_`/`project_`/`version_`；不提供 CLI/会话入口。
+7. 既有 31 个 op、8 个查询 op、`show`/`status`/`help`/`session` 行协议输出形状不变；既有测试只改 schema 版本/迁移提示/`sourceVersion` 相关断言，其余断言不改。
+8. 独立黑盒验收套件本版本更新到 v0.7.0（与 v0.3.0 一样，本版本功能需要 CLI 黑盒覆盖）。

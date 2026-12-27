@@ -527,7 +527,7 @@ TEST_CASE(cliQueryAndEditPrintMigrationNoticeForV1) {
     CHECK(saved.find("\"version\": 3,") != std::string::npos);
     CHECK(saved.find("\"name\": \"New\"") != std::string::npos);
 
-    // The saved v2 file no longer triggers the notice.
+    // The saved v3 file no longer triggers the notice.
     const CapturedOutput again = runCliCapturingBoth({"daw_cli", "show", outPath.string()});
     CHECK(again.exitCode == 0);
     CHECK(again.stderrText.empty());

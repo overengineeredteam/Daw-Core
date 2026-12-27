@@ -191,7 +191,7 @@ TEST_CASE(projectV3RejectsNonArrayMarkers) {
 
 TEST_CASE(projectV3RejectsNonObjectMarker) {
     CHECK(loadError(v3Doc("\"markers\":[[]],")) == "Project JSON: markers[0] must be an object");
-    CHECK(loadError(v3Doc("\"markers\":[{\"id\":\"m1\",\"tick\":0,\"name\":\"A\"},7]," , "20")) ==
+    CHECK(loadError(v3Doc("\"markers\":[{\"id\":\"m1\",\"tick\":0,\"name\":\"A\"},7],", "20")) ==
           "Project JSON: markers[1] must be an object");
 }
 
@@ -362,8 +362,6 @@ TEST_CASE(markerThousandValidateAndSerializePerformance) {
         marker.name = "Marker " + std::to_string(i);
         project.markers.push_back(std::move(marker));
     }
-    project.markers.push_back(Marker{"m1001", static_cast<Tick>(1000) * 240, "Extra"});
-    project.nextId = 1002;
 
     const auto validateStart = std::chrono::steady_clock::now();
     const auto issues = validateProject(project);

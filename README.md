@@ -20,7 +20,7 @@
 
 - SMF（`.mid`，format 0/1）解析为 SMF 原始模型
 - MIDI → `Project`（`ImportReport` 记录转换结果与告警）
-- `Project` ↔ `daw.project` JSON v2（读取 v1 时自动迁移为 v2）；v2 含 Clip、稳定 ID、混音字段、instrument、automation lane
+- `Project` ↔ `daw.project` JSON v3（读取 v1、v2 时自动迁移为 v3）；v3 含 Clip、稳定 ID、混音字段、instrument、automation lane、marker
 - `Project` → SMF format 1 导出（`ExportReport`）
 - CLI：`daw_cli midi2json <in.mid> <out.json>`、`daw_cli json2midi <in.json> <out.mid>`；另有 `edit`/`show`/`notes`/`controls`/`automation`/`query`/`session`、离线渲染 `render <project.json> <out.wav>` 与实时播放 `play <project.json> [--seconds N]`
 - 往返一致性：`MIDI → JSON → MIDI → JSON`、`JSON → MIDI → JSON` 语义逐字段相等

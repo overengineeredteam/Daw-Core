@@ -23,7 +23,7 @@
 
 - `io`：命令 JSON 解析 `split_clip`、`merge_clips`（`clipId`+`tick`、`firstClipId`+`secondClipId`；命令 JSON 共 37 个 op）。
 
-- `tests`：`tests/core/editing_commands_test.cpp` 追加 13 个切分/合并用例（含 1000 音符计时），`tests/io/command_json_test.cpp` 追加 5 个、`tests/cli_test.cpp` 追加 4 个（`edit`/`session batch` 的 `split_clip`/`merge_clips`）。
+- `tests`：`tests/core/editing_commands_test.cpp` 追加 14 个切分/合并用例（含 1000 音符计时），`tests/io/command_json_test.cpp` 追加 5 个、`tests/cli_test.cpp` 追加 3 个（`edit`/`session batch` 的 `split_clip`/`merge_clips`）。
 
 ## v0.6.0 - 2026-12-27
 

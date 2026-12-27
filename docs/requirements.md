@@ -1029,7 +1029,7 @@
   - `version == 3`：按 8.4 规则加 `markers` 解析并 `validateProject`；
   - 其他版本（0、4 等）报错 `unsupported version N`；
   - 只写 v3（`ProjectJson::kVersion = 3`）。
-- `LoadResult`：`bool migratedFromV1` 改为 `int sourceVersion = ProjectJson::kVersion`，取值是读入文档的 `version`（1、2 或 3）；未迁移时为 `kVersion`。`sourceVersion` 不进入 JSON。
+- `LoadResult`：`bool migratedFromV1` 改为 `int sourceVersion`，取值是读入文档的 `version`（1、2 或 3）；未迁移时为当前版本 `3`（默认值：`LoadResult` 定义在 `ProjectJson` 之前，不能直接写 `= ProjectJson::kVersion`；实现可把 `ProjectJson` 声明前置，或在命名空间作用域加 `inline constexpr int kProjectVersion = 3` 并让 `ProjectJson::kVersion = kProjectVersion`，`sourceVersion` 默认取该常量）。`sourceVersion` 不进入 JSON。
 - CLI：`loadProject`（所有读工程的命令共用）在 `sourceVersion < ProjectJson::kVersion` 时向 stderr 输出一行 `note: migrated project from version <sourceVersion> to version 3`（v1 输入：`note: migrated project from version 1 to version 3`；v2 输入：`note: migrated project from version 2 to version 3`）；不迁移时不输出。
 
 验收：

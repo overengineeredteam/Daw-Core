@@ -16,7 +16,7 @@
 
 - `daw.project` `version` 从 2 升为 3；v3 在 v2 基础上只在顶层 `keySignatures` 与 `tracks` 之间增加 `markers` 数组；其余字段与校验规则不变。
 - 加载器：`version == 3` 按 v3 严格解析；`version == 2` 按 v2 规则解析后补空 `markers`（v2 文档中的 `markers` 字段按 v2「未知字段忽略」规则丢弃）；`version == 1` 先按 8.5 的 v1→v2 规则迁移再补空 `markers`；其他版本报 `unsupported version N`。写出始终为 v3（`ProjectJson::kVersion = 3`）。
-- `LoadResult::migratedFromV1`（布尔）删除，改为 `int sourceVersion`（读入文档的 `version`：1、2 或 3；未迁移时为 `kVersion`）；CLI 在 `sourceVersion < ProjectJson::kVersion` 时输出 `note: migrated project from version <sourceVersion> to version 3`（v1 输入为 `version 1 to version 3`，v2 输入为 `version 2 to version 3`）。
+- `LoadResult::migratedFromV1`（布尔）删除，改为 `int sourceVersion`（读入文档的 `version`：1、2 或 3；未迁移时为当前版本 3；默认值可用命名空间常量 `kProjectVersion`，因为 `LoadResult` 定义在 `ProjectJson` 之前）；CLI 在 `sourceVersion < ProjectJson::kVersion` 时输出 `note: migrated project from version <sourceVersion> to version 3`（v1 输入为 `version 1 to version 3`，v2 输入为 `version 2 to version 3`）。
 - 理由：marker 是工程级的新对象类型，`Project` 增加 `markers` 后 v2 无法无损表达（继续只写 v2 需要把 markers 藏在未知字段里，违背「schema 显式版本化、不暴露内部布局」）；沿用 v0.2.0 的 v1→v2 做法：读旧版本自动迁移、只写当前版本、CLI 提示。`migratedFromV1` 布尔无法区分 v1/v2 来源，迁移提示需要源版本号，所以改成 `sourceVersion`。
 - 被否方案：`markers` 放进 `tracks` 级或复用 `keySignatures`（语义不符）；`daw.project` 保持 v2 并把 markers 放到可选未知字段（旧版本加载器会静默丢弃 marker，不可接受）；维持 `migratedFromV1` 再加一个 `migratedFromV2` 布尔（两个互斥布尔不如一个源版本整数）。
 - 说明：v3 加载器对缺失 `markers` 按空数组处理（与 v2 的 `keySignatures` 对称）；旧版本加载器读到 `version: 3` 报 `unsupported version 3`，不会静默丢弃 markers；写出时总是写 `markers` 数组。

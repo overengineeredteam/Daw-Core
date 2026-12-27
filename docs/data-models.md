@@ -1580,7 +1580,7 @@ stdout（12 行，按输入逐条对应）：
 - 写出：`ProjectJson::kVersion = 3`；总是写 `markers`（空时写空数组）；`validateProject` 通过后才写。
 - 加载器分支：`version == 1` → 按 8.5 迁移为 v2 再补空 `markers`（得到 v3 工程）；`version == 2` → 按 8.4 的 v2 规则严格解析（`nextId` 必填、`keySignatures` 可省略、未知字段忽略、`markers` 若存在也被忽略——但 v2 不应有 markers；实现上按 v2 规则解析，不把 `markers` 作为必填，解析后 `markers` 为空）再得到 v3 工程；`version == 3` → 按本节解析；其他整数 → `unsupported version N`。
   - v2 文档中的 `markers` 字段按 8.4 的未知字段规则丢弃（不迁移进 v3 的 `markers`；v2 没有 markers 的定义）。v3 加载器对缺失 `markers` 按空数组处理（与 v2 的 `keySignatures` 对称），写出时总是写 `markers` 数组。
-- `LoadResult`：`int sourceVersion = ProjectJson::kVersion`（读入文档的 `version`：1、2 或 3；未迁移时为 `ProjectJson::kVersion`）。原 `migratedFromV1` 布尔字段删除（不保留别名；调用方按 `sourceVersion < ProjectJson::kVersion` 判断迁移）。
+- `LoadResult`：`int sourceVersion`（读入文档的 `version`：1、2 或 3；未迁移时为当前版本 3）。原 `migratedFromV1` 布尔字段删除（不保留别名；调用方按 `sourceVersion < ProjectJson::kVersion` 判断迁移）。默认值注意：`LoadResult` 定义在 `ProjectJson` 之前，可在命名空间作用域加 `inline constexpr int kProjectVersion = 3` 并让 `ProjectJson::kVersion = kProjectVersion`，`sourceVersion` 默认取该常量（或把 `ProjectJson` 声明前置）。
 - CLI：`loadProject` 在 `sourceVersion < ProjectJson::kVersion` 时输出 `note: migrated project from version <sourceVersion> to version 3`（如 `note: migrated project from version 2 to version 3`）；不迁移不输出。
 
 ### 13.3 迁移 v2 → v3 与 v1 → v3

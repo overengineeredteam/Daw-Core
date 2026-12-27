@@ -1,6 +1,6 @@
 # 数据模型说明
 
-- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 冻结；已实现并发布 v0.5.0）；第 12 节为 v0.6.0 MIDI 语义补全模型（2026-12-26 冻结；已实现并发布 v0.6.0）；第 13 节为 v0.7.0 编辑增强模型（2026-12-27 草案）
+- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 冻结；已实现并发布 v0.5.0）；第 12 节为 v0.6.0 MIDI 语义补全模型（2026-12-26 冻结；已实现并发布 v0.6.0）；第 13 节为 v0.7.0 编辑增强模型（2026-12-27 冻结）
 - 日期：2026-12-22（第 9 节 2026-12-24；第 10 节 2026-12-25；第 11 节 2026-12-26；第 12 节 2026-12-26；第 13 节 2026-12-27）
 - 说明：v0.2.0 的模型与 JSON 见第 8 节；v0.3.0 离线引擎的模型见第 9 节；v0.4.0 实时播放的模型见第 10 节；v0.5.0 命令/查询入口的请求/响应模型见第 11 节；第 2、3 节保留为 v0.1.0 的历史格式（`version 1`），并可由 8.5 节迁移。
 
@@ -1533,15 +1533,15 @@ stdout（12 行，按输入逐条对应）：
 
 ---
 
-## 13. v0.7.0：编辑增强数据模型（2026-12-27 草案）
+## 13. v0.7.0：编辑增强数据模型（2026-12-27 冻结）
 
-本节描述 v0.7.0「编辑增强」对权威文档模型的增量改动：新增 marker、`Project.markers`、`daw.project` schema v3（含 v2→v3 迁移），以及三个编辑命令（`quantize_notes`、`split_clip`、`merge_clips`）与 `Editor::setUndoLimit` 的语义。第 8 节的 `Project`/`Track`/`Clip`/`Note`/`ControlEvent` 与第 9–12 节的引擎模型是输入与渲染核心；**本节不修改引擎任何模型**（markers 不进 `RenderSnapshot`，不影响渲染与总帧数）。
+本节描述 v0.7.0「编辑增强」对权威文档模型的增量改动：新增 marker、`Project.markers`、`daw.project` schema v3（含 v2→v3 迁移），以及三个编辑命令（`quantize_notes`、`split_clip`、`merge_clips`）与 `Editor::setUndoLimit` 的语义。第 8 节的 `Project`/`Track`/`Clip`/`Note`/`ControlEvent` 与第 9–12 节的引擎模型是输入与渲染核心；第 11 节的查询/命令入口模型按本节增量扩展（`CommandResult` 加 `affectedMarkers`、`daw.query` 加 `list_markers`，见 13.1 与 `docs/requirements.md` v0.7.0 FR-2）。**本节不修改引擎任何模型**（markers 不进 `RenderSnapshot`，不影响渲染与总帧数）。
 
 ### 13.0 对第 8 节冻结条款的修订（v0.7.0 起生效）
 
 | 位置 | v0.2.0 原文 | v0.7.0 起 |
 |---|---|---|
-| 8.3 `Project` 字段表 | 无 `markers` | 增加 `markers`（`Marker` 数组，默认空；见 13.1） |
+| 8.1 `Project` 结构图 / 8.3 字段表（`Project` 块） | 无 `markers` | 增加 `markers`（`Marker` 数组，默认空；见 13.1） |
 | 8.4 JSON v2 | `version` 为 2；顶层字段到 `keySignatures` 后是 `tracks` | `daw.project` `version` 为 3；顶层字段顺序 `format`、`version`、`ppq`、`nextId`、`tempoMap`、`timeSignatures`、`keySignatures`、`markers`、`tracks`；v2 文档仍可读并迁移（13.3） |
 | 8.4 ID 前缀 | `t`/`c`/`n`/`e`/`a` | 增加 `m`（`Marker`） |
 | 8.5 迁移 | 只写 v2；`version` 不是 1 或 2 报错 | 读 v1 迁移为 v3、读 v2 迁移为 v3；只写 v3；`version` 不是 1、2、3 报错 |
@@ -1562,7 +1562,7 @@ stdout（12 行，按输入逐条对应）：
 - `Project` 增加 `std::vector<Marker> markers`，放在 `keySignatures` 之后、`tracks` 之前（与 JSON 字段顺序一致）；默认空。
 - `IdKind` 增加 `Marker = 'm'`；`parseId`/`formatId`/`allocateId` 对 `m` 与其它类型使用同一套规则（`parseId("m5", IdKind::Marker)` 合法，`parseId("m5", IdKind::Note)` 非法）。
 - 规范顺序：`markerLess(left, right)` = `tick` 升序 → `id` 字典序升序；`sortMarkers` 用 `std::stable_sort`；`sortProject` 同时调用 `sortMarkers`。同一 `tick` 允许多个 marker；同一 `tick` 的 marker 不合并。
-- 校验（`validateProject`，路径 `/markers/<i>/...`）：`id` 为空字符串报 `ID must not be empty`、非空但不是合法 `m` ID 报 `invalid ID '<id>'`、序号全局唯一（`duplicate ID sequence in '<id>'`）并计入 `nextId` 上限检查（`nextId must be greater than the largest assigned ID sequence (N)`）；`tick` 越界（`marker tick out of range`）；`name` 为空（`marker name must not be empty`）；数组未按 `markerLess` 排序（`markers must be sorted by tick then id`，路径 `/markers/<i>`）。
+- 校验（`validateProject`，路径 `/markers/<i>/...`）：`id` 为空字符串报 `ID must not be empty`、非空但不是合法 `m` ID 报 `invalid ID '<id>'`、序号全局唯一（`duplicate ID sequence in '<id>'`）并计入 `nextId` 上限检查（`maxSequence_` 与其它对象共享，两种 `nextId` 检查——`nextId must not exceed the maximum ID sequence (N)` 与 `nextId must be greater than the largest assigned ID sequence (N)`——都按原样生效）；`tick` 越界（`marker tick out of range`）；`name` 为空（`marker name must not be empty`）；数组未按 `markerLess` 排序（`markers must be sorted by tick then id`，路径 `/markers/<i>`）。
 - 命令与查询：`add_marker`/`remove_marker`/`set_marker`（`docs/requirements.md` v0.7.0 FR-2）；`core::query::listMarkers`；`QueryJson::markers`；`daw.query` op `list_markers`；命令 JSON 37 个 op、查询文件 9 个 op。
 - marker 不进入 `RenderSnapshot`、不影响 `endTick`/总帧数/`TotalFrames`/播放/节拍器；SMF 导出不写 marker meta（13.6）。
 
@@ -1576,10 +1576,10 @@ stdout（12 行，按输入逐条对应）：
   { "id": "m5", "tick": 0, "name": "Intro" }
   ```
   空数组与 `keySignatures` 空数组同样写作 `"markers": [\n  ],`（紧跟在前一个字段的逗号后，换行缩进两格）。
-- 解析：`markers` 可省略（等价于空数组，与 v2 的 `keySignatures` 规则相同）；存在时必须是数组、元素必须是对象；`id` 必须是字符串、`tick` 必须是整数 tick（0..`kMaxTick`，非整数或越界报 `markers[i].tick must be an integer tick`/`markers[i].tick is out of range`）、`name` 必须是字符串；未知字段忽略。解析后 `validateProject` 校验 ID/名称/规范顺序。
+- 解析：`markers` 可省略（等价于空数组；与 `docs/data-models.md` 8.4 节 v2 的 `keySignatures` 规则相同：可省略或为空数组，存在时必须是数组）；存在时必须是数组、元素必须是对象；`id` 必须是字符串、`tick` 必须是整数 tick（0..`kMaxTick`，非整数或越界报 `markers[i].tick must be an integer tick`/`markers[i].tick is out of range`）、`name` 必须是字符串；未知字段忽略。解析后 `validateProject` 校验 ID/名称/规范顺序。
 - 写出：`ProjectJson::kVersion = 3`；总是写 `markers`（空时写空数组）；`validateProject` 通过后才写。
 - 加载器分支：`version == 1` → 按 8.5 迁移为 v2 再补空 `markers`（得到 v3 工程）；`version == 2` → 按 8.4 的 v2 规则严格解析（`nextId` 必填、`keySignatures` 可省略、未知字段忽略、`markers` 若存在也被忽略——但 v2 不应有 markers；实现上按 v2 规则解析，不把 `markers` 作为必填，解析后 `markers` 为空）再得到 v3 工程；`version == 3` → 按本节解析；其他整数 → `unsupported version N`。
-  - v2 文档里出现的 `markers` 字段：按 v2「未知字段忽略」规则处理（丢弃，不迁移进 v3 的 `markers`）；v2 没有 markers 的定义。v3 加载器对缺失 `markers` 按空数组处理（与 v2 的 `keySignatures` 对称），写出时总是写 `markers` 数组。
+  - v2 文档中的 `markers` 字段按 8.4 的未知字段规则丢弃（不迁移进 v3 的 `markers`；v2 没有 markers 的定义）。v3 加载器对缺失 `markers` 按空数组处理（与 v2 的 `keySignatures` 对称），写出时总是写 `markers` 数组。
 - `LoadResult`：`int sourceVersion = ProjectJson::kVersion`（读入文档的 `version`：1、2 或 3；未迁移时为 `ProjectJson::kVersion`）。原 `migratedFromV1` 布尔字段删除（不保留别名；调用方按 `sourceVersion < ProjectJson::kVersion` 判断迁移）。
 - CLI：`loadProject` 在 `sourceVersion < ProjectJson::kVersion` 时输出 `note: migrated project from version <sourceVersion> to version 3`（如 `note: migrated project from version 2 to version 3`）；不迁移不输出。
 
@@ -1612,7 +1612,7 @@ stdout（12 行，按输入逐条对应）：
   - 零时长音符（`durationTicks == 0`）按 `absStart` 归属（`absStart < tick` 留左，`>= tick` 进右），不拆。
 - 控制事件：`abs = clip.startTick + event.tick`；`abs < tick` 留左（相对 tick 不变）；`abs >= tick` 移入右（`tick = abs − tick`）；ID 不变。
 - 新 ID 顺序：先新 clip 的 `c` ID，再按切分前原 clip `notes` 的规范顺序（`noteLess`）为每个跨切点音符分配右半的新 `n` ID；`createdIds` 按此顺序。切分前先把 `clip.notes` 排成规范顺序再遍历（保证新 ID 的分配顺序与输入数组无关）。
-- 计数：`affectedClips += 2`；`affectedNotes +=`（右 clip 音符总数，含移入与新建右半）`+`（跨切点音符数）；跨切点音符计 2 次（左半截短 + 右半新建各算一次），移入右 clip 的音符计 1 次；`affectedControlEvents +=` 移入右 clip 的控制事件数。两半各自 `sortNotes`/`sortControlEvents`；`sortClips`。空的一半合法；`clip.lengthTicks == 0` 时不存在合法切点，任何 `tick` 都报 `split tick must be strictly inside clip '<id>'`。
+- 计数：`affectedClips += 2`；`affectedNotes +=`（留在左 clip 被截短的跨切点音符数）`+`（右 clip 最终音符数，含移入与新建右半）；跨切点音符计 2 次（左半截短 + 右半新建各算一次），移入右 clip 的音符计 1 次；`affectedControlEvents +=` 移入右 clip 的控制事件数。两半各自 `sortNotes`/`sortControlEvents`；`sortClips`。空的一半合法；`clip.lengthTicks == 0` 时不存在合法切点，任何 `tick` 都报 `split tick must be strictly inside clip '<id>'`。
 
 `merge_clips { firstClipId, secondClipId }`：
 
@@ -1632,15 +1632,15 @@ stdout（12 行，按输入逐条对应）：
 
 ### 13.7 例子
 
-工程：`nextId = 6`，无 tracks；`keySignatures` 为空数组；marker `m5`（`tick 0`、`name "Intro"`）与 `m6`（`tick 960`、`name "Verse"`）；`tempoMap`/`timeSignatures` 为默认 120 BPM、4/4。
+工程：`nextId = 7`，无 tracks；`keySignatures` 为空数组；marker `m5`（`tick 0`、`name "Intro"`）与 `m6`（`tick 960`、`name "Verse"`）；`tempoMap`/`timeSignatures` 为默认 120 BPM、4/4。
 
 - `daw.project` v3 文本（顶部与结尾节选）：`"version": 3,`；`"keySignatures": [\n  ],\n  "markers": [\n    { "id": "m5", "tick": 0, "name": "Intro" },\n    { "id": "m6", "tick": 960, "name": "Verse" }\n  ],\n  "tracks": []\n}`。
-- `add_marker {tick: 240, name: "A"}`（`nextId = 6`）：分配 `m7`（`nextId` 变 7），`createdIds = ["m7"]`；`markers` 按规范顺序为 `m5@0`、`m7@240`、`m6@960`（`m6` 仍在 tick 960；同 `tick` 多个 marker 时按 ID 字符串字典序，`m10` 在 `m9` 前）。
+- `add_marker {tick: 240, name: "A"}`（`nextId = 7`）：分配 `m7`（`nextId` 变 8），`createdIds = ["m7"]`；`markers` 按规范顺序为 `m5@0`、`m7@240`、`m6@960`（`m6` 的 `tick` 未变，只是数组位置移到 `m7` 之后；同 `tick` 多个 marker 时按 ID 字符串字典序，`m10` 在 `m9` 前）。
 - `quantize_notes {clipId: "c2", gridTicks: 240}`（`c2` `startTick 0`，音符 `n1@0`、`n2@119`、`n3@120`、`n4@360`）：结果 `n1@0`、`n2@0`、`n3@240`、`n4@480`（半格进位），`affectedNotes = 4`。
 - `split_clip {clipId: "c2", tick: 960}`（`c2` `startTick 0`、`lengthTicks 1920`，音符 `n1` 0..240、`n2` 480..960、`n3` 900..1380，控制事件 `e4@120`、`e5@960`）：左 `c2`（`lengthTicks 960`）含 `n1`、`n2`（不变）、`n3`（截短为 900..960，`durationTicks 60`）、`e4`；新 clip `c5`（`startTick 960`、`lengthTicks 960`）含新音符 `n6`（pitch/velocity/channel 同 `n3`、`startTick 0`、`durationTicks 420`）与 `e5`（`tick 0`）；`createdIds = [c5, n6]`，`affectedClips = 2`、`affectedNotes = 2`（右 clip 音符总数 1 + 跨切点 1）、`affectedControlEvents = 1`。
 - `merge_clips {firstClipId: "c2", secondClipId: "c5"}`：`c2` `lengthTicks` 还原为 1920，`n6` 移到相对 tick 960..1380（`n3` 仍为 900..960），`e5` 回到相对 tick 960；`c5` 删除；`affectedClips = 2`、`affectedNotes = 1`、`affectedControlEvents = 1`、`createdIds` 为空。
 
-### 13.8 已确认的设计点（2026-12-27 草案，待冻结）
+### 13.8 已确认的设计点（2026-12-27 冻结）
 
 1. v0.7.0 只做量化、clip 切分/合并、marker、撤销栈上限四项；clip 循环与轨道分组/总线推迟到阶段 6/7（ADR-0006 决策 1）。
 2. `daw.project` 升至 v3，只在 v2 上增加顶层 `markers`；v1/v2 输入自动迁移到 v3；只写 v3；`LoadResult::sourceVersion` 取代 `migratedFromV1`。

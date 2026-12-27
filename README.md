@@ -4,7 +4,7 @@
 
 ## 当前版本
 
-**v0.7.0：编辑增强**（设计草案，2026-12-27：音符量化 `quantize_notes`、clip 切分/合并 `split_clip`/`merge_clips`、marker 模型与 `daw.project` v3（v1/v2 自动迁移）、`list_markers`、`Editor::setUndoLimit`；clip 循环与轨道分组/总线推迟到阶段 6/7；待进入实现）
+**v0.7.0：编辑增强**（设计已冻结，2026-12-27：音符量化 `quantize_notes`、clip 切分/合并 `split_clip`/`merge_clips`、marker 模型与 `daw.project` v3（v1/v2 自动迁移）、`list_markers`、`Editor::setUndoLimit`；clip 循环推迟到阶段 6、轨道分组/总线推迟到阶段 7；待实现）
 
 **v0.6.0：MIDI 语义补全**（已发布，2026-12-27：`buildRenderSnapshot` 展开 CC7/CC11/CC64 与 Pitch Bend 并改为稳定排序；`Renderer` 消费 CC7/CC11 通道增益（5ms 平滑）、CC64 延音踏板与总帧数规则、Pitch Bend（±2 半音）；`locate`/快照切换恢复通道状态；Program Change/Pressure 不消费、SysEx 不进模型）
 

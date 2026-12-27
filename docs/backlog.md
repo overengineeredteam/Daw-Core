@@ -69,7 +69,7 @@
 | M-3 | `Renderer` CC64 延音踏板：`pedalDown`、NoteOff 延音（sustained）、抬起释放该通道 sustained voice、未抬起兜底（`prepare` 追加合成 CC64=0）；总帧数 `hasRelease`/`lastRelease` 规则；`locate` 恢复踏板状态；同 tick 与折叠同 sample 事件顺序组合测试 | v0.6.0 FR-3, FR-5 | M-1 | 完成 |
 | M-4 | `Renderer` Pitch Bend：每通道弯音比率（±2 半音，分母 8192），相位逐采样点乘比率；`locate` 恢复；`ScheduledEvent` 加 `controller`/`value` 与 `prepare` 全事件校验；回归与 block size/确定性 | v0.6.0 FR-4, FR-6 | M-1 | 完成 |
 
-## v0.7.0：编辑增强（草案，待冻结）
+## v0.7.0：编辑增强（已冻结，待实现）
 
 | 编号 | 任务 | 需求 | 依赖 | 状态 |
 |---|---|---|---|---|
@@ -78,7 +78,7 @@
 | N-3 | `quantize_notes`：`gridTicks` 1..`kMaxTick`、绝对 tick 0 对齐、半格进位（`2r >= gridTicks`）、只改 `Note.startTick`、`fitsInClip` 校验、`noteIds` 可选；命令 JSON op；`tests/core/editing_commands_test.cpp` 追加 | v0.7.0 FR-3 | N-1 | 待开始 |
 | N-4 | `split_clip` / `merge_clips`：切点严格在 clip 内、跨切点音符拆成左右两个音符（左保留 ID，右新 `n` ID，新 ID 顺序：新 clip 先 → 跨切点音符按原规范顺序）、控制事件按绝对 tick 归属、计数规则；`merge_clips` 同轨相邻且 first 在前、second 事件相对右移、删 second；命令 JSON 2 个 op；`editing_commands_test.cpp` 追加 | v0.7.0 FR-4 | N-1 | 待开始 |
 | N-5 | `Editor::setUndoLimit(limit)`：裁剪最旧快照、`redo_`/`project_`/`version_` 不变；`editor_test` 追加；`command_json_test` 更新到 37 个 op（含 N-2/N-3/N-4 的 op 解析与执行一致性） | v0.7.0 FR-5, FR-2, FR-3, FR-4 | N-1 | 待开始 |
-| N-6 | 独立黑盒验收套件更新到 v0.7.0：版本期望 3、迁移提示文本、`markers` 往返与 `list_markers`、marker 命令、`quantize_notes`、`split_clip`、`merge_clips`、`unsupported version 4`；CLI 追加 v2 迁移提示与新命令经 `edit`/`session batch` 的用例 | v0.7.0 FR-6, FR-2, FR-3, FR-4 | N-1, N-2, N-3, N-4, N-5 | 待开始 |
+| N-6 | 独立黑盒验收套件更新到 v0.7.0：版本期望 3、`topKeys` 加 `markers`、迁移提示文本、`markers` 往返与 `list_markers`、marker 命令、`quantize_notes`、`split_clip`、`merge_clips`、`unsupported version 4`（`version: 0` 保持不变）；CLI 追加 v2 迁移提示与新命令经 `edit`/`session batch` 的用例 | v0.7.0 FR-6, FR-2, FR-3, FR-4 | N-1, N-2, N-3, N-4, N-5 | 待开始 |
 
 ## 后续版本
 

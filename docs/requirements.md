@@ -1,6 +1,6 @@
 # 需求文档
 
-本文档按版本分节：v0.1.0（已发布）；v0.2.0（模型地基，已实现，2026-12-24 发布）；v0.3.0（离线引擎，已实现，2026-12-25 发布）；v0.4.0（实时播放，已实现，2026-12-25 发布）；v0.5.0（命令/查询入口完善，已实现，2026-12-26 发布）；v0.6.0（MIDI 语义补全，已实现，2026-12-27 发布）；v0.7.0（编辑增强，设计草案，2026-12-27）。
+本文档按版本分节：v0.1.0（已发布）；v0.2.0（模型地基，已实现，2026-12-24 发布）；v0.3.0（离线引擎，已实现，2026-12-25 发布）；v0.4.0（实时播放，已实现，2026-12-25 发布）；v0.5.0（命令/查询入口完善，已实现，2026-12-26 发布）；v0.6.0（MIDI 语义补全，已实现，2026-12-27 发布）；v0.7.0（编辑增强，设计已冻结，2026-12-27）。
 
 # v0.1.0：MIDI ↔ JSON 双向转换
 
@@ -976,7 +976,7 @@
 
 # 需求文档：编辑增强（v0.7.0）
 
-- 状态：草案（2026-12-27 初稿，待评审确认后冻结；实现以此为准，变更需先改文档并说明原因）
+- 状态：已确认（2026-12-27 冻结；实现以此为准，变更需先改文档并说明原因）
 - 日期：2026-12-27
 - 设计依据：`docs/decisions/0006-editing-enhancement-decisions.md`、`docs/data-models.md` 第 13 节。
 
@@ -1005,7 +1005,7 @@
 - 吸附（snap）交互与编辑器 UI：本仓库没有 UI；量化的网格取整即编辑网格语义，不单独提供「吸附」命令。
 - 音符时值量化、力度/音高/控制事件量化、按拍号或三连音的预设网格：网格只由 `gridTicks` 给出。
 - marker region（起止范围）、marker 颜色/注释、SMF marker meta 导入导出、marker 进入 `RenderSnapshot` 或影响渲染/总帧数。
-- `show` / `session status` / `get_project_summary` 输出加入 markers 计数（保持 v0.5 冻结的输出形状不变）；`session` 行协议与 `help` 文本不改（`undo limit` 会话命令留待后续）。
+- `show` / `session status` / `get_project_summary` 输出加入 markers 计数（保持 v0.5 冻结的输出形状不变）；`session` 行协议与 `help` 文本不改（`undo limit` 会话命令本版本不提供，ADR-0006 决策 6 列为被否方案）。
 - 不改 `engine`/`platform`；不改 `AutomationLane`/automation 模型；不改 v0.1.0–v0.6.0 的渲染、播放、MIDI 语义；不改既有 31 个命令的字段、校验与输出；不改 `Project` 中除 `markers` 外的字段。
 
 ## 功能需求
@@ -1050,7 +1050,7 @@
 | `remove_marker` | `{markerId}` | — | markerId 不存在（`marker '<id>' does not exist`） |
 | `set_marker` | `{markerId, tick?, name?}`（给出要改的字段，未给字段不变；两个都省略时成功且内容不变） | — | markerId 不存在（`marker '<id>' does not exist`）；tick 越界（`tick out of range 0..0x0FFFFFFF`）；name 为空（`name must not be empty`） |
 
-- 三个命令各使 `CommandResult.affectedMarkers` 加 1（批量内累加）；`add_marker` 的新 ID 追加到 `createdIds`（按命令顺序）；每次成功后 `markers` 按规范顺序排序；失败不改变状态（沿用 `Editor` 事务回滚）。
+- 三个命令各使 `CommandResult.affectedMarkers` 加 1（批量内累加；`set_marker` 两个字段都省略时也计 1）；`add_marker` 的新 ID 追加到 `createdIds`（按命令顺序）；每次成功后 `markers` 按规范顺序排序（`set_marker` 无字段时为幂等排序）；失败不改变状态（沿用 `Editor` 事务回滚）。
 - 命令 JSON：`isKnownOp` 增加 6 个 op（本版本共 37 个）；`quantize_notes`/`split_clip`/`merge_clips` 见 FR-3、FR-4。`add_marker` 需 `tick` 整数、`name` 字符串；`remove_marker` 需 `markerId` 字符串；`set_marker` 需 `markerId` 字符串，`tick`/`name` 可选；未知 args 字段忽略（与现有 op 一致）。
 - 查询：
   - `core::query::listMarkers(const Project&) -> std::vector<Marker>`：返回按 `markerLess` 规范顺序排列的拷贝；空工程返回空 vector；不失败。
@@ -1069,7 +1069,7 @@
 - 命令：`quantize_notes { clipId, gridTicks, noteIds? }`。
   - `noteIds` 省略：作用于该 clip 的全部音符（空 clip 成功、受影响 0）；给出：只作用于列出的音符（空数组成功、受影响 0），每个 ID 必须属于该 clip，重复 ID 计一次（错误 `note '<id>' does not belong to clip '<clipId>'`，与既有 `noteIds` 命令一致）。
   - `gridTicks` 为整数，范围 1..`kMaxTick`（错误 `gridTicks out of range 1..0x0FFFFFFF`）。
-- 取整规则（对每个选中音符，先校验后统一应用；`abs ≤ kMaxTick`、`gridTicks ≤ kMaxTick`，所以 `2 × r < 2^29`、`abs + gridTicks ≤ 2 × kMaxTick`，`int64` 内不会溢出，不需要饱和检查）：
+- 取整规则（对每个选中音符，先校验后统一应用；范围保证见 `docs/data-models.md` 13.4 节：`int64` 内不会溢出，不需要饱和检查）：
   - 绝对起点 `abs = clip.startTick + note.startTick`；余数 `r = abs % gridTicks`；
   - 若 `2 × r >= gridTicks` 则 `snappedAbs = abs − r + gridTicks`，否则 `snappedAbs = abs − r`（半格进位到较大的倍数，只对偶数 `gridTicks` 出现相等）；
   - 新相对起点 `newRel = snappedAbs − clip.startTick`；
@@ -1097,7 +1097,7 @@
     - `absStart >= tick`：移入右 clip，ID 不变，`startTick = absStart − tick`，`durationTicks` 不变。
   - 控制事件：`abs = clip.startTick + event.tick`；`abs < tick` 留在左 clip（相对 tick 不变）；`abs >= tick` 移入右 clip（`tick = abs − tick`）；ID 均不变。
   - 新 ID 分配顺序：先新 clip 的 `c` ID，再按原 clip `notes` 的规范顺序（切分前）为每个跨切点音符分配右半的新 `n` ID；`createdIds` 按该顺序。
-  - 计数：`affectedClips += 2`（原 clip 与新 clip）；`affectedNotes += 右 clip 音符总数 + 跨切点音符数`（右 clip 音符总数含移入的与新建右半的；跨切点音符计 2 次——左半截短 + 右半新建各算一次，移入右 clip 的音符计 1 次）；`affectedControlEvents += 移入右 clip 的控制事件数`。
+  - 计数：`affectedClips += 2`（原 clip 与新 clip）；`affectedNotes += 留在左 clip 被截短的跨切点音符数 + 右 clip 最终音符数`（右 clip 最终音符数含移入的与新建右半的；跨切点音符计 2 次——左半截短 + 右半新建各算一次，移入右 clip 的音符计 1 次）；`affectedControlEvents += 移入右 clip 的控制事件数`。
   - 两个 clip 的音符/控制事件各自重新规范排序；`sortClips`；空的一半（没有音符与控制事件）合法。
 - `merge_clips { firstClipId, secondClipId }`：
   - 两个 ID 都必须存在且不同；必须属于同一条轨道（否则 `clip '<second>' is not on the same track as '<first>'`）；必须相邻且 first 在前：`first.startTick + first.lengthTicks == second.startTick`（否则 `clip '<second>' must start at the end of clip '<first>'`）。
@@ -1125,6 +1125,7 @@
 - `setUndoLimit(0)` 清空 `undo_`（`undo()` 返回 false）；之后的 `executeBatch` 成功且 `undoDepth()` 保持 0；`version` 不变。
 - `undo()` 后 `setUndoLimit(0)`：`redo_` 不变，`redo()` 仍成功；`undo()` 返回 false。
 - 已有 5 步历史时 `setUndoLimit(10)` → `undoDepth()` 仍为 5；之后可累积到 10 步，第 11 步丢弃最旧快照。
+- 构造时 `undoLimit = 0` 的 `Editor` 执行事务后 `undoDepth() == 0`、`undo()` 返回 false；随后 `setUndoLimit(5)` 并再执行 `executeBatch` → `undoDepth() == 1`、`undo()` 成功（`pushUndo` 按新上限工作）。
 - `project()`、`version()`、`undoLimit()` 在调用前后符合上述约定；不抛异常。
 
 ### FR-6 兼容性与既有测试更新
@@ -1134,7 +1135,7 @@
   1. `tests/io/project_json_test.cpp`：
      - 构造当前格式输入的 helper（`v2Header` 等，可改名）与所有作为「当前格式」的夹具：`version: 2` 改 `version: 3`（`v2JsonAcceptsOmittedKeySignaturesAndUnknownFields` 的夹具含 `"version": 2,` 改 3）；
      - `v2JsonFieldOrderIsFixed`：`rfind(prefix, 0) == 0` 的整段前缀里 `"version": 2,` 改 `"version": 3,`，并在 `keySignatures` 数组后的 `\n  ],\n` 之后插入 `  "markers": [\n  ],\n` 三行（与 `formatProject` 写空 `markers` 的输出逐字一致）；`pos("keySignatures") < pos("tracks")` 改为 `pos("keySignatures") < pos("markers") < pos("tracks")`；
-     - `v2JsonRejectsEnvelopeErrors`：仅 `{"format":"daw.project","version":3,...}` 作为未知版本那一行改为 `version: 4`；其余内联 `version: 2` 夹具（`format: "other"`、`ppq: 480`、`nextId` 非法/缺失等）在更早的校验点被拒，保持 `version: 2` 不变（不批量改 3，避免失去原用例意图）；
+     - `v2JsonRejectsEnvelopeErrors`：仅 `{"format":"daw.project","version":3,...}` 作为未知版本那一行改为 `version: 4`；`version: 0` 那一行保持不变；其余内联 `version: 2` 夹具（`format: "other"`、`ppq: 480`、`nextId` 非法/缺失等）在更早的校验点被拒，保持 `version: 2` 不变（不批量改 3，避免失去原用例意图）；
      - `v2JsonRoundTrips*` 的 `CHECK(!loaded.migratedFromV1)`（以及所有 `migratedFromV1` 断言）改为 `sourceVersion`：当前格式输入 `sourceVersion == ProjectJson::kVersion`（3），v1 输入 `sourceVersion == 1`；
      - `v1MigrationMarksOnlyV1AndRoundTripsAsV2`：`"version": 2,` 改 `"version": 3,`，`migratedFromV1` 改 `sourceVersion`，测试名与局部变量名 `v2Text` 可改为 v3 语义（断言数值不变）。
   2. `tests/io/roundtrip_test.cpp`：`"version": 2,` 断言改 `"version": 3,`。
@@ -1146,8 +1147,9 @@
      - 以 `version: 2` 构造的无效工程夹具（缺 `tracks` 的 `show`/`render` 错误用例）保持 `version: 2`（在缺字段处被拒，错误语义不变）；以 `version: 2` 构造的有效工程夹具若是为了让 CLI 无提示地读取，改为 `version: 3` 并补空 `markers`；
      - `cliV1MigrationExportReimportKeepsV2Text` / `cliBirdMidiRoundTripIsTextuallyStable` 的局部变量名（`v2Path` 等）可改为 v3 语义，断言值随之改。
   5. `tests/acceptance/acceptance_test.cpp`：
-     - 三个规范文本夹具 `kCanonicalV2`/`kEmptyV2`/`kBaseV2`、`kMigrationV2`、以及 `v2Project` helper（`project["version"] = 2`）改为 `version: 3`，并在 `keySignatures` 数组后加空的 `"markers": [\n  ],\n` 三行（`v2Project` 加 `project["markers"] = json::array();`）；否则加载 v3 后会走迁移分支输出提示，`show`/`notes`/`edit` 的 `err == ""` 与文本相等断言会失败；
-     - `parsed.value("version", -1), 2` 的 6 处（FR-3 shape、FR-6 roundtrip、FR-7 migration、FR-5 edit、FR-8 real file、FR-8 stability）改 3，并同步用例名里的 `version 2` 文案；
+     - 三个规范文本夹具 `kCanonicalV2`/`kEmptyV2`/`kBaseV2`、`kMigrationV2`、以及 `v2Project` helper（`project["version"] = 2`；`dataModelExampleProject()` 依赖它，随之生效）改为 `version: 3`，并在 `keySignatures` 数组后加空的 `"markers": [\n  ],\n` 三行（`v2Project` 加 `project["markers"] = json::array();`）；否则加载 v3 后会走迁移分支输出提示，`show`/`notes`/`edit` 的 `err == ""` 与文本相等断言会失败；
+     - `FR-3 shape` 的 `topKeys` 列表加入 `"markers"`（位置在 `"keySignatures"` 与 `"tracks"` 之间，共 9 项）；
+     - `parsed.value("version", -1), 2` 的 6 处（FR-3 shape、FR-6 roundtrip、FR-7 migration、FR-5 edit、FR-8 real file、FR-8 stability）改 3，并同步用例名里的 `version 2` 文案；另有 3 处 `version: 3` 当未知版本的用例（见下）改 4；
      - 迁移提示文本 `"migrated project from version 1 to version 2"` 的所有 `find` 断言（含 render 的 `note:` 前缀那处）改 `to version 3`；
      - `version: 3` 当未知版本的用例（v1 校验表内、`unknown version`、render 的 `project["version"] = 3`）改 `version: 4`；`version: 9`/`version: 0` 保持不变；
      - `migratedFromV1` 不进 JSON 的检查（`parsed.contains("migratedFromV1") == false`、`unk.contains("migratedFromV1") == false`）保持不变（断言的是字段名不泄漏进 JSON 输出，与 `LoadResult` 结构无关）；v0.7.0 新用例另断言 `sourceVersion` 不出现在 JSON 输出；

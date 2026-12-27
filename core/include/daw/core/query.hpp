@@ -48,6 +48,8 @@ struct TimelineView {
 ProjectSummary summarizeProject(const Project& project);
 
 std::vector<Track> listTracks(const Project& project);
+// Canonical order (markerLess: tick, then id string); never fails.
+std::vector<Marker> listMarkers(const Project& project);
 std::optional<Track> findTrack(const Project& project, std::string_view trackId);
 
 std::optional<Clip> findClip(const Project& project, std::string_view clipId);

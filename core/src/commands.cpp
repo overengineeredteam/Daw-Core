@@ -724,4 +724,48 @@ void apply(const RemoveAutomationLaneCommand& command, Project& project, Command
     track.automation.erase(laneIt);
 }
 
+namespace {
+
+Marker& findMarker(Project& project, const std::string& markerId) {
+    for (Marker& marker : project.markers) {
+        if (marker.id == markerId) return marker;
+    }
+    throw CommandError("marker '" + markerId + "' does not exist");
+}
+
+}  // namespace
+
+void apply(const AddMarkerCommand& command, Project& project, CommandResult& result) {
+    validateTimelineTick(command.tick);
+    validateName(command.name);
+    Marker marker;
+    marker.id = allocateId(project, IdKind::Marker);
+    marker.tick = command.tick;
+    marker.name = command.name;
+    project.markers.push_back(std::move(marker));
+    result.createdIds.push_back(project.markers.back().id);
+    result.affectedMarkers += 1;
+    sortMarkers(project.markers);
+}
+
+void apply(const RemoveMarkerCommand& command, Project& project, CommandResult& result) {
+    const auto it = std::find_if(project.markers.begin(), project.markers.end(),
+                                 [&](const Marker& marker) { return marker.id == command.markerId; });
+    if (it == project.markers.end()) {
+        throw CommandError("marker '" + command.markerId + "' does not exist");
+    }
+    project.markers.erase(it);
+    result.affectedMarkers += 1;
+}
+
+void apply(const SetMarkerCommand& command, Project& project, CommandResult& result) {
+    Marker& marker = findMarker(project, command.markerId);
+    if (command.tick) validateTimelineTick(*command.tick);
+    if (command.name) validateName(*command.name);
+    if (command.tick) marker.tick = *command.tick;
+    if (command.name) marker.name = *command.name;
+    sortMarkers(project.markers);
+    result.affectedMarkers += 1;
+}
+
 }  // namespace daw::core

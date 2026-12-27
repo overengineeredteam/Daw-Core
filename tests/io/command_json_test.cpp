@@ -612,3 +612,144 @@ TEST_CASE(commandJsonIgnoresUnknownArgsFields) {
     editor.executeBatch(batch.commands, batch.baseVersion);
     CHECK(editor.project().tracks[0].name == "Renamed");
 }
+
+namespace {
+
+// Same project as makeProject() plus markers m5@0 "Intro" and m6@960 "Verse"; nextId 7.
+Project makeMarkerJsonProject() {
+    Project project = makeProject();
+    project.markers = {Marker{"m5", 0, "Intro"}, Marker{"m6", 960, "Verse"}};
+    project.nextId = 7;
+    return project;
+}
+
+std::string commandJsonErrorMessage(std::string_view json) {
+    try {
+        (void)CommandJson::parse(json);
+    } catch (const CommandJsonError& error) {
+        return error.what();
+    }
+    return {};
+}
+
+// A marker command that parses fine but fails core validation rejects the batch with
+// the core message and leaves the editor untouched.
+void expectCoreRejects(const Project& base, std::string_view json, const std::string& expected) {
+    const CommandBatch batch = CommandJson::parse(json);
+    Editor editor(base);
+    std::string message;
+    try {
+        editor.executeBatch(batch.commands, batch.baseVersion);
+    } catch (const CommandError& error) {
+        message = error.what();
+    }
+    CHECK(message == expected);
+    CHECK(editor.project() == base);
+    CHECK(editor.version() == 0U);
+    CHECK(!editor.canUndo());
+}
+
+}  // namespace
+
+TEST_CASE(commandJsonMapsMarkerCommands) {
+    const Project base = makeMarkerJsonProject();
+    const CommandBatch addBatch =
+        CommandJson::parse(wrap(R"({"op":"add_marker","args":{"tick":240,"name":"A"}})"));
+    Editor addEditor(base);
+    const CommandResult added = addEditor.executeBatch(addBatch.commands, addBatch.baseVersion);
+    CHECK(added.createdIds == std::vector<std::string>{"m7"});
+    CHECK(added.affectedMarkers == 1U);
+    CHECK(addEditor.project() == applyDirect(base, {AddMarkerCommand{240, "A"}}));
+    CHECK(addEditor.project().markers ==
+          (std::vector<Marker>{Marker{"m5", 0, "Intro"}, Marker{"m7", 240, "A"},
+                               Marker{"m6", 960, "Verse"}}));
+    CHECK(addEditor.project().nextId == 8U);
+
+    CHECK(applyJson(base, wrap(R"({"op":"remove_marker","args":{"markerId":"m5"}})")) ==
+          applyDirect(base, {RemoveMarkerCommand{"m5"}}));
+
+    // set_marker updates only the fields that are present.
+    CHECK(applyJson(base, wrap(R"({"op":"set_marker","args":{"markerId":"m6","tick":100}})")) ==
+          applyDirect(base, {SetMarkerCommand{"m6", 100, std::nullopt}}));
+    CHECK(applyJson(base, wrap(R"({"op":"set_marker","args":{"markerId":"m6","name":"Hook"}})")) ==
+          applyDirect(base, {SetMarkerCommand{"m6", std::nullopt, std::string("Hook")}}));
+    CHECK(applyJson(base, wrap(
+              R"({"op":"set_marker","args":{"markerId":"m6","tick":1920,"name":"End"}})")) ==
+          applyDirect(base, {SetMarkerCommand{"m6", 1920, std::string("End")}}));
+    CHECK(applyJson(base, wrap(R"({"op":"set_marker","args":{"markerId":"m6"}})")) == base);
+
+    // Both fields omitted succeeds, leaves content unchanged and still counts once.
+    Editor noFieldEditor(base);
+    const CommandBatch noField =
+        CommandJson::parse(wrap(R"({"op":"set_marker","args":{"markerId":"m6"}})"));
+    const CommandResult noFieldResult =
+        noFieldEditor.executeBatch(noField.commands, noField.baseVersion);
+    CHECK(noFieldResult.affectedMarkers == 1U);
+    CHECK(noFieldResult.createdIds.empty());
+    CHECK(noFieldEditor.project() == base);
+    CHECK(noFieldEditor.version() == 1U);
+}
+
+TEST_CASE(commandJsonMarkerIgnoresUnknownArgsFields) {
+    const Project base = makeMarkerJsonProject();
+    const Project result = applyJson(base, wrap(R"(
+        {"op":"add_marker","args":{"tick":10,"name":"X","futureArg":42}},
+        {"op":"set_marker","args":{"markerId":"m7","tick":20,"futureArg":true}}
+    )"));
+    CHECK(result ==
+          applyDirect(base, {AddMarkerCommand{10, "X"}, SetMarkerCommand{"m7", 20, std::nullopt}}));
+}
+
+TEST_CASE(commandJsonMarkerParseErrors) {
+    expectParseError(wrap(R"({"op":"add_marker","args":{"name":"A"}})"),
+                     "add_marker missing tick");
+    expectParseError(wrap(R"({"op":"add_marker","args":{"tick":0}})"),
+                     "add_marker missing name");
+    expectParseError(wrap(R"({"op":"add_marker","args":{"tick":"0","name":"A"}})"),
+                     "add_marker tick not integer");
+    expectParseError(wrap(R"({"op":"add_marker","args":{"tick":1.5,"name":"A"}})"),
+                     "add_marker tick float");
+    expectParseError(wrap(R"({"op":"add_marker","args":{"tick":0,"name":5}})"),
+                     "add_marker name not string");
+    expectParseError(wrap(R"({"op":"remove_marker","args":{}})"),
+                     "remove_marker missing markerId");
+    expectParseError(wrap(R"({"op":"remove_marker","args":{"markerId":5}})"),
+                     "remove_marker markerId not string");
+    expectParseError(wrap(R"({"op":"set_marker","args":{}})"), "set_marker missing markerId");
+    expectParseError(wrap(R"({"op":"set_marker","args":{"markerId":5}})"),
+                     "set_marker markerId not string");
+    expectParseError(wrap(R"({"op":"set_marker","args":{"markerId":"m6","tick":"0"}})"),
+                     "set_marker tick not integer");
+    expectParseError(wrap(R"({"op":"set_marker","args":{"markerId":"m6","tick":1.5}})"),
+                     "set_marker tick float");
+    expectParseError(wrap(R"({"op":"set_marker","args":{"markerId":"m6","tick":null}})"),
+                     "set_marker tick null");
+    expectParseError(wrap(R"({"op":"set_marker","args":{"markerId":"m6","name":5}})"),
+                     "set_marker name not string");
+    expectParseError(wrap(R"({"op":"set_marker","args":{"markerId":"m6","name":null}})"),
+                     "set_marker name null");
+    expectParseError(wrap(R"({"op":"add_marker","args":[]})"), "add_marker args not object");
+
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"add_marker","args":{"tick":0}})")) ==
+          "Command JSON: commands[0].args.name is required");
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"set_marker","args":{"markerId":"m6","tick":"0"}})")) ==
+          "Command JSON: commands[0].args.tick must be an integer");
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"remove_marker","args":{"markerId":5}})")) ==
+          "Command JSON: commands[0].args.markerId must be a string");
+}
+
+TEST_CASE(commandJsonMarkerValuesAreValidatedByCore) {
+    const Project base = makeMarkerJsonProject();
+    expectCoreRejects(base, wrap(R"({"op":"add_marker","args":{"tick":-1,"name":"A"}})"),
+                      "tick out of range 0..0x0FFFFFFF");
+    expectCoreRejects(base, wrap(R"({"op":"add_marker","args":{"tick":0,"name":""}})"),
+                      "name must not be empty");
+    expectCoreRejects(base, wrap(R"({"op":"remove_marker","args":{"markerId":"m999"}})"),
+                      "marker 'm999' does not exist");
+    expectCoreRejects(base, wrap(R"({"op":"set_marker","args":{"markerId":"m999","name":"A"}})"),
+                      "marker 'm999' does not exist");
+    expectCoreRejects(base, wrap(R"({"op":"set_marker","args":{"markerId":"m6","tick":268435456}})"),
+                      "tick out of range 0..0x0FFFFFFF");
+    expectCoreRejects(base, wrap(R"({"op":"set_marker","args":{"markerId":"m6","name":""}})"),
+                      "name must not be empty");
+}

@@ -453,3 +453,51 @@ TEST_CASE(queryJsonRunRejectsUnknownIds) {
         "clip 'missing' does not exist", "failure after a valid query");
 }
 
+TEST_CASE(queryJsonMarkersFormatsArrayInExactKeyOrder) {
+    CHECK(QueryJson::markers({}) == "[]");
+    const std::vector<Marker> markers = {
+        Marker{"m5", 0, "Intro"},
+        Marker{"m6", 960, "Verse"},
+    };
+    CHECK(QueryJson::markers(markers) ==
+          R"([{"id":"m5","tick":0,"name":"Intro"},{"id":"m6","tick":960,"name":"Verse"}])");
+    CHECK(QueryJson::markers({Marker{"m10", 0, "A"}}) ==
+          R"([{"id":"m10","tick":0,"name":"A"}])");
+}
+
+TEST_CASE(queryJsonRunListMarkersMatchesDirectQueryOutput) {
+    Project project = makeProject();
+    project.markers = {Marker{"m6", 960, "Verse"}, Marker{"m5", 0, "Intro"}};
+    const Project snapshot = project;
+    const std::string expected = QueryJson::markers(listMarkers(project));
+    CHECK(expected ==
+          R"([{"id":"m5","tick":0,"name":"Intro"},{"id":"m6","tick":960,"name":"Verse"}])");
+    CHECK(QueryJson::run(project, wrapQueries(R"({"op":"list_markers"})")) ==
+          "[" + expected + "]");
+    // args: {} is equivalent to omitted args; unknown args fields are ignored.
+    CHECK(QueryJson::run(project, wrapQueries(R"({"op":"list_markers","args":{}})")) ==
+          "[" + expected + "]");
+    CHECK(QueryJson::run(project,
+                         wrapQueries(R"({"op":"list_markers","args":{"futureArg":42}})")) ==
+          "[" + expected + "]");
+    CHECK(QueryJson::run(
+              project,
+              wrapQueries(R"({"op":"get_project_summary"},{"op":"list_markers"})")) ==
+          "[" + QueryJson::summary(summarizeProject(project)) + "," + expected + "]");
+    CHECK(project == snapshot);
+
+    // A project without markers yields an empty marker array.
+    const Project empty = Project{};
+    CHECK(QueryJson::run(empty, wrapQueries(R"({"op":"list_markers"})")) == "[[]]");
+}
+
+TEST_CASE(queryJsonRunRejectsNonObjectArgsForListMarkers) {
+    expectQueryParseError(wrapQueries(R"({"op":"list_markers","args":[]})"),
+                          "queries[0].args must be an object", "list_markers args array");
+    expectQueryParseError(wrapQueries(R"({"op":"list_markers","args":null})"),
+                          "queries[0].args must be an object", "list_markers args null");
+    expectQueryParseError(wrapQueries(R"({"op":"list_markers","args":"x"})"),
+                          "queries[0].args must be an object", "list_markers args string");
+    expectQueryParseError(wrapQueries(R"({"op":"list_markers","args":1})"),
+                          "queries[0].args must be an object", "list_markers args number");
+}

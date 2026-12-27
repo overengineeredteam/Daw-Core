@@ -152,6 +152,18 @@ std::optional<int> optionalInt(const ordered_json& parent, const char* key,
     return requireInt(parent, key, context);
 }
 
+std::optional<std::int64_t> optionalInt64(const ordered_json& parent, const char* key,
+                                          const std::string& context) {
+    if (!parent.contains(key)) return std::nullopt;
+    return requireInt64(parent, key, context);
+}
+
+std::optional<std::string> optionalString(const ordered_json& parent, const char* key,
+                                          const std::string& context) {
+    if (!parent.contains(key)) return std::nullopt;
+    return requireString(parent, key, context);
+}
+
 std::optional<double> optionalNumber(const ordered_json& parent, const char* key,
                                      const std::string& context) {
     if (!parent.contains(key)) return std::nullopt;
@@ -260,6 +272,7 @@ bool isKnownOp(std::string_view op) {
         "remove_tempo", "set_time_signature", "remove_time_signature", "set_key_signature",
         "remove_key_signature", "add_automation_points", "set_automation_point",
         "remove_automation_points", "remove_automation_lane",
+        "add_marker", "remove_marker", "set_marker",
     };
     return std::find(std::begin(kOps), std::end(kOps), op) != std::end(kOps);
 }
@@ -465,9 +478,27 @@ core::EditCommand parseCommand(const ordered_json& json, const std::string& cont
         command.ticks = requireTickArray(args, "ticks", argContext);
         return command;
     }
-    core::RemoveAutomationLaneCommand command;
-    command.trackId = requireString(args, "trackId", argContext);
-    command.parameter = requireString(args, "parameter", argContext);
+    if (op == "remove_automation_lane") {
+        core::RemoveAutomationLaneCommand command;
+        command.trackId = requireString(args, "trackId", argContext);
+        command.parameter = requireString(args, "parameter", argContext);
+        return command;
+    }
+    if (op == "add_marker") {
+        core::AddMarkerCommand command;
+        command.tick = requireInt64(args, "tick", argContext);
+        command.name = requireString(args, "name", argContext);
+        return command;
+    }
+    if (op == "remove_marker") {
+        return core::RemoveMarkerCommand{requireString(args, "markerId", argContext)};
+    }
+    // isKnownOp already rejected unknown ops, so every known op has returned above and
+    // this tail can only be set_marker.
+    core::SetMarkerCommand command;
+    command.markerId = requireString(args, "markerId", argContext);
+    command.tick = optionalInt64(args, "tick", argContext);
+    command.name = optionalString(args, "name", argContext);
     return command;
 }
 

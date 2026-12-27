@@ -4,6 +4,8 @@
 
 ## 当前版本
 
+**v0.7.0：编辑增强**（设计已冻结，2026-12-27：音符量化 `quantize_notes`、clip 切分/合并 `split_clip`/`merge_clips`、marker 模型与 `daw.project` v3（v1/v2 自动迁移）、`list_markers`、`Editor::setUndoLimit`；clip 循环推迟到阶段 6、轨道分组/总线推迟到阶段 7；待实现）
+
 **v0.6.0：MIDI 语义补全**（已发布，2026-12-27：`buildRenderSnapshot` 展开 CC7/CC11/CC64 与 Pitch Bend 并改为稳定排序；`Renderer` 消费 CC7/CC11 通道增益（5ms 平滑）、CC64 延音踏板与总帧数规则、Pitch Bend（±2 半音）；`locate`/快照切换恢复通道状态；Program Change/Pressure 不消费、SysEx 不进模型）
 
 **v0.5.0：命令/查询入口完善**（已发布，2026-12-26：`daw.query` 与 `QueryJson::run`、CLI `query`/`automation`、`daw_cli session` 交互式会话（编辑/查询/播放命令）、gateway 边界预留）
@@ -57,6 +59,7 @@ build/dev/bin/daw_cli.exe play project.json --seconds 5   # 实时播放（Windo
 - [ADR-0003：实时播放决策](docs/decisions/0003-realtime-playback-decisions.md)
 - [ADR-0004：命令/查询入口决策](docs/decisions/0004-command-query-surface-decisions.md)
 - [ADR-0005：MIDI 语义补全决策](docs/decisions/0005-midi-semantics-decisions.md)
+- [ADR-0006：编辑增强决策](docs/decisions/0006-editing-enhancement-decisions.md)
 - [Backlog](docs/backlog.md)
 - [开发约束](CLAUDE.md)
 

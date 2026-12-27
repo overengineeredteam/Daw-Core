@@ -277,6 +277,23 @@ struct QuantizeNotesCommand {
     std::optional<std::vector<std::string>> noteIds = std::nullopt;
 };
 
+// split_clip keeps the original clip as the left half and adds a new clip on the same
+// track for the right half (docs/data-models.md 13.5). Notes crossing the cut are split
+// into a truncated left note (original ID) and a new right note at relative tick 0;
+// notes and control events at or after the cut move right with their IDs intact.
+struct SplitClipCommand {
+    std::string clipId;
+    Tick tick = 0;
+};
+
+// merge_clips joins two adjacent clips on the same track; first must come before second.
+// The second clip's events shift right by second.startTick - first.startTick; no IDs are
+// allocated (docs/data-models.md 13.5).
+struct MergeClipsCommand {
+    std::string firstClipId;
+    std::string secondClipId;
+};
+
 // Each command validates its arguments, then mutates the project or throws CommandError
 // (on a valid project, validation happens before any mutation). Editor restores the
 // pre-batch snapshot if any command throws, so a command never has to undo its own
@@ -319,6 +336,8 @@ void apply(const AddMarkerCommand& command, Project& project, CommandResult& res
 void apply(const RemoveMarkerCommand& command, Project& project, CommandResult& result);
 void apply(const SetMarkerCommand& command, Project& project, CommandResult& result);
 void apply(const QuantizeNotesCommand& command, Project& project, CommandResult& result);
+void apply(const SplitClipCommand& command, Project& project, CommandResult& result);
+void apply(const MergeClipsCommand& command, Project& project, CommandResult& result);
 
 using EditCommand = std::variant<
     TestCommand,
@@ -356,6 +375,8 @@ using EditCommand = std::variant<
     AddMarkerCommand,
     RemoveMarkerCommand,
     SetMarkerCommand,
-    QuantizeNotesCommand>;
+    QuantizeNotesCommand,
+    SplitClipCommand,
+    MergeClipsCommand>;
 
 }  // namespace daw::core

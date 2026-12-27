@@ -19,6 +19,11 @@
 - `io`：命令 JSON 解析 `quantize_notes`（`clipId` 字符串、`gridTicks` 整数、`noteIds` 可选字符串数组；命令 JSON 共 35 个 op）。
 
 - `tests`：`tests/core/editing_commands_test.cpp` 追加 13 个量化用例（含 1000 音符计时），`tests/io/command_json_test.cpp` 追加 4 个、`tests/cli_test.cpp` 追加 2 个（`edit`/`session batch` 量化后 `notes` 断言）。
+- `core`：clip 切分与合并命令 `split_clip { clipId, tick }`、`merge_clips { firstClipId, secondClipId }`（`SplitClipCommand`/`MergeClipsCommand`）：`split_clip` 切点严格在 clip 内，左半保留原 ID、右半新 `c` ID，跨切点音符拆成左右两个（左保留 ID 截短、右新 `n` ID `startTick 0`），控制事件按绝对 tick 归属，新 ID 顺序（新 clip 先 → 跨切点音符按原规范顺序），计数 `affectedClips 2`/`affectedNotes`/`affectedControlEvents`；`merge_clips` 只接受同轨相邻且 first 在前的两个 clip，second 事件相对右移 `second.startTick − first.startTick` 并删除 second，不分配 ID。
+
+- `io`：命令 JSON 解析 `split_clip`、`merge_clips`（`clipId`+`tick`、`firstClipId`+`secondClipId`；命令 JSON 共 37 个 op）。
+
+- `tests`：`tests/core/editing_commands_test.cpp` 追加 14 个切分/合并用例（含 1000 音符计时），`tests/io/command_json_test.cpp` 追加 5 个、`tests/cli_test.cpp` 追加 3 个（`edit`/`session batch` 的 `split_clip`/`merge_clips`）。
 
 ## v0.6.0 - 2026-12-27
 

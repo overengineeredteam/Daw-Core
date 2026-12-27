@@ -14,6 +14,11 @@
 - `io`：命令 JSON 解析 3 个 marker op（共 34 个 op）；`QueryJson::markers`（紧凑 JSON 数组，键序 `id`/`tick`/`name`）与 `daw.query` 新 op `list_markers`（共 9 个查询 op，`args` 规则同 11.1）。
 
 - `tests`：新增 `tests/core/editing_commands_test.cpp`（11 个 marker 命令用例）；`query_test` 追加 2 个、`query_json_test` 追加 3 个、`command_json_test` 追加 4 个、`cli_test` 追加 2 个（`edit`/`session batch` 加 marker 并 `query list_markers` 查出）。
+- `core`：量化命令 `quantize_notes { clipId, gridTicks, noteIds? }`（`QuantizeNotesCommand`；校验顺序 clipId → `gridTicks` 1..`kMaxTick` → `noteIds`（省略 = 全部音符；给出时 `resolveClipMemberIds` 去重、字典序集合顺序）→ 每个选中音符 `fitsInClip`；取整公式 `abs = clip.startTick + note.startTick`、`r = abs % gridTicks`、`2r >= gridTicks` 时进位到 `abs - r + gridTicks` 否则 `abs - r`、半格进位；只改 `Note.startTick`、不分配 ID、`affectedNotes` 计选中数、`sortNotes`）。
+
+- `io`：命令 JSON 解析 `quantize_notes`（`clipId` 字符串、`gridTicks` 整数、`noteIds` 可选字符串数组；命令 JSON 共 35 个 op）。
+
+- `tests`：`tests/core/editing_commands_test.cpp` 追加 13 个量化用例（含 1000 音符计时），`tests/io/command_json_test.cpp` 追加 4 个、`tests/cli_test.cpp` 追加 2 个（`edit`/`session batch` 量化后 `notes` 断言）。
 
 ## v0.6.0 - 2026-12-27
 

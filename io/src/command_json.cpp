@@ -272,7 +272,7 @@ bool isKnownOp(std::string_view op) {
         "remove_tempo", "set_time_signature", "remove_time_signature", "set_key_signature",
         "remove_key_signature", "add_automation_points", "set_automation_point",
         "remove_automation_points", "remove_automation_lane",
-        "add_marker", "remove_marker", "set_marker",
+        "add_marker", "remove_marker", "set_marker", "quantize_notes",
     };
     return std::find(std::begin(kOps), std::end(kOps), op) != std::end(kOps);
 }
@@ -492,6 +492,15 @@ core::EditCommand parseCommand(const ordered_json& json, const std::string& cont
     }
     if (op == "remove_marker") {
         return core::RemoveMarkerCommand{requireString(args, "markerId", argContext)};
+    }
+    if (op == "quantize_notes") {
+        core::QuantizeNotesCommand command;
+        command.clipId = requireString(args, "clipId", argContext);
+        command.gridTicks = requireInt64(args, "gridTicks", argContext);
+        if (args.contains("noteIds")) {
+            command.noteIds = requireStringArray(args, "noteIds", argContext);
+        }
+        return command;
     }
     // isKnownOp already rejected unknown ops, so every known op has returned above and
     // this tail can only be set_marker.

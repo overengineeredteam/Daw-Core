@@ -768,4 +768,41 @@ void apply(const SetMarkerCommand& command, Project& project, CommandResult& res
     result.affectedMarkers += 1;
 }
 
+void apply(const QuantizeNotesCommand& command, Project& project, CommandResult& result) {
+    ClipLocation location = findClip(project, command.clipId);
+    Clip& clip = location.clip;
+    if (command.gridTicks < 1 || command.gridTicks > kMaxTick) {
+        throw CommandError("gridTicks out of range 1..0x0FFFFFFF");
+    }
+    std::vector<std::string> ids;
+    if (command.noteIds) {
+        ids = resolveClipMemberIds(*command.noteIds, clip.notes, clip.id, "note");
+    } else {
+        for (const Note& note : clip.notes) ids.push_back(note.id);
+    }
+    std::vector<Tick> snapped(ids.size(), 0);
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        const auto it = std::find_if(clip.notes.begin(), clip.notes.end(),
+                                     [&](const Note& note) { return note.id == ids[i]; });
+        const Tick abs = clip.startTick + it->startTick;
+        const Tick r = abs % command.gridTicks;
+        // abs and gridTicks are at most kMaxTick, so 2 * r and abs - r + gridTicks stay
+        // well inside int64 (docs/data-models.md 13.4); no saturation check is needed.
+        const Tick snappedAbs = 2 * r >= command.gridTicks ? abs - r + command.gridTicks : abs - r;
+        const Tick newRel = snappedAbs - clip.startTick;
+        if (!fitsInClip(clip.startTick, newRel, it->durationTicks)) {
+            throw CommandError("note '" + ids[i] +
+                               "' would fall outside clip tick range after quantize");
+        }
+        snapped[i] = newRel;
+    }
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        auto it = std::find_if(clip.notes.begin(), clip.notes.end(),
+                               [&](const Note& note) { return note.id == ids[i]; });
+        it->startTick = snapped[i];
+    }
+    result.affectedNotes += ids.size();
+    sortNotes(clip.notes);
+}
+
 }  // namespace daw::core

@@ -2234,3 +2234,100 @@ TEST_CASE(cliSessionBatchAddMarkerAndSave) {
     CHECK(query.stderrText.empty());
     CHECK(query.stdoutText == "[[{\"id\":\"m5\",\"tick\":480,\"name\":\"Bridge\"}]]\n");
 }
+
+// Project like makeProject() but with n3 at 119 and n4 at 360 so quantize moves both.
+daw::core::Project makeQuantizeCliProject() {
+    daw::core::Project project = makeProject();
+    project.tracks[0].clips[0].notes = {
+        daw::core::Note{"n3", 60, 100, 0, 119, 60},
+        daw::core::Note{"n4", 64, 90, 0, 360, 60},
+    };
+    return project;
+}
+
+TEST_CASE(cliEditQuantizeNotesAndShowNotes) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "quantize_edit_in.json";
+    const auto commandsPath = dir / "quantize_commands.json";
+    const auto outPath = dir / "quantize_edit_out.json";
+    const auto outPath2 = dir / "quantize_edit_out2.json";
+    std::filesystem::remove(outPath);
+    std::filesystem::remove(outPath2);
+    daw::io::ProjectJson::save(makeQuantizeCliProject(), projectPath);
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"quantize_notes","args":{"clipId":"c2","gridTicks":240}}
+    ]})");
+
+    const CapturedOutput edit = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), outPath.string()});
+    CHECK(edit.exitCode == 0);
+    CHECK(edit.stderrText.empty());
+    // Summary asserts tracks/notes/controlEvents/created only; quantize allocates no IDs.
+    CHECK(edit.stdoutText == "tracks=1 notes=2 controlEvents=2 created=\n");
+
+    const daw::core::Project saved = daw::io::ProjectJson::load(outPath);
+    CHECK(saved.tracks[0].clips[0].notes ==
+          (std::vector<daw::core::Note>{
+              daw::core::Note{"n3", 60, 100, 0, 0, 60},
+              daw::core::Note{"n4", 64, 90, 0, 480, 60},
+          }));
+
+    const CapturedOutput notes =
+        runCliCapturingBoth({"daw_cli", "notes", outPath.string(), "c2"});
+    CHECK(notes.exitCode == 0);
+    CHECK(notes.stderrText.empty());
+    CHECK(notes.stdoutText ==
+          "[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":60},"
+          "{\"id\":\"n4\",\"pitch\":64,\"velocity\":90,\"channel\":0,\"startTick\":480,\"durationTicks\":60}]\n");
+
+    // A noteIds subset only quantizes the listed note.
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"quantize_notes","args":{"clipId":"c2","gridTicks":240,"noteIds":["n3"]}}
+    ]})");
+    const CapturedOutput subset = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), outPath2.string()});
+    CHECK(subset.exitCode == 0);
+    CHECK(subset.stderrText.empty());
+    CHECK(subset.stdoutText == "tracks=1 notes=2 controlEvents=2 created=\n");
+    const CapturedOutput subsetNotes =
+        runCliCapturingBoth({"daw_cli", "notes", outPath2.string(), "c2"});
+    CHECK(subsetNotes.exitCode == 0);
+    CHECK(subsetNotes.stderrText.empty());
+    CHECK(subsetNotes.stdoutText ==
+          "[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":60},"
+          "{\"id\":\"n4\",\"pitch\":64,\"velocity\":90,\"channel\":0,\"startTick\":360,\"durationTicks\":60}]\n");
+}
+
+TEST_CASE(cliSessionBatchQuantizeNotes) {
+    const auto dir = tempDir();
+    const auto commandsPath = dir / "session_quantize_commands.json";
+    const auto outPath = dir / "session_quantize_out.json";
+    std::filesystem::remove(outPath);
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"quantize_notes","args":{"clipId":"c2","gridTicks":240}}
+    ]})");
+
+    const SessionRun run = runSessionText(makeSessionProject(),
+                                          "batch " + commandsPath.string() + "\n"
+                                          "notes c2\n"
+                                          "status\n"
+                                          "save " + outPath.string() + "\n"
+                                          "quit\n");
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(run.factoryCalls == 0);
+    CHECK(run.outText ==
+          "applied: tracks=1 notes=2 controlEvents=0 created=\n"
+          "[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":240},"
+          "{\"id\":\"n4\",\"pitch\":64,\"velocity\":90,\"channel\":0,\"startTick\":240,\"durationTicks\":120}]\n"
+          "version=1 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
+          "playback: inactive loop=off metronome=off\n"
+          "saved: " + outPath.string() + "\n");
+
+    const daw::core::Project saved = daw::io::ProjectJson::load(outPath);
+    CHECK(saved.tracks[0].clips[0].notes ==
+          (std::vector<daw::core::Note>{
+              daw::core::Note{"n3", 60, 100, 0, 0, 240},
+              daw::core::Note{"n4", 64, 90, 0, 240, 120},
+          }));
+}

@@ -9,6 +9,7 @@
 #include "daw/io/query_json.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -752,4 +753,128 @@ TEST_CASE(commandJsonMarkerValuesAreValidatedByCore) {
                       "tick out of range 0..0x0FFFFFFF");
     expectCoreRejects(base, wrap(R"({"op":"set_marker","args":{"markerId":"m6","name":""}})"),
                       "name must not be empty");
+}
+
+namespace {
+
+// Clip c2 on t1 with unquantized notes n3@119 and n4@360; nextId 7.
+Project makeQuantizeJsonProject() {
+    Project project = makeProject();
+    Clip& clip = project.tracks[0].clips[0];
+    clip.notes = {Note{"n3", 60, 100, 0, 119, 60}, Note{"n4", 64, 90, 0, 360, 60}};
+    project.nextId = 7;
+    return project;
+}
+
+}  // namespace
+
+TEST_CASE(commandJsonMapsQuantizeNotesCommand) {
+    const Project base = makeQuantizeJsonProject();
+
+    // Without noteIds the whole clip is quantized, matching direct C++ execution.
+    const Project all = applyJson(base, wrap(R"({"op":"quantize_notes","args":{
+        "clipId":"c2","gridTicks":240}})", 0));
+    CHECK(all == applyDirect(base, {QuantizeNotesCommand{"c2", 240, std::nullopt}}));
+    CHECK(all.tracks[0].clips[0].notes ==
+          (std::vector<Note>{
+              Note{"n3", 60, 100, 0, 0, 60},
+              Note{"n4", 64, 90, 0, 480, 60},
+          }));
+
+    // With noteIds only the listed note is quantized.
+    const Project subset = applyJson(base, wrap(R"({"op":"quantize_notes","args":{
+        "clipId":"c2","gridTicks":240,"noteIds":["n4"]}})", 0));
+    CHECK(subset == applyDirect(
+                         base, {QuantizeNotesCommand{
+                                   "c2", 240, std::vector<std::string>{"n4"}}}));
+    CHECK(subset.tracks[0].clips[0].notes ==
+          (std::vector<Note>{
+              Note{"n3", 60, 100, 0, 119, 60},
+              Note{"n4", 64, 90, 0, 480, 60},
+          }));
+
+    // An empty noteIds array succeeds and counts nothing.
+    Editor editor(base);
+    const CommandBatch batch = CommandJson::parse(wrap(R"({"op":"quantize_notes","args":{
+        "clipId":"c2","gridTicks":240,"noteIds":[]}})", 0));
+    const CommandResult result = editor.executeBatch(batch.commands, batch.baseVersion);
+    CHECK(result.affectedNotes == 0U);
+    CHECK(result.createdIds.empty());
+    CHECK(editor.project() == base);
+    CHECK(editor.version() == 1U);
+
+    // The affected count matches the direct C++ result.
+    Editor jsonEditor(base);
+    const CommandBatch countBatch = CommandJson::parse(wrap(R"({"op":"quantize_notes","args":{
+        "clipId":"c2","gridTicks":240}})", 0));
+    const CommandResult jsonResult =
+        jsonEditor.executeBatch(countBatch.commands, countBatch.baseVersion);
+    Editor directEditor(base);
+    const CommandResult directResult =
+        directEditor.executeBatch(std::vector<EditCommand>{QuantizeNotesCommand{"c2", 240, std::nullopt}}, 0);
+    CHECK(jsonResult.affectedNotes == 2U);
+    CHECK(jsonResult.affectedNotes == directResult.affectedNotes);
+    CHECK(jsonResult.createdIds == directResult.createdIds);
+    CHECK(jsonEditor.project() == directEditor.project());
+}
+
+TEST_CASE(commandJsonQuantizeNotesIgnoresUnknownArgsFields) {
+    const Project base = makeQuantizeJsonProject();
+    const Project result = applyJson(base, wrap(R"({"op":"quantize_notes","args":{
+        "clipId":"c2","gridTicks":240,"futureArg":42,"another":{"nested":true}}})", 0));
+    CHECK(result == applyDirect(base, {QuantizeNotesCommand{"c2", 240, std::nullopt}}));
+}
+
+TEST_CASE(commandJsonQuantizeNotesParseErrors) {
+    expectParseError(wrap(R"({"op":"quantize_notes","args":{"gridTicks":240}})"),
+                     "quantize_notes missing clipId");
+    expectParseError(wrap(R"({"op":"quantize_notes","args":{"gridTicks":240,"clipId":5}})"),
+                     "quantize_notes clipId not string");
+    expectParseError(wrap(R"({"op":"quantize_notes","args":{"clipId":"c2"}})"),
+                     "quantize_notes missing gridTicks");
+    expectParseError(wrap(R"({"op":"quantize_notes","args":{"clipId":"c2","gridTicks":"240"}})"),
+                     "quantize_notes gridTicks string");
+    expectParseError(wrap(R"({"op":"quantize_notes","args":{"clipId":"c2","gridTicks":240.5}})"),
+                     "quantize_notes gridTicks float");
+    expectParseError(wrap(R"({"op":"quantize_notes","args":{"clipId":"c2","gridTicks":null}})"),
+                     "quantize_notes gridTicks null");
+    expectParseError(wrap(R"({"op":"quantize_notes","args":{"clipId":"c2","gridTicks":240,"noteIds":"n3"}})"),
+                     "quantize_notes noteIds not array");
+    expectParseError(wrap(R"({"op":"quantize_notes","args":{"clipId":"c2","gridTicks":240,"noteIds":["n3",5]}})"),
+                     "quantize_notes noteIds item not string");
+    expectParseError(wrap(R"({"op":"quantize_notes","args":{"clipId":"c2","gridTicks":240,"noteIds":null}})"),
+                     "quantize_notes noteIds null");
+
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"quantize_notes","args":{"clipId":"c2"}})")) ==
+          "Command JSON: commands[0].args.gridTicks is required");
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"quantize_notes","args":{"gridTicks":240}})")) ==
+          "Command JSON: commands[0].args.clipId is required");
+    CHECK(commandJsonErrorMessage(wrap(
+              R"({"op":"quantize_notes","args":{"clipId":"c2","gridTicks":240,"noteIds":["n3",5]}})")) ==
+          "Command JSON: commands[0].args.noteIds[1] must be a string");
+    CHECK(commandJsonErrorMessage(wrap(
+              R"({"op":"quantize_notes","args":{"clipId":"c2","gridTicks":"240"}})")) ==
+          "Command JSON: commands[0].args.gridTicks must be an integer");
+}
+
+TEST_CASE(commandJsonQuantizeNotesValuesAreValidatedByCore) {
+    const Project base = makeQuantizeJsonProject();
+    expectCoreRejects(base, wrap(R"({"op":"quantize_notes","args":{"clipId":"c2","gridTicks":0}})"),
+                      "gridTicks out of range 1..0x0FFFFFFF");
+    expectCoreRejects(base, wrap(R"({"op":"quantize_notes","args":{"clipId":"c2","gridTicks":-1}})"),
+                      "gridTicks out of range 1..0x0FFFFFFF");
+    expectCoreRejects(base, wrap(R"({"op":"quantize_notes","args":{"clipId":"c2","gridTicks":268435456}})"),
+                      "gridTicks out of range 1..0x0FFFFFFF");
+    expectCoreRejects(base, wrap(R"({"op":"quantize_notes","args":{"clipId":"c999","gridTicks":240}})"),
+                      "clip 'c999' does not exist");
+    expectCoreRejects(base, wrap(R"({"op":"quantize_notes","args":{"clipId":"c2","gridTicks":240,"noteIds":["n999"]}})"),
+                      "note 'n999' does not belong to clip 'c2'");
+
+    // A clip starting at tick 100 with a note at relative 0 (absolute 100 -> 0 -> relative
+    // -100) cannot be quantized.
+    Project offset = base;
+    offset.tracks[0].clips[0].startTick = 100;
+    offset.tracks[0].clips[0].notes = {Note{"n3", 60, 100, 0, 0, 60}, Note{"n4", 64, 90, 0, 360, 60}};
+    expectCoreRejects(offset, wrap(R"({"op":"quantize_notes","args":{"clipId":"c2","gridTicks":240}})"),
+                      "note 'n3' would fall outside clip tick range after quantize");
 }

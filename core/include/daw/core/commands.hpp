@@ -268,6 +268,15 @@ struct SetMarkerCommand {
     std::optional<std::string> name = std::nullopt;
 };
 
+// Quantize grid is aligned to absolute tick 0 (docs/data-models.md 13.4): half-grid
+// positions round up to the larger multiple. Only Note.startTick changes; no IDs are
+// allocated. Omitting noteIds selects every note of the clip.
+struct QuantizeNotesCommand {
+    std::string clipId;
+    Tick gridTicks = 0;
+    std::optional<std::vector<std::string>> noteIds = std::nullopt;
+};
+
 // Each command validates its arguments, then mutates the project or throws CommandError
 // (on a valid project, validation happens before any mutation). Editor restores the
 // pre-batch snapshot if any command throws, so a command never has to undo its own
@@ -309,6 +318,7 @@ void apply(const RemoveAutomationLaneCommand& command, Project& project, Command
 void apply(const AddMarkerCommand& command, Project& project, CommandResult& result);
 void apply(const RemoveMarkerCommand& command, Project& project, CommandResult& result);
 void apply(const SetMarkerCommand& command, Project& project, CommandResult& result);
+void apply(const QuantizeNotesCommand& command, Project& project, CommandResult& result);
 
 using EditCommand = std::variant<
     TestCommand,
@@ -345,6 +355,7 @@ using EditCommand = std::variant<
     RemoveAutomationLaneCommand,
     AddMarkerCommand,
     RemoveMarkerCommand,
-    SetMarkerCommand>;
+    SetMarkerCommand,
+    QuantizeNotesCommand>;
 
 }  // namespace daw::core

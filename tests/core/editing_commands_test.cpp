@@ -4,8 +4,10 @@
 #include "daw/core/document.hpp"
 #include "daw/core/editor.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <iostream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -338,4 +340,395 @@ TEST_CASE(editingCommandsMarkerThrowHelperDetectsCommandError) {
     CHECK(!throwsCommandError([&] {
         execEditorCommand(editor, AddMarkerCommand{0, "Ok"});
     }));
+}
+
+namespace {
+
+// Clip c2 on t1 with the given start/length and notes; markers stay from
+// makeMarkerProject() and nextId is raised so the note IDs used here stay valid.
+Project makeQuantizeProject(Tick clipStart, Tick lengthTicks, std::vector<Note> notes) {
+    Project project = makeMarkerProject();
+    Clip& clip = project.tracks[0].clips[0];
+    clip.startTick = clipStart;
+    clip.lengthTicks = lengthTicks;
+    clip.notes = std::move(notes);
+    clip.controlEvents.clear();
+    project.nextId = 100;
+    return project;
+}
+
+}  // namespace
+
+TEST_CASE(editingCommandsQuantizeGrid240RoundsHalfUp) {
+    Editor editor(makeQuantizeProject(0, 480, {
+        Note{"n3", 60, 100, 0, 0, 10},
+        Note{"n4", 61, 100, 0, 119, 20},
+        Note{"n5", 62, 100, 0, 120, 30},
+        Note{"n6", 63, 100, 0, 240, 40},
+        Note{"n7", 64, 100, 0, 360, 50},
+        Note{"n8", 65, 100, 0, 480, 60},
+    }));
+    const CommandResult result =
+        execEditorCommand(editor, QuantizeNotesCommand{"c2", 240, std::nullopt});
+    CHECK(result.affectedNotes == 6U);
+    CHECK(result.affectedTracks == 0U);
+    CHECK(result.affectedClips == 0U);
+    CHECK(result.affectedControlEvents == 0U);
+    CHECK(result.affectedAutomationLanes == 0U);
+    CHECK(result.affectedAutomationPoints == 0U);
+    CHECK(result.affectedMarkers == 0U);
+    CHECK(result.createdIds.empty());
+    // 120 (absolute 120) and 360 round half up to the larger multiple; every other note
+    // keeps its duration and other fields.
+    CHECK(editor.project().tracks[0].clips[0].notes ==
+          (std::vector<Note>{
+              Note{"n3", 60, 100, 0, 0, 10},
+              Note{"n4", 61, 100, 0, 0, 20},
+              Note{"n5", 62, 100, 0, 240, 30},
+              Note{"n6", 63, 100, 0, 240, 40},
+              Note{"n7", 64, 100, 0, 480, 50},
+              Note{"n8", 65, 100, 0, 480, 60},
+          }));
+    CHECK(editor.project().nextId == 100U);
+    CHECK(editor.version() == 1U);
+}
+
+TEST_CASE(editingCommandsQuantizeAlignsToAbsoluteTickZero) {
+    Editor editor(makeQuantizeProject(100, 480, {
+        Note{"n3", 60, 100, 0, 20, 100},
+    }));
+    const CommandResult result =
+        execEditorCommand(editor, QuantizeNotesCommand{"c2", 240, std::nullopt});
+    CHECK(result.affectedNotes == 1U);
+    CHECK(result.createdIds.empty());
+    // Relative 20 -> absolute 120 -> snapped absolute 240 -> relative 140.
+    CHECK(editor.project().tracks[0].clips[0].notes ==
+          (std::vector<Note>{Note{"n3", 60, 100, 0, 140, 100}}));
+    CHECK(editor.project().nextId == 100U);
+    CHECK(editor.version() == 1U);
+}
+
+TEST_CASE(editingCommandsQuantizeRejectsRoundingBelowClipStart) {
+    const Project base = makeQuantizeProject(100, 480, {
+        Note{"n3", 60, 100, 0, 0, 0},
+    });
+    Editor editor(base);
+    const Project before = editor.project();
+    const std::uint64_t version = editor.version();
+    // Absolute 100 rounds down to 0, which would be relative -100.
+    const std::string message =
+        markerErrorMessage(editor, QuantizeNotesCommand{"c2", 240, std::nullopt});
+    CHECK(message == "note 'n3' would fall outside clip tick range after quantize");
+    CHECK(editor.project() == before);
+    CHECK(editor.version() == version);
+    CHECK(!editor.canUndo());
+    CHECK(!editor.canRedo());
+}
+
+TEST_CASE(editingCommandsQuantizeFailedBatchRollsBack) {
+    // n3 (absolute 120 -> 240) validates, n4 (absolute 100 -> 0 -> relative -100) fails;
+    // the failing note is reported in clip.notes order and nothing is written.
+    const Project base = makeQuantizeProject(100, 480, {
+        Note{"n3", 60, 100, 0, 20, 10},
+        Note{"n4", 61, 100, 0, 0, 0},
+    });
+    Editor editor(base);
+    const std::vector<EditCommand> commands{
+        SetMarkerCommand{"m5", 50, std::nullopt},
+        QuantizeNotesCommand{"c2", 240, std::nullopt},
+    };
+    std::string message;
+    try {
+        editor.executeBatch(commands, 0);
+    } catch (const CommandError& error) {
+        message = error.what();
+    }
+    CHECK(message == "note 'n4' would fall outside clip tick range after quantize");
+    CHECK(editor.project() == base);
+    CHECK(editor.version() == 0U);
+    CHECK(!editor.canUndo());
+    CHECK(!editor.canRedo());
+}
+
+TEST_CASE(editingCommandsQuantizeOddGridAndGridOne) {
+    Editor oddEditor(makeQuantizeProject(0, 480, {
+        Note{"n3", 60, 100, 0, 1, 10},
+        Note{"n4", 61, 100, 0, 2, 10},
+    }));
+    const CommandResult odd =
+        execEditorCommand(oddEditor, QuantizeNotesCommand{"c2", 3, std::nullopt});
+    CHECK(odd.affectedNotes == 2U);
+    // Absolute 1: 2*1 < 3 -> 0; absolute 2: 2*2 >= 3 -> 3.
+    CHECK(oddEditor.project().tracks[0].clips[0].notes ==
+          (std::vector<Note>{Note{"n3", 60, 100, 0, 0, 10}, Note{"n4", 61, 100, 0, 3, 10}}));
+
+    Editor unitEditor(makeQuantizeProject(0, 480, {
+        Note{"n3", 60, 100, 0, 0, 10},
+        Note{"n4", 61, 100, 0, 119, 10},
+        Note{"n5", 62, 100, 0, 360, 10},
+    }));
+    const Project before = unitEditor.project();
+    const CommandResult unit =
+        execEditorCommand(unitEditor, QuantizeNotesCommand{"c2", 1, std::nullopt});
+    CHECK(unit.affectedNotes == 3U);
+    CHECK(unitEditor.project() == before);
+    CHECK(unitEditor.version() == 1U);
+}
+
+TEST_CASE(editingCommandsQuantizeGridAtMaxTickBoundary) {
+    Editor editor(makeQuantizeProject(0, 0, {
+        Note{"n3", 60, 100, 0, 0, 0},
+        Note{"n4", 61, 100, 0, 0x07FFFFFF, 0},
+        Note{"n5", 62, 100, 0, 0x08000000, 0},
+    }));
+    const CommandResult result =
+        execEditorCommand(editor, QuantizeNotesCommand{"c2", kMaxTick, std::nullopt});
+    CHECK(result.affectedNotes == 3U);
+    // kMaxTick is odd, so there is no exact half: 0x07FFFFFF stays below the half and
+    // rounds down, 0x08000000 is past the half and rounds up to kMaxTick.
+    CHECK(editor.project().tracks[0].clips[0].notes ==
+          (std::vector<Note>{
+              Note{"n3", 60, 100, 0, 0, 0},
+              Note{"n4", 61, 100, 0, 0, 0},
+              Note{"n5", 62, 100, 0, kMaxTick, 0},
+          }));
+
+    // A positive duration on the note that rounds up to kMaxTick no longer fits.
+    const Project base = makeQuantizeProject(0, 0, {
+        Note{"n5", 62, 100, 0, 0x08000000, 1},
+    });
+    Editor failingEditor(base);
+    const std::string message = markerErrorMessage(
+        failingEditor, QuantizeNotesCommand{"c2", kMaxTick, std::nullopt});
+    CHECK(message == "note 'n5' would fall outside clip tick range after quantize");
+    CHECK(failingEditor.project() == base);
+    CHECK(failingEditor.version() == 0U);
+}
+
+TEST_CASE(editingCommandsQuantizeNoteIdsSelectsSubsets) {
+    const auto makeProject = [] {
+        return makeQuantizeProject(0, 480, {
+            Note{"n3", 60, 100, 0, 119, 10},
+            Note{"n5", 62, 100, 0, 120, 10},
+            Note{"n4", 61, 100, 0, 360, 10},
+        });
+    };
+
+    // A subset only moves the selected note.
+    Editor subsetEditor(makeProject());
+    const CommandResult subset = execEditorCommand(
+        subsetEditor, QuantizeNotesCommand{"c2", 240, std::vector<std::string>{"n4"}});
+    CHECK(subset.affectedNotes == 1U);
+    CHECK(subsetEditor.project().tracks[0].clips[0].notes ==
+          (std::vector<Note>{
+              Note{"n3", 60, 100, 0, 119, 10},
+              Note{"n5", 62, 100, 0, 120, 10},
+              Note{"n4", 61, 100, 0, 480, 10},
+          }));
+
+    // An empty list succeeds without touching anything but still commits a version.
+    Editor emptyEditor(makeProject());
+    const Project before = emptyEditor.project();
+    const CommandResult empty = execEditorCommand(
+        emptyEditor, QuantizeNotesCommand{"c2", 240, std::vector<std::string>()});
+    CHECK(empty.affectedNotes == 0U);
+    CHECK(empty.createdIds.empty());
+    CHECK(emptyEditor.project() == before);
+    CHECK(emptyEditor.version() == 1U);
+
+    // Duplicate IDs count once.
+    Editor duplicateEditor(makeProject());
+    const CommandResult duplicate = execEditorCommand(
+        duplicateEditor, QuantizeNotesCommand{"c2", 240, std::vector<std::string>{"n4", "n4"}});
+    CHECK(duplicate.affectedNotes == 1U);
+    CHECK(duplicateEditor.project().tracks[0].clips[0].notes ==
+          (std::vector<Note>{
+              Note{"n3", 60, 100, 0, 119, 10},
+              Note{"n5", 62, 100, 0, 120, 10},
+              Note{"n4", 61, 100, 0, 480, 10},
+          }));
+}
+
+TEST_CASE(editingCommandsQuantizeOmittedNoteIdsOnEmptyClip) {
+    Editor editor(makeQuantizeProject(0, 480, {}));
+    const Project before = editor.project();
+    const CommandResult result =
+        execEditorCommand(editor, QuantizeNotesCommand{"c2", 240, std::nullopt});
+    CHECK(result.affectedNotes == 0U);
+    CHECK(result.createdIds.empty());
+    CHECK(editor.project() == before);
+    CHECK(editor.version() == 1U);
+}
+
+TEST_CASE(editingCommandsQuantizeRejectsSnappedDurationOverflow) {
+    // n3 (duration 10) is fine; n4 snaps to absolute 240 and its duration would end at
+    // kMaxTick + 1. The whole command fails and n3 is not written either.
+    const Project base = makeQuantizeProject(100, 0, {
+        Note{"n3", 60, 100, 0, 20, 10},
+        Note{"n4", 61, 100, 0, 20, kMaxTick - 240 + 1},
+    });
+    Editor editor(base);
+    const std::string message =
+        markerErrorMessage(editor, QuantizeNotesCommand{"c2", 240, std::nullopt});
+    CHECK(message == "note 'n4' would fall outside clip tick range after quantize");
+    CHECK(editor.project() == base);
+    CHECK(editor.version() == 0U);
+    CHECK(!editor.canUndo());
+
+    // Exactly ending at kMaxTick is still accepted.
+    Editor boundaryEditor(makeQuantizeProject(100, 0, {
+        Note{"n3", 60, 100, 0, 20, kMaxTick - 240},
+    }));
+    const CommandResult boundary = execEditorCommand(
+        boundaryEditor, QuantizeNotesCommand{"c2", 240, std::nullopt});
+    CHECK(boundary.affectedNotes == 1U);
+    CHECK(boundaryEditor.project().tracks[0].clips[0].notes ==
+          (std::vector<Note>{Note{"n3", 60, 100, 0, 140, kMaxTick - 240}}));
+}
+
+TEST_CASE(editingCommandsQuantizePreservesFieldsAndSorts) {
+    Project project = makeQuantizeProject(0, 480, {
+        Note{"n3", 60, 100, 0, 239, 50},
+        Note{"n4", 62, 80, 2, 360, 70},
+        Note{"n5", 61, 90, 1, 121, 30},
+    });
+    project.tracks[0].clips[0].controlEvents = {
+        ControlEvent{"e4", 0, ControlEventType::ControlChange, 0, 7, 100, 0}};
+    Editor editor(project);
+    const CommandResult result =
+        execEditorCommand(editor, QuantizeNotesCommand{"c2", 240, std::nullopt});
+    CHECK(result.affectedNotes == 3U);
+    // n3 and n5 both land on 240 and are re-sorted by pitch; duration, velocity, pitch
+    // and channel are preserved; control events are untouched.
+    CHECK(editor.project().tracks[0].clips[0].notes ==
+          (std::vector<Note>{
+              Note{"n3", 60, 100, 0, 240, 50},
+              Note{"n5", 61, 90, 1, 240, 30},
+              Note{"n4", 62, 80, 2, 480, 70},
+          }));
+    CHECK(editor.project().tracks[0].clips[0].controlEvents ==
+          (std::vector<ControlEvent>{
+              ControlEvent{"e4", 0, ControlEventType::ControlChange, 0, 7, 100, 0}}));
+}
+
+TEST_CASE(editingCommandsQuantizeUndoRedoRoundTrips) {
+    Editor editor(makeQuantizeProject(0, 480, {
+        Note{"n3", 60, 100, 0, 119, 10},
+        Note{"n4", 61, 100, 0, 120, 10},
+    }));
+    const Project before = editor.project();
+    execEditorCommand(editor, QuantizeNotesCommand{"c2", 240, std::nullopt});
+    const Project after = editor.project();
+    CHECK(after != before);
+    CHECK(editor.undo());
+    CHECK(editor.project() == before);
+    CHECK(editor.redo());
+    CHECK(editor.project() == after);
+    CHECK(editor.project().tracks[0].clips[0].notes ==
+          (std::vector<Note>{
+              Note{"n3", 60, 100, 0, 0, 10},
+              Note{"n4", 61, 100, 0, 240, 10},
+          }));
+}
+
+TEST_CASE(editingCommandsQuantizeErrorsLeaveStateUntouched) {
+    Editor editor(makeMarkerProject());
+    const auto expectError = [&editor](EditCommand command, const std::string& expected) {
+        const Project before = editor.project();
+        const std::uint64_t version = editor.version();
+        const bool canUndo = editor.canUndo();
+        const bool canRedo = editor.canRedo();
+        const std::string message = markerErrorMessage(editor, std::move(command));
+        CHECK(message == expected);
+        CHECK(editor.project() == before);
+        CHECK(editor.version() == version);
+        CHECK(editor.canUndo() == canUndo);
+        CHECK(editor.canRedo() == canRedo);
+    };
+
+    // clipId is checked before gridTicks, and gridTicks before noteIds.
+    expectError(QuantizeNotesCommand{"c999", 0, std::nullopt},
+                "clip 'c999' does not exist");
+    expectError(QuantizeNotesCommand{"", 240, std::nullopt}, "clip '' does not exist");
+    expectError(QuantizeNotesCommand{"c999", 240, std::vector<std::string>{"n999"}},
+                "clip 'c999' does not exist");
+    expectError(QuantizeNotesCommand{"c2", 0, std::nullopt},
+                "gridTicks out of range 1..0x0FFFFFFF");
+    expectError(QuantizeNotesCommand{"c2", -1, std::nullopt},
+                "gridTicks out of range 1..0x0FFFFFFF");
+    expectError(QuantizeNotesCommand{"c2", kMaxTick + 1, std::nullopt},
+                "gridTicks out of range 1..0x0FFFFFFF");
+    expectError(QuantizeNotesCommand{"c2", 0, std::vector<std::string>{"n999"}},
+                "gridTicks out of range 1..0x0FFFFFFF");
+    expectError(QuantizeNotesCommand{"c2", 240, std::vector<std::string>{"n999"}},
+                "note 'n999' does not belong to clip 'c2'");
+    // Multiple unknown IDs report the first in lexicographic set order.
+    expectError(QuantizeNotesCommand{"c2", 240, std::vector<std::string>{"n999", "n998"}},
+                "note 'n998' does not belong to clip 'c2'");
+
+    // Unknown noteIds are reported before fitsInClip of an otherwise failing selection.
+    const Project fitsBase = makeQuantizeProject(100, 480, {
+        Note{"n3", 60, 100, 0, 0, 0},
+    });
+    Editor fitsEditor(fitsBase);
+    const std::string unknown = markerErrorMessage(
+        fitsEditor, QuantizeNotesCommand{"c2", 240, std::vector<std::string>{"n999"}});
+    CHECK(unknown == "note 'n999' does not belong to clip 'c2'");
+    const std::string fits = markerErrorMessage(
+        fitsEditor, QuantizeNotesCommand{"c2", 240, std::nullopt});
+    CHECK(fits == "note 'n3' would fall outside clip tick range after quantize");
+    CHECK(fitsEditor.project() == fitsBase);
+    CHECK(fitsEditor.version() == 0U);
+
+    CHECK(editor.version() == 0U);
+    CHECK(!editor.canUndo());
+    CHECK(!editor.canRedo());
+    CHECK(editor.project() == makeMarkerProject());
+    CHECK(throwsCommandError([&] {
+        execEditorCommand(editor, QuantizeNotesCommand{"c2", 0, std::nullopt});
+    }));
+    CHECK(!throwsCommandError([&] {
+        execEditorCommand(editor, QuantizeNotesCommand{"c2", 240, std::nullopt});
+    }));
+}
+
+TEST_CASE(editingCommandsQuantizeThousandNotePerformance) {
+    Project project;
+    project.tempoMap = {TempoEvent{0, 500000}};
+    project.timeSignatures = {TimeSignatureEvent{0, 4, 4}};
+    Track track;
+    track.id = allocateId(project, IdKind::Track);
+    track.name = "Piano";
+    Clip clip;
+    clip.id = allocateId(project, IdKind::Clip);
+    clip.startTick = 0;
+    clip.lengthTicks = 1000 * 120;
+    clip.notes.reserve(1000);
+    for (int i = 0; i < 1000; ++i) {
+        Note note;
+        note.id = allocateId(project, IdKind::Note);
+        note.pitch = 48 + (i % 36);
+        note.velocity = 100;
+        note.channel = 0;
+        note.startTick = static_cast<Tick>(i) * 120 + (i % 7) * 10;
+        note.durationTicks = 60;
+        clip.notes.push_back(std::move(note));
+    }
+    track.clips.push_back(std::move(clip));
+    project.tracks.push_back(std::move(track));
+    Editor editor(std::move(project));
+
+    const auto start = std::chrono::steady_clock::now();
+    const CommandResult result =
+        execEditorCommand(editor, QuantizeNotesCommand{"c2", 240, std::nullopt});
+    const auto end = std::chrono::steady_clock::now();
+    const double elapsedMs = std::chrono::duration<double, std::milli>(end - start).count();
+    std::cout << "quantize_notes perf (1000 notes): " << elapsedMs << "ms\n";
+
+    // Target is under 100ms (docs/requirements.md v0.7.0 NFR-5); the bound is generous so
+    // slow CI machines do not fail, the printed number is the real check.
+    constexpr double kGenerousLimitMs = 100.0;
+    CHECK(elapsedMs < kGenerousLimitMs);
+    CHECK(result.affectedNotes == 1000U);
+    CHECK(editor.project().tracks[0].clips[0].notes.size() == 1000U);
 }

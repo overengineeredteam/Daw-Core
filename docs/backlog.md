@@ -69,7 +69,7 @@
 | M-3 | `Renderer` CC64 延音踏板：`pedalDown`、NoteOff 延音（sustained）、抬起释放该通道 sustained voice、未抬起兜底（`prepare` 追加合成 CC64=0）；总帧数 `hasRelease`/`lastRelease` 规则；`locate` 恢复踏板状态；同 tick 与折叠同 sample 事件顺序组合测试 | v0.6.0 FR-3, FR-5 | M-1 | 完成 |
 | M-4 | `Renderer` Pitch Bend：每通道弯音比率（±2 半音，分母 8192），相位逐采样点乘比率；`locate` 恢复；`ScheduledEvent` 加 `controller`/`value` 与 `prepare` 全事件校验；回归与 block size/确定性 | v0.6.0 FR-4, FR-6 | M-1 | 完成 |
 
-## v0.7.0：编辑增强（已冻结，待实现）
+## v0.7.0：编辑增强（已完成，已发布）
 
 | 编号 | 任务 | 需求 | 依赖 | 状态 |
 |---|---|---|---|---|

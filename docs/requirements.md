@@ -1022,10 +1022,10 @@
 - `daw.project` version 3：
   - 顶层字段顺序固定：`format`、`version`、`ppq`、`nextId`、`tempoMap`、`timeSignatures`、`keySignatures`、`markers`、`tracks`。
   - marker 对象键序固定：`id`、`tick`、`name`，单行写作 `{ "id": "m5", "tick": 0, "name": "Intro" }`；空数组写作 `"markers": [\n  ],`（与 `keySignatures` 空数组的写法一致）。
-  - 加载时 `markers` 可省略（等价空数组，与 v2 的 `keySignatures` 规则一致）；存在时必须是数组、元素必须是对象，字段类型：`id` 字符串、`tick` 整数 tick（0..`kMaxTick`）、`name` 字符串；未知字段忽略（与 v2 一致）。
+  - 加载时 `markers` 可省略（等价空数组；与 `docs/data-models.md` 8.4 节 v2 的 `keySignatures` 规则相同：可省略或为空数组，存在时必须是数组）；存在时必须是数组、元素必须是对象，字段类型：`id` 字符串、`tick` 整数 tick（0..`kMaxTick`）、`name` 字符串；未知字段忽略（与 v2 一致）。
 - 迁移与读写：
-  - `version == 1`：按 `docs/data-models.md` 8.5 的 v1→v2 规则迁移后 `markers` 为空；
-  - `version == 2`：按 8.4 的 v2 规则严格解析（`nextId` 必填、`keySignatures` 可省略、未知字段忽略），`markers` 为空；
+  - `version == 1`：按 `docs/data-models.md` 8.5 的 v1→v2 三条规则迁移（每条 Track 生成一个 Clip；ID 分配顺序 `t` → `c` → 规范序 `n` → 规范序 `e`；补默认混音/instrument/automation 字段）后 `markers` 为空；
+  - `version == 2`：按 8.4 的 v2 规则严格解析（`nextId` 必填、`keySignatures` 可省略或为空数组、未知字段忽略；v2 文档中若带 `markers` 字段按未知字段规则丢弃），`markers` 为空；
   - `version == 3`：按 8.4 规则加 `markers` 解析并 `validateProject`；
   - 其他版本（0、4 等）报错 `unsupported version N`；
   - 只写 v3（`ProjectJson::kVersion = 3`）。
@@ -1034,8 +1034,8 @@
 
 验收：
 - 含 0 条、2 条（不同 tick）、2 条（同 tick，ID 字典序）marker 的 Project 往返：`serialize` → `read` 逐字段相等，再次 `serialize` 文本相同；文本含 `"version": 3,`、顶层字段顺序为 `keySignatures` → `markers` → `tracks`、marker 键序为 `id` → `tick` → `name`。
-- v3 拒绝：`markers` 非数组、元素非对象、`tick` 为负或超过 `kMaxTick`、`tick` 非整数、`name` 非字符串或为空、`id` 格式非法、ID 序号重复、数组未按规范顺序；`markers` 省略、未知字段、未知 marker 字段被接受。
-- v2 输入（含 `nextId`、`tracks`、无 `markers`）加载成功：`sourceVersion == 2`、`markers` 为空，`serialize` 输出 `"version": 3` 与空的 `markers` 数组。
+- v3 拒绝：`markers` 非数组、元素非对象、`tick` 为负或超过 `kMaxTick`、`tick` 非整数、`name` 非字符串或为空、`id` 为空字符串（`ID must not be empty`）或格式非法（`invalid ID '<id>'`）、ID 序号重复、数组未按规范顺序；`markers` 省略、未知字段、未知 marker 字段被接受。
+- v2 输入（含 `nextId`、`tracks`、无 `markers`）加载成功：`sourceVersion == 2`、`markers` 为空，`serialize` 输出 `"version": 3` 与空的 `markers` 数组；v2 文档带 `markers` 数组（含合法 marker）时加载成功、`markers` 被丢弃为空、`sourceVersion == 2`。
 - v1 输入加载成功：`sourceVersion == 1`，`serialize` 输出 v3 文本；ID 分配顺序与 8.5 相同（迁移不分配 marker ID，`nextId` 不变）。
 - `version` 为 0、4、非整数、缺失报错（`unsupported version 0`、`unsupported version 4` 等）。
 - CLI：v1 工程经 `show`/`edit`/`query` 等输出 `note: migrated project from version 1 to version 3`；v2 工程输出 `note: migrated project from version 2 to version 3`；保存后的 v3 文件再读不再输出提示。
@@ -1046,16 +1046,16 @@
 
 | `op` | `args` | 新建 ID | 失败条件（除字段缺失/类型错外，抛 `CommandError`） |
 |---|---|---|---|
-| `add_marker` | `{tick, name}` | Marker（`m`） | tick 不在 0..0x0FFFFFFF；name 为空 |
+| `add_marker` | `{tick, name}` | Marker（`m`） | tick 不在 0..0x0FFFFFFF（`tick out of range 0..0x0FFFFFFF`）；name 为空（`name must not be empty`） |
 | `remove_marker` | `{markerId}` | — | markerId 不存在（`marker '<id>' does not exist`） |
-| `set_marker` | `{markerId, tick?, name?}`（给出要改的字段，未给字段不变；两个都省略时成功且内容不变） | — | markerId 不存在；tick 越界；name 为空 |
+| `set_marker` | `{markerId, tick?, name?}`（给出要改的字段，未给字段不变；两个都省略时成功且内容不变） | — | markerId 不存在（`marker '<id>' does not exist`）；tick 越界（`tick out of range 0..0x0FFFFFFF`）；name 为空（`name must not be empty`） |
 
 - 三个命令各使 `CommandResult.affectedMarkers` 加 1（批量内累加）；`add_marker` 的新 ID 追加到 `createdIds`（按命令顺序）；每次成功后 `markers` 按规范顺序排序；失败不改变状态（沿用 `Editor` 事务回滚）。
 - 命令 JSON：`isKnownOp` 增加 6 个 op（本版本共 37 个）；`quantize_notes`/`split_clip`/`merge_clips` 见 FR-3、FR-4。`add_marker` 需 `tick` 整数、`name` 字符串；`remove_marker` 需 `markerId` 字符串；`set_marker` 需 `markerId` 字符串，`tick`/`name` 可选；未知 args 字段忽略（与现有 op 一致）。
 - 查询：
   - `core::query::listMarkers(const Project&) -> std::vector<Marker>`：返回按 `markerLess` 规范顺序排列的拷贝；空工程返回空 vector；不失败。
   - `io::QueryJson::markers(const std::vector<core::Marker>&) -> std::string`：紧凑 JSON 数组，元素键序 `id`、`tick`、`name`；空数组为 `[]`。
-  - `daw.query` 新 op `list_markers`（`args` 省略或 `{}`）：结果为 markers 数组；未知 args 字段忽略；未知 `op` 仍报 `unknown query op: <op>`。既有 8 个 op 的结果形状不变；`get_project_summary` 不含 markers 计数。
+  - `daw.query` 新 op `list_markers`（`args` 省略或 `{}`；`args` 存在但不是对象——数组、字符串、数字、`null`——报 `queries[i].args must be an object`，与 `docs/data-models.md` 11.1 节一致）：结果为 markers 数组，与 `QueryJson::markers(listMarkers(project))` 逐字符一致；未知 args 字段忽略；未知 `op` 仍报 `unknown query op: <op>`。既有 8 个 op 的结果形状不变；`get_project_summary` 不含 markers 计数。
 
 验收：
 - `add_marker` 分配 `m` 前缀 ID 并计入 `createdIds`；同 tick 两个 marker 按 ID 字典序排列；`set_marker` 只改给出的字段（只改 tick、只改 name、两个都改、无字段成功且计 1）；`remove_marker` 删除并计 1；不存在的 markerId 报错。
@@ -1069,7 +1069,7 @@
 - 命令：`quantize_notes { clipId, gridTicks, noteIds? }`。
   - `noteIds` 省略：作用于该 clip 的全部音符（空 clip 成功、受影响 0）；给出：只作用于列出的音符（空数组成功、受影响 0），每个 ID 必须属于该 clip，重复 ID 计一次（错误 `note '<id>' does not belong to clip '<clipId>'`，与既有 `noteIds` 命令一致）。
   - `gridTicks` 为整数，范围 1..`kMaxTick`（错误 `gridTicks out of range 1..0x0FFFFFFF`）。
-- 取整规则（对每个选中音符，先校验后统一应用）：
+- 取整规则（对每个选中音符，先校验后统一应用；`abs ≤ kMaxTick`、`gridTicks ≤ kMaxTick`，所以 `2 × r < 2^29`、`abs + gridTicks ≤ 2 × kMaxTick`，`int64` 内不会溢出，不需要饱和检查）：
   - 绝对起点 `abs = clip.startTick + note.startTick`；余数 `r = abs % gridTicks`；
   - 若 `2 × r >= gridTicks` 则 `snappedAbs = abs − r + gridTicks`，否则 `snappedAbs = abs − r`（半格进位到较大的倍数，只对偶数 `gridTicks` 出现相等）；
   - 新相对起点 `newRel = snappedAbs − clip.startTick`；
@@ -1081,7 +1081,7 @@
 验收：
 - `gridTicks = 240`（`clip.startTick = 0`）：0 → 0、119 → 0、120 → 240、240 → 240、360 → 480、480 → 480（120 与 360 为半格，进位到较大倍数）。
 - 非零 `clip.startTick`（如 100）：相对起点 20（绝对 120）→ 相对 140；相对起点 0（绝对 100 → 取整到 0 → 相对 −100）→ 命令失败、整批回滚、`version` 不变。
-- 奇数网格 `gridTicks = 3`：绝对 1 → 0（2×1 < 3）、绝对 2 → 3（2×2 >= 3）；`gridTicks = 1` 时所有音符不变且计受影响；`gridTicks = kMaxTick` 时 0 → 0、`kMaxTick` 的前半段 → 0、后半段 → `kMaxTick`。
+- 奇数网格 `gridTicks = 3`：绝对 1 → 0（2×1 < 3）、绝对 2 → 3（2×2 >= 3）；`gridTicks = 1` 时所有音符不变且计受影响；`gridTicks = kMaxTick`（`0x0FFFFFFF`，奇数）：绝对 0 → 0，绝对 `0x07FFFFFF`（`floor(kMaxTick/2)`，2×r = `0x0FFFFFFE` < `kMaxTick`）→ 0，绝对 `0x08000000`（2×r = `0x10000000` > `kMaxTick`）→ `kMaxTick`（不存在相等即半格的情况）。
 - `noteIds` 子集只改选中音符、其余不变；空数组成功；未知 ID 报错；重复 ID 计一次（受影响 1）。
 - 取整后 `snappedAbs + durationTicks > kMaxTick` 的音符使整条命令失败且无副作用。
 - 量化保留时值与其它字段；结果音符按 `noteLess` 规范排序；undo/redo 往返；命令 JSON 与直接 C++ 执行一致；失败的错误消息与类型符合约定。
@@ -1097,7 +1097,7 @@
     - `absStart >= tick`：移入右 clip，ID 不变，`startTick = absStart − tick`，`durationTicks` 不变。
   - 控制事件：`abs = clip.startTick + event.tick`；`abs < tick` 留在左 clip（相对 tick 不变）；`abs >= tick` 移入右 clip（`tick = abs − tick`）；ID 均不变。
   - 新 ID 分配顺序：先新 clip 的 `c` ID，再按原 clip `notes` 的规范顺序（切分前）为每个跨切点音符分配右半的新 `n` ID；`createdIds` 按该顺序。
-  - 计数：`affectedClips += 2`（原 clip 与新 clip）；`affectedNotes += 右 clip 音符数 + 跨切点音符数`（右 clip 音符含移入的与新建右半的）；`affectedControlEvents += 移入右 clip 的控制事件数`。
+  - 计数：`affectedClips += 2`（原 clip 与新 clip）；`affectedNotes += 右 clip 音符总数 + 跨切点音符数`（右 clip 音符总数含移入的与新建右半的；跨切点音符计 2 次——左半截短 + 右半新建各算一次，移入右 clip 的音符计 1 次）；`affectedControlEvents += 移入右 clip 的控制事件数`。
   - 两个 clip 的音符/控制事件各自重新规范排序；`sortClips`；空的一半（没有音符与控制事件）合法。
 - `merge_clips { firstClipId, secondClipId }`：
   - 两个 ID 都必须存在且不同；必须属于同一条轨道（否则 `clip '<second>' is not on the same track as '<first>'`）；必须相邻且 first 在前：`first.startTick + first.lengthTicks == second.startTick`（否则 `clip '<second>' must start at the end of clip '<first>'`）。
@@ -1108,8 +1108,8 @@
 
 验收：
 - 切分：clip c2（`startTick 0`、`lengthTicks 1920`）音符 n1（0..240）、n2（480..960）、n3（900..1380），控制事件 e4@120、e5@960；`split_clip(c2, 960)` → 左 c2（0..960）含 n1（0..240，不变）、n2（480..960，不变）、n3（900..960，截短为 60）、e4@120；右新 clip（960..1920）含新音符（`startTick 0`、`durationTicks 420`，pitch/velocity/channel 同 n3，新 ID）、e5（相对 tick 0）；`createdIds` 顺序为先新 clip ID 再新音符 ID；`affectedClips 2`、`affectedNotes 2`（右 clip 音符 1 + 跨切点音符 1）、`affectedControlEvents 1`。
-- 切分：只在切点之后的事件（`abs >= tick`）移入右 clip；恰在切点开始的音符归右（ID 不变，相对 0）；恰在切点结束的音符留左（不拆）；零时长音符按 `absStart` 归属、不拆；空 clip 两侧均为空合法；切点等于 `clip.startTick` 或 `clip.startTick + lengthTicks` 报错；`tick` 越界报错。
-- 合并：接上例 `merge_clips(c2, rightC5)` 后 `c2` `lengthTicks` 还原为 1920，右 clip 删除；右 clip 的音符移到左 clip 的相对位置（新音符相对 960、`durationTicks 420`），`n3` 保持截短后的 900..960（跨切点音符不重新合并）；`affectedClips 2`、`affectedNotes 1`、`affectedControlEvents 1`（`e5` 回到相对 tick 960）。
+- 切分：只在切点之后的事件（`abs >= tick`）移入右 clip；恰在切点开始的音符归右（ID 不变，相对 0）；恰在切点结束的音符留左（不拆）；零时长音符按 `absStart` 归属、不拆；有长度但没有音符与控制事件的 clip 切分后两侧均为空合法；`clip.lengthTicks == 0` 时不存在合法切点（任何 `tick` 都报 `split tick must be strictly inside clip '<id>'`）；切点等于 `clip.startTick` 或 `clip.startTick + lengthTicks` 报错；`tick` 越界报错。
+- 合并：接上例 `merge_clips(c2, newClip)`（新 clip 为上一步切分出的 `c5`）后 `c2` `lengthTicks` 还原为 1920，`c5` 删除；`c5` 的音符移到 `c2` 的相对位置（新音符相对 960、`durationTicks 420`），`n3` 保持截短后的 900..960（跨切点音符不重新合并）；`affectedClips 2`、`affectedNotes 1`、`affectedControlEvents 1`（`e5` 回到相对 tick 960）。
 - 不含跨切点音符的 clip（如音符 n1 0..240、n2 480..960，无控制事件）切分后再与原右 clip 合并：音符 ID、相对 tick、时长、clip 的 `lengthTicks` 与切分前完全一致，`serialize` 文本相同（仅 `nextId` 不回退）；切分与合并各自 undo/redo 往返；命令 JSON 与直接 C++ 执行一致；失败无副作用、`version` 不变。
 
 ### FR-5 撤销栈上限 `Editor::setUndoLimit`
@@ -1130,20 +1130,36 @@
 ### FR-6 兼容性与既有测试更新
 
 - `engine`/`platform` 零改动：markers 不进入 `RenderSnapshot`，不参与渲染与总帧数；v0.3.0–v0.6.0 的渲染、播放、MIDI 语义测试与断言全部保持不变并通过。
-- 既有测试中仅以下因 schema v3、`sourceVersion` 与迁移提示文本必须更新的断言（其余既有断言不改）：
-  1. `tests/io/project_json_test.cpp`：构造当前格式输入的辅助函数与夹具从 `version: 2` 改为 `version: 3`（`v2Header` 等 helper 可改名）；把 `version: 3` 当作未知版本的用例改为 `version: 4`；`migratedFromV1` 断言改为 `sourceVersion`（v1 输入为 1，当前版本输入为 `ProjectJson::kVersion`）；字段顺序前缀断言加入 `markers`。
-  2. `tests/io/roundtrip_test.cpp`：`"version": 2,` 断言改为 `"version": 3,`。
-  3. `tests/io/roundtrip_migration_test.cpp`：`migratedFromV1` 改为 `sourceVersion == 1`。
-  4. `tests/cli_test.cpp`：`kMigrationNotice` 文本改为 `note: migrated project from version 1 to version 3\n`；`"version": 2,` 文本断言改为 3；以 `version: 2` 构造的无效工程夹具按用途改为 `version: 3`（或移动到 v2 迁移用例）；`migratedFromV1` 断言改为 `sourceVersion`；迁移提示长度相关的精确比较随文本更新。
-  5. `tests/acceptance/acceptance_test.cpp`：版本期望 2 → 3、`kMigrationV2` 期望文本（version 3 与空 `markers`）、迁移提示文本、`unsupported version 3` 用例改为 `unsupported version 4`、`migratedFromV1` 不输出检查改为 `sourceVersion` 不输出；并按 N-6 新增 v0.7.0 用例。
-- 新增测试：`tests/core/marker_test.cpp`（Marker 模型、ID、规范顺序、`validateProject`）、`tests/io/project_json_v3_test.cpp`（v3 读写、v2→v3 与 v1→v3 迁移、`sourceVersion`）、`tests/core/editing_commands_test.cpp`（marker 命令、`quantize_notes`、`split_clip`、`merge_clips`），三者加入 `tests/CMakeLists.txt` 的 `daw_tests` 源列表；`tests/io/command_json_test.cpp` 追加 6 个新 op 的解析与执行一致性用例（原「31 个 op」用例扩展或新增 37 个 op 用例）；`tests/io/query_json_test.cpp` 追加 `markers` 与 `list_markers` 用例；`tests/core/query_test.cpp` 追加 `listMarkers` 用例；`tests/core/editor_test.cpp` 追加 `setUndoLimit` 用例；`tests/cli_test.cpp` 追加 v2 迁移提示与新命令经 `edit`/`session batch` 的用例。
-- 独立黑盒验收套件（`tests/acceptance/acceptance_test.cpp`）：本版本需要更新到 v0.7.0（版本号、迁移文案、`markers` 往返、`list_markers`、`split_clip`/`merge_clips`/`quantize_notes`/marker 命令的黑盒用例）；检查数在验收 issue 的 PR 中记录，最终以 release PR 的运行结果为准。
+- 既有测试中只允许以下因 schema v3、`LoadResult::sourceVersion` 与迁移提示文本必须更新的改动（除上列条目外，既有断言不改并通过）：
+  1. `tests/io/project_json_test.cpp`：
+     - 构造当前格式输入的 helper（`v2Header` 等，可改名）与所有作为「当前格式」的夹具：`version: 2` 改 `version: 3`（`v2JsonAcceptsOmittedKeySignaturesAndUnknownFields` 的夹具含 `"version": 2,` 改 3）；
+     - `v2JsonFieldOrderIsFixed`：`rfind(prefix, 0) == 0` 的整段前缀里 `"version": 2,` 改 `"version": 3,`，并在 `keySignatures` 数组后的 `\n  ],\n` 之后插入 `  "markers": [\n  ],\n` 三行（与 `formatProject` 写空 `markers` 的输出逐字一致）；`pos("keySignatures") < pos("tracks")` 改为 `pos("keySignatures") < pos("markers") < pos("tracks")`；
+     - `v2JsonRejectsEnvelopeErrors`：仅 `{"format":"daw.project","version":3,...}` 作为未知版本那一行改为 `version: 4`；其余内联 `version: 2` 夹具（`format: "other"`、`ppq: 480`、`nextId` 非法/缺失等）在更早的校验点被拒，保持 `version: 2` 不变（不批量改 3，避免失去原用例意图）；
+     - `v2JsonRoundTrips*` 的 `CHECK(!loaded.migratedFromV1)`（以及所有 `migratedFromV1` 断言）改为 `sourceVersion`：当前格式输入 `sourceVersion == ProjectJson::kVersion`（3），v1 输入 `sourceVersion == 1`；
+     - `v1MigrationMarksOnlyV1AndRoundTripsAsV2`：`"version": 2,` 改 `"version": 3,`，`migratedFromV1` 改 `sourceVersion`，测试名与局部变量名 `v2Text` 可改为 v3 语义（断言数值不变）。
+  2. `tests/io/roundtrip_test.cpp`：`"version": 2,` 断言改 `"version": 3,`。
+  3. `tests/io/roundtrip_migration_test.cpp`：`CHECK(loaded.migratedFromV1)` 改 `CHECK(loaded.sourceVersion == 1)`；文本比较不变。
+  4. `tests/cli_test.cpp`：
+     - `kMigrationNotice` 改为 `"note: migrated project from version 1 to version 3\n"`；`cliJsonToMidiMigratesV1Input` 里硬编码的 `"note: migrated project from version 1 to version 2"`（`find` 断言）改为 `from version 1 to version 3`；
+     - 所有 `errText == kMigrationNotice` / `errText == kMigrationNotice + ...` 的精确比较随常量自动更新；`migratedFromV1` 断言改为 `sourceVersion == 1`；
+     - 所有作为当前格式的 `"version": 2,` 文本断言（`midi2json`、`v2Text`、`saved`、`firstText` 等处）改 `"version": 3,`；
+     - 以 `version: 2` 构造的无效工程夹具（缺 `tracks` 的 `show`/`render` 错误用例）保持 `version: 2`（在缺字段处被拒，错误语义不变）；以 `version: 2` 构造的有效工程夹具若是为了让 CLI 无提示地读取，改为 `version: 3` 并补空 `markers`；
+     - `cliV1MigrationExportReimportKeepsV2Text` / `cliBirdMidiRoundTripIsTextuallyStable` 的局部变量名（`v2Path` 等）可改为 v3 语义，断言值随之改。
+  5. `tests/acceptance/acceptance_test.cpp`：
+     - 三个规范文本夹具 `kCanonicalV2`/`kEmptyV2`/`kBaseV2`、`kMigrationV2`、以及 `v2Project` helper（`project["version"] = 2`）改为 `version: 3`，并在 `keySignatures` 数组后加空的 `"markers": [\n  ],\n` 三行（`v2Project` 加 `project["markers"] = json::array();`）；否则加载 v3 后会走迁移分支输出提示，`show`/`notes`/`edit` 的 `err == ""` 与文本相等断言会失败；
+     - `parsed.value("version", -1), 2` 的 6 处（FR-3 shape、FR-6 roundtrip、FR-7 migration、FR-5 edit、FR-8 real file、FR-8 stability）改 3，并同步用例名里的 `version 2` 文案；
+     - 迁移提示文本 `"migrated project from version 1 to version 2"` 的所有 `find` 断言（含 render 的 `note:` 前缀那处）改 `to version 3`；
+     - `version: 3` 当未知版本的用例（v1 校验表内、`unknown version`、render 的 `project["version"] = 3`）改 `version: 4`；`version: 9`/`version: 0` 保持不变；
+     - `migratedFromV1` 不进 JSON 的检查（`parsed.contains("migratedFromV1") == false`、`unk.contains("migratedFromV1") == false`）保持不变（断言的是字段名不泄漏进 JSON 输出，与 `LoadResult` 结构无关）；v0.7.0 新用例另断言 `sourceVersion` 不出现在 JSON 输出；
+     - `all31` 批次（31 个 op）保持 31 个 op 不变并通过（不破坏既有断言）；6 个新 op 用独立的 v0.7.0 用例覆盖。
+- 新增测试：`tests/core/marker_test.cpp`（Marker 模型、ID、规范顺序、`validateProject`）、`tests/io/project_json_v3_test.cpp`（v3 读写、v2→v3 与 v1→v3 迁移、v2 带 `markers` 丢弃、`sourceVersion`）、`tests/core/editing_commands_test.cpp`（marker 命令、`quantize_notes`、`split_clip`、`merge_clips`），三者加入 `tests/CMakeLists.txt` 的 `daw_tests` 源列表；`tests/io/command_json_test.cpp` 追加 6 个新 op 的解析与执行一致性用例（新增 37 个 op 用例，原 31 个 op 用例保持）；`tests/io/query_json_test.cpp` 追加 `markers` 与 `list_markers` 用例（原 8 个 op 用例保持）；`tests/core/query_test.cpp` 追加 `listMarkers` 用例；`tests/core/editor_test.cpp` 追加 `setUndoLimit` 用例；`tests/cli_test.cpp` 追加 v2 迁移提示与新命令经 `edit`/`session batch` 的用例。
+- 独立黑盒验收套件（`tests/acceptance/acceptance_test.cpp`）：本版本更新到 v0.7.0（上述版本号/迁移文案/夹具更新，并新增 v0.7.0 用例：`markers` 往返、`list_markers`、marker 命令、`quantize_notes`、`split_clip`、`merge_clips`）；检查数在验收 issue 的 PR 中记录，最终以 release PR 的运行结果为准。
 
 验收：
-- `ctest --preset dev` 全绿；除上述 schema 版本与迁移/`sourceVersion` 相关断言外，既有全部测试断言未修改并通过。
+- `ctest --preset dev` 全绿；除上列条目外，既有全部测试断言未修改并通过。
 - 新测试文件与追加用例全部通过。
 - 验收套件更新后编译运行 0 失败（检查数在 PR 中记录）。
-- `midi2json`/`json2midi`/`edit`/`show`/`notes`/`controls`/`render`/`play`/`query`/`automation`/`session` 对 v3 工程的输出与 v0.6.0 对 v2 工程相同（除版本号与迁移提示文本）。
+- 对不含 marker、只用既有 31 个命令编辑的同一对照工程（v2 输入与等价 v3 输入）：`midi2json`/`json2midi`/`edit`/`show`/`notes`/`controls`/`render`/`play` 的输出与 v0.6.0 相同（除 JSON 版本号 3 与迁移提示文本）；`query`/`automation`/`session` 的既有 op 输出相同（新增 `list_markers` 除外）。
 
 ## 非功能需求
 

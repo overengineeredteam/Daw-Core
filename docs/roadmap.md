@@ -66,8 +66,8 @@
 | 2 | 实时播放（v0.4.0） | `PlaybackSession`（play/stop/locate）、不可变快照原子切换与无锁退役、循环区间、节拍器、locate 状态复位；`AudioDevice` 抽象 + Windows WASAPI 共享模式后端；CI 保持 `ubuntu-latest`（假设备测会话），Android NDK 交叉编译挪到阶段 8 | 无循环/无节拍器/无定位时流式与离线逐样本一致；播放中切换快照位置保留、不追音（后续版本做交叉淡化）；Windows 开发机 `daw_cli play` 可听音 |
 | 3 | 命令/查询入口完善（v0.5.0） | 查询请求文件 `daw.query`（8 个查询 op）与 `QueryJson::run`；CLI `query`/`automation`；`daw_cli session` 交互式编辑/查询/播放（`batch`/`undo`/`redo`/`status`/`show`/`notes`/`controls`/`automation`/`save`/`play`/`stop`/`loop`/`metronome`，`Editor::undoDepth`/`redoDepth`）；命令 JSON 保持 schema 1；gateway 边界在 ADR-0004 预留（不建目录） | 查询请求文件与 `QueryJson` 逐字符一致；`query`/`automation`/`session` 由 stdin/参数驱动测试；既有命令 JSON 与 CLI 行为不变 |
 | 4 | MIDI 语义补全（v0.6.0） | 引擎消费 CC7/CC11（通道增益，5ms 平滑）、CC64（延音踏板）、Pitch Bend（±2 半音）；Snapshot 展开这四类控制事件；`locate`/快照切换恢复通道状态；总帧数按 `lastRelease` 规则；Program Change/Pressure 保持存储不消费，SysEx 不进模型（2026-12-26 范围调整：原「Program Change/Pressure/SysEx 文档存储与基础消费」收窄为只消费四项） | 各控制器独立测试、通道隔离、定位与快照切换恢复；无控制事件工程与 v0.5.0 逐字节一致 |
-| 5 | 编辑增强（v0.7.0） | 量化（`quantize_notes`，绝对 tick 0 对齐网格、半格进位）、clip 切分/合并（`split_clip`/`merge_clips`，跨切点音符拆成两个）、marker（`Marker { id, tick, name }`、`Project.markers`、`daw.project` v3 与 v1/v2→v3 迁移、`add/remove/set_marker`、`list_markers`）、撤销栈上限（`Editor::setUndoLimit`）；clip 循环与轨道分组/总线推迟到阶段 6/7（2026-12-27 范围调整，ADR-0006 决策 1） | 编辑命令有命令级测试；验收套件更新到 v0.7.0 |
-| 6 | 音频能力 | 音频 clip 数据模型（源引用、偏移、长度、淡入淡出）、WAV 读取、流式磁盘读取、采样器、时间拉伸/变调 | 音频 clip 与 MIDI 同时间线混合渲染；离线与实时一致 |
+| 5 | 编辑增强（v0.7.0） | 量化（`quantize_notes`，绝对 tick 0 对齐网格、半格进位）、clip 切分/合并（`split_clip`/`merge_clips`，跨切点音符拆成两个）、marker（`Marker { id, tick, name }`、`Project.markers`、`daw.project` v3 与 v1/v2→v3 迁移、`add/remove/set_marker`、`list_markers`）、撤销栈上限（`Editor::setUndoLimit`）；clip 循环推迟到阶段 6、轨道分组/总线推迟到阶段 7（2026-12-27 范围调整，ADR-0006 决策 1） | 编辑命令有命令级测试；验收套件更新到 v0.7.0 |
+| 6 | 音频能力 | 音频 clip 数据模型（源引用、偏移、长度、淡入淡出、循环，并补上 MIDI clip 循环）、WAV 读取、流式磁盘读取、采样器、时间拉伸/变调 | 音频 clip 与 MIDI 同时间线混合渲染；离线与实时一致 |
 | 7 | 效果与插件 | 内置效果（EQ/压缩/延迟/混响）、插入链与发送/返回、延迟补偿、插件宿主抽象 | 效果可序列化进快照；宿主缺失时核心仍可构建 |
 | 8 | Android 音频后端 | Oboe/AAudio 后端、后台播放、生命周期适配；自动保存与崩溃恢复；CI 加 Android NDK 交叉编译 | 真机播放；NDK 交叉编译通过；切后台/回前台状态正确；恢复后工程可继续编辑 |
 

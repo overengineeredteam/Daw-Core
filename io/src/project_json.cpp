@@ -142,6 +142,21 @@ void writeTimeline(std::ostringstream& out, const core::Project& project) {
     out << "\n  ],\n";
 }
 
+void writeMarker(std::ostringstream& out, const core::Marker& marker) {
+    out << "{ \"id\": " << quoteString(marker.id)
+        << ", \"tick\": " << marker.tick
+        << ", \"name\": " << quoteString(marker.name) << " }";
+}
+
+void writeMarkers(std::ostringstream& out, const std::vector<core::Marker>& markers) {
+    out << "  \"markers\": [";
+    for (std::size_t i = 0; i < markers.size(); ++i) {
+        out << (i == 0 ? "\n" : ",\n") << "    ";
+        writeMarker(out, markers[i]);
+    }
+    out << "\n  ],\n";
+}
+
 void writeClip(std::ostringstream& out, const core::Clip& clip) {
     out << "        {\n";
     out << "          \"id\": " << quoteString(clip.id) << ",\n";
@@ -231,6 +246,7 @@ std::string formatProject(const core::Project& project) {
     out << "  \"ppq\": " << project.ppq << ",\n";
     out << "  \"nextId\": " << project.nextId << ",\n";
     writeTimeline(out, project);
+    writeMarkers(out, project.markers);
 
     if (project.tracks.empty()) {
         out << "  \"tracks\": []\n";
@@ -485,7 +501,9 @@ core::Track parseV2Track(const ordered_json& json, const std::string& context) {
     return track;
 }
 
-core::Project parseV2(const ordered_json& root) {
+// v2 rules only (docs/data-models.md 8.4): `markers` is not a v2 field, so when present it
+// is ignored like any other unknown field and the returned project has no markers.
+core::Project parseCurrentV2(const ordered_json& root) {
     const std::string context = "project";
     core::Project project;
     const int ppq = requireInt(root, "ppq", context);
@@ -503,6 +521,28 @@ core::Project parseV2(const ordered_json& root) {
         project.tracks.push_back(parseV2Track(tracks[i], "tracks[" + std::to_string(i) + "]"));
     }
 
+    const auto issues = core::validateProject(project);
+    if (!issues.empty()) fail(issues.front());
+    return project;
+}
+
+// v3 is v2 plus the optional `markers` array (docs/data-models.md 13.2). Markers are parsed
+// after tracks so track errors are reported first, matching the v2 parse order.
+core::Project parseV3(const ordered_json& root) {
+    core::Project project = parseCurrentV2(root);
+    const auto markersIt = root.find("markers");
+    if (markersIt == root.end()) return project;
+    if (!markersIt->is_array()) fail("project.markers must be an array");
+    for (std::size_t i = 0; i < markersIt->size(); ++i) {
+        const std::string itemContext = "markers[" + std::to_string(i) + "]";
+        const auto& item = (*markersIt)[i];
+        if (!item.is_object()) fail(itemContext + " must be an object");
+        core::Marker marker;
+        marker.id = requireString(item, "id", itemContext);
+        marker.tick = requireTick(item, "tick", itemContext);
+        marker.name = requireString(item, "name", itemContext);
+        project.markers.push_back(std::move(marker));
+    }
     const auto issues = core::validateProject(project);
     if (!issues.empty()) fail(issues.front());
     return project;
@@ -662,13 +702,19 @@ LoadResult ProjectJson::read(std::string_view json) {
     if (version == 1) {
         LoadResult result;
         result.project = migrateV1(root);
-        result.migratedFromV1 = true;
+        result.sourceVersion = 1;
         return result;
     }
-    if (version == kVersion) {
+    if (version == 2) {
         LoadResult result;
-        result.project = parseV2(root);
-        result.migratedFromV1 = false;
+        result.project = parseCurrentV2(root);
+        result.sourceVersion = 2;
+        return result;
+    }
+    if (version == 3) {
+        LoadResult result;
+        result.project = parseV3(root);
+        result.sourceVersion = kVersion;
         return result;
     }
     fail("unsupported version " + std::to_string(version));

@@ -28,6 +28,7 @@ enum class IdKind : char {
     Note = 'n',
     ControlEvent = 'e',
     AutomationLane = 'a',
+    Marker = 'm',
 };
 
 struct TempoEvent {
@@ -51,6 +52,16 @@ struct KeySignatureEvent {
     bool minor = false;
 
     bool operator==(const KeySignatureEvent&) const = default;
+};
+
+// Project-level single-point timeline marker (docs/data-models.md 13.1); not part of the
+// clip tree and never reaches the engine.
+struct Marker {
+    std::string id;
+    Tick tick = 0;  // absolute project tick
+    std::string name;
+
+    bool operator==(const Marker&) const = default;
 };
 
 struct Note {
@@ -148,6 +159,7 @@ struct Project {
     std::vector<TempoEvent> tempoMap;
     std::vector<TimeSignatureEvent> timeSignatures;
     std::vector<KeySignatureEvent> keySignatures;
+    std::vector<Marker> markers;
     std::vector<Track> tracks;
 
     bool operator==(const Project&) const = default;
@@ -161,11 +173,13 @@ int controlEventTypeOrder(ControlEventType type);
 bool noteLess(const Note& left, const Note& right);
 bool controlEventLess(const ControlEvent& left, const ControlEvent& right);
 bool clipLess(const Clip& left, const Clip& right);
+bool markerLess(const Marker& left, const Marker& right);
 bool automationPointLess(const AutomationPoint& left, const AutomationPoint& right);
 bool automationLaneLess(const AutomationLane& left, const AutomationLane& right);
 void sortNotes(std::vector<Note>& notes);
 void sortControlEvents(std::vector<ControlEvent>& controlEvents);
 void sortClips(std::vector<Clip>& clips);
+void sortMarkers(std::vector<Marker>& markers);
 void sortAutomationPoints(std::vector<AutomationPoint>& points);
 void sortAutomation(std::vector<AutomationLane>& automation);
 void sortProject(Project& project);

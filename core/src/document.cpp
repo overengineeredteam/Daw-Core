@@ -26,6 +26,7 @@ public:
         }
 
         checkTimeline();
+        checkMarkers();
         for (std::size_t ti = 0; ti < project_.tracks.size(); ++ti) {
             checkTrack(project_.tracks[ti], "/tracks/" + std::to_string(ti));
         }
@@ -101,6 +102,21 @@ private:
                 add("keySignatures sharpsFlats out of range", pointer + "/sharpsFlats");
             }
             last = key.tick;
+        }
+    }
+
+    void checkMarkers() {
+        for (std::size_t i = 0; i < project_.markers.size(); ++i) {
+            const std::string base = "/markers/" + std::to_string(i);
+            const Marker& marker = project_.markers[i];
+            checkId(marker.id, IdKind::Marker, base + "/id");
+            if (marker.tick < 0 || marker.tick > kMaxTick) {
+                add("marker tick out of range", base + "/tick");
+            }
+            if (marker.name.empty()) add("marker name must not be empty", base + "/name");
+            if (i > 0 && markerLess(marker, project_.markers[i - 1])) {
+                add("markers must be sorted by tick then id", base);
+            }
         }
     }
 
@@ -328,6 +344,12 @@ bool clipLess(const Clip& left, const Clip& right) {
     return left.id < right.id;
 }
 
+bool markerLess(const Marker& left, const Marker& right) {
+    if (left.tick != right.tick) return left.tick < right.tick;
+    // "m10" sorts before "m9": contract is lexicographic string order, not numeric order.
+    return left.id < right.id;
+}
+
 bool automationPointLess(const AutomationPoint& left, const AutomationPoint& right) {
     return left.tick < right.tick;
 }
@@ -348,6 +370,10 @@ void sortClips(std::vector<Clip>& clips) {
     std::stable_sort(clips.begin(), clips.end(), clipLess);
 }
 
+void sortMarkers(std::vector<Marker>& markers) {
+    std::stable_sort(markers.begin(), markers.end(), markerLess);
+}
+
 void sortAutomationPoints(std::vector<AutomationPoint>& points) {
     std::stable_sort(points.begin(), points.end(), automationPointLess);
 }
@@ -357,6 +383,7 @@ void sortAutomation(std::vector<AutomationLane>& automation) {
 }
 
 void sortProject(Project& project) {
+    sortMarkers(project.markers);
     for (auto& track : project.tracks) {
         for (auto& clip : track.clips) {
             sortNotes(clip.notes);

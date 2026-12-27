@@ -194,7 +194,7 @@ std::string v1ProjectText() {
            R"(],"controlEvents":[]}]})";
 }
 
-const char* kMigrationNotice = "note: migrated project from version 1 to version 2\n";
+const char* kMigrationNotice = "note: migrated project from version 1 to version 3\n";
 
 std::filesystem::path birdMidiPath() {
     return std::filesystem::path(DAW_SOURCE_DIR) / "testdata" / "midi" /
@@ -252,9 +252,9 @@ TEST_CASE(cliMidiToJsonToMidiRoundTrips) {
     CHECK(parsed.tracks[0].clips[0].notes[0].pitch == 60);
     CHECK(parsed.tracks[0].clips[0].notes[0].durationTicks == 960);
     CHECK(parsed.nextId == 4U);
-    // midi2json writes version 2.
+    // midi2json writes version 3.
     const std::string jsonText = readText(jsonPath);
-    CHECK(jsonText.find("\"version\": 2,") != std::string::npos);
+    CHECK(jsonText.find("\"version\": 3,") != std::string::npos);
     CHECK(jsonText.find("\"nextId\": 4,") != std::string::npos);
 
     CHECK(runCli({"daw_cli", "json2midi", jsonPath.string(), backPath.string()}) == 0);
@@ -310,14 +310,14 @@ TEST_CASE(cliJsonToMidiMigratesV1Input) {
     }
     const CapturedRun migratedRun = runCliCapturingStderr({"daw_cli", "json2midi", v1Path.string(), midiPath.string()});
     CHECK(migratedRun.exitCode == 0);
-    CHECK(migratedRun.stderrText.find("note: migrated project from version 1 to version 2") != std::string::npos);
+    CHECK(migratedRun.stderrText.find("note: migrated project from version 1 to version 3") != std::string::npos);
     CHECK(std::filesystem::exists(midiPath));
-    // Save that migrated project and check it is written as v2.
+    // Save that migrated project and check it is written as v3.
     const daw::io::LoadResult migrated = daw::io::ProjectJson::loadFile(v1Path);
-    CHECK(migrated.migratedFromV1);
+    CHECK(migrated.sourceVersion == 1);
     daw::io::ProjectJson::save(migrated.project, v2Path);
     const std::string v2Text = readText(v2Path);
-    CHECK(v2Text.find("\"version\": 2,") != std::string::npos);
+    CHECK(v2Text.find("\"version\": 3,") != std::string::npos);
     CHECK(v2Text.find("\"startTick\": 480,") != std::string::npos);
     CHECK(v2Text.find("\"startTick\": 0,") != std::string::npos);
 
@@ -524,7 +524,7 @@ TEST_CASE(cliQueryAndEditPrintMigrationNoticeForV1) {
     CHECK(edit.stderrText == kMigrationNotice);
     CHECK(edit.stdoutText == "tracks=1 notes=1 controlEvents=0 created=\n");
     const std::string saved = readText(outPath);
-    CHECK(saved.find("\"version\": 2,") != std::string::npos);
+    CHECK(saved.find("\"version\": 3,") != std::string::npos);
     CHECK(saved.find("\"name\": \"New\"") != std::string::npos);
 
     // The saved v2 file no longer triggers the notice.
@@ -554,6 +554,40 @@ TEST_CASE(cliV1MigrationExportReimportKeepsV2Text) {
     CHECK(readText(v2Path) == readText(v2AgainPath));
 }
 
+TEST_CASE(cliReportsV2MigrationNoticeAndSavesV3) {
+    const auto dir = tempDir();
+    const auto v2Path = dir / "v2_input.json";
+    const auto commandsPath = dir / "v2_empty_commands.json";
+    const auto outPath = dir / "v2_migrated.json";
+    std::filesystem::remove(outPath);
+    writeText(v2Path,
+              R"({"format":"daw.project","version":2,"ppq":960,"nextId":1,)"
+              R"("tempoMap":[{"tick":0,"microsecondsPerQuarter":500000}],)"
+              R"("timeSignatures":[{"tick":0,"numerator":4,"denominator":4}],)"
+              R"("tracks":[]})");
+    const std::string v2Notice = "note: migrated project from version 2 to version 3\n";
+
+    const CapturedOutput show = runCliCapturingBoth({"daw_cli", "show", v2Path.string()});
+    CHECK(show.exitCode == 0);
+    CHECK(show.stderrText == v2Notice);
+    CHECK(show.stdoutText == "ppq=960 tracks=0 clips=0 notes=0 controlEvents=0\n");
+
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[]})");
+    const CapturedOutput edit = runCliCapturingBoth(
+        {"daw_cli", "edit", v2Path.string(), commandsPath.string(), outPath.string()});
+    CHECK(edit.exitCode == 0);
+    CHECK(edit.stderrText == v2Notice);
+    const std::string saved = readText(outPath);
+    CHECK(saved.find("\"version\": 3,") != std::string::npos);
+    CHECK(saved.find("\"markers\": [\n  ],\n") != std::string::npos);
+
+    // The saved v3 file no longer triggers the notice.
+    const CapturedOutput again = runCliCapturingBoth({"daw_cli", "show", outPath.string()});
+    CHECK(again.exitCode == 0);
+    CHECK(again.stderrText.empty());
+    CHECK(again.stdoutText == show.stdoutText);
+}
+
 TEST_CASE(cliBirdMidiRoundTripIsTextuallyStable) {
     const auto dir = tempDir();
     const auto firstJson = dir / "bird_1.json";
@@ -574,7 +608,7 @@ TEST_CASE(cliBirdMidiRoundTripIsTextuallyStable) {
         {"daw_cli", "midi2json", midi.string(), secondJson.string()});
     CHECK(second.exitCode == 0);
     const std::string firstText = readText(firstJson);
-    CHECK(firstText.find("\"version\": 2,") != std::string::npos);
+    CHECK(firstText.find("\"version\": 3,") != std::string::npos);
     CHECK(firstText == readText(secondJson));
 }
 

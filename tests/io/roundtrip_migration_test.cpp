@@ -34,7 +34,7 @@ TEST_CASE(roundTripV1MigrationExportReimportKeepsV2TextMultiTrack) {
         ]
     })";
     const LoadResult loaded = ProjectJson::read(v1);
-    CHECK(loaded.migratedFromV1);
+    CHECK(loaded.sourceVersion == 1);
     // Migration assigns IDs track by track: t1 c2 n3 n4 t5 c6 n7 e8.
     CHECK(loaded.project.nextId == 9U);
     const std::string firstV2 = ProjectJson::serialize(loaded.project);

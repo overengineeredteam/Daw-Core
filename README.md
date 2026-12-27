@@ -4,6 +4,8 @@
 
 ## 当前版本
 
+**v0.8.0：音频能力**（设计已冻结，2026-12-28：音频 clip 数据模型（`Clip.kind`、源引用、源偏移、增益、淡入淡出、循环）与 `Project.audioSources`、`daw.project` v4（v1/v2/v3 自动迁移）、音频命令与 `list_audio_sources`、MIDI clip 循环、`io::WavReader`、基础采样器 `builtin.sampler`；流式磁盘读取与时间拉伸/变调推迟到后续版本；待实现）
+
 **v0.7.0：编辑增强**（已发布，2026-12-27：`Marker` 模型与 `daw.project` v3（v1/v2 自动迁移）；marker 命令 `add/remove/set_marker` 与查询 `list_markers`；量化命令 `quantize_notes`；clip 切分/合并 `split_clip`/`merge_clips`；`Editor::setUndoLimit`；验收套件更新到 v0.7.0、2505 检查）
 
 **v0.6.0：MIDI 语义补全**（已发布，2026-12-27：`buildRenderSnapshot` 展开 CC7/CC11/CC64 与 Pitch Bend 并改为稳定排序；`Renderer` 消费 CC7/CC11 通道增益（5ms 平滑）、CC64 延音踏板与总帧数规则、Pitch Bend（±2 半音）；`locate`/快照切换恢复通道状态；Program Change/Pressure 不消费、SysEx 不进模型）
@@ -60,6 +62,7 @@ build/dev/bin/daw_cli.exe play project.json --seconds 5   # 实时播放（Windo
 - [ADR-0004：命令/查询入口决策](docs/decisions/0004-command-query-surface-decisions.md)
 - [ADR-0005：MIDI 语义补全决策](docs/decisions/0005-midi-semantics-decisions.md)
 - [ADR-0006：编辑增强决策](docs/decisions/0006-editing-enhancement-decisions.md)
+- [ADR-0007：音频能力决策](docs/decisions/0007-audio-capability-decisions.md)
 - [Backlog](docs/backlog.md)
 - [开发约束](CLAUDE.md)
 

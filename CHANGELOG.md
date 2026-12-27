@@ -27,6 +27,7 @@
 - `core`：`Editor::setUndoLimit(std::size_t limit)`（把 `undoLimit_` 设为 `limit`，`undo_.size() > limit` 时从 `undo_.front()` 丢弃最旧快照直到相等，`limit == 0` 清空 `undo_`；`redo_`/`project_`/`version_` 不变、不抛异常；之后 `pushUndo` 按新上限保留）。
 
 - `tests`：`tests/core/editor_test.cpp` 追加 5 个 `setUndoLimit` 用例；`tests/io/command_json_test.cpp` 追加 3 个（`commandJsonParsesAllThirtySevenOps` 37 op 汇总、6 个新 op 混合执行与直接 C++ 一致、6 个新 op 缺字段/类型错 `CommandJsonError`；原 31 op 用例不变）。
+- `tests`：独立黑盒验收套件 `tests/acceptance/acceptance_test.cpp` 更新到 v0.7.0：既有断言按 FR-6 第 5 条更新（`kCanonicalV2`/`kEmptyV2`/`kBaseV2`/`kMigrationV3` 与 `v2Project` 改 v3 并带空 `markers`、`topKeys` 加 `markers`、6 处版本、6 处迁移提示、3 处未知版本改 4、`migratedFromV1` 不进 JSON 检查保持、`all31` 保持 31 op），新增 8 组 v0.7.0 用例（v3 往返、v2→v3、v1→v3、marker 命令、`list_markers`、`quantize_notes`、`split_clip`/`merge_clips`、`unsupported version 4`）；运行 `checks=2505 failures=0`。
 
 ## v0.6.0 - 2026-12-27
 

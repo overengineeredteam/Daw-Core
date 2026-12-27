@@ -493,6 +493,8 @@ core::EditCommand parseCommand(const ordered_json& json, const std::string& cont
     if (op == "remove_marker") {
         return core::RemoveMarkerCommand{requireString(args, "markerId", argContext)};
     }
+    // isKnownOp already rejected unknown ops, so every known op has returned above and
+    // this tail can only be set_marker.
     core::SetMarkerCommand command;
     command.markerId = requireString(args, "markerId", argContext);
     command.tick = optionalInt64(args, "tick", argContext);

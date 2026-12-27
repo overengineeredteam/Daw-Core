@@ -453,7 +453,6 @@ TEST_CASE(queryJsonRunRejectsUnknownIds) {
         "clip 'missing' does not exist", "failure after a valid query");
 }
 
-
 TEST_CASE(queryJsonMarkersFormatsArrayInExactKeyOrder) {
     CHECK(QueryJson::markers({}) == "[]");
     const std::vector<Marker> markers = {

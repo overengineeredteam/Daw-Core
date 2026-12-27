@@ -247,7 +247,7 @@ std::string shellQuote(const std::string& s) {
     return out;
 }
 
-RunResult runCli(const std::vector<std::string>& args) {
+RunResult runCliRedirected(const std::vector<std::string>& args, const fs::path* stdinFile) {
     RunResult result;
     const fs::path outFile = gTmpDir / "_stdout.txt";
     const fs::path errFile = gTmpDir / "_stderr.txt";
@@ -261,6 +261,7 @@ RunResult runCli(const std::vector<std::string>& args) {
     std::string cmd = shellQuote(gCliPath.string());
     for (const auto& arg : args) cmd += " " + shellQuote(arg);
     cmd += " > " + shellQuote(outFile.string()) + " 2> " + shellQuote(errFile.string());
+    if (stdinFile != nullptr) cmd += " < " + shellQuote(stdinFile->string());
     std::string fullCommand = "cmd.exe /d /s /c \"" + cmd + "\"";
 
     int exitCode = -1;
@@ -292,7 +293,17 @@ RunResult runCli(const std::vector<std::string>& args) {
     return result;
 }
 
-// ---------- JSON helpers (v2 model: notes/controlEvents live in clips with relative ticks) ----------
+RunResult runCli(const std::vector<std::string>& args) {
+    return runCliRedirected(args, nullptr);
+}
+
+RunResult runCliWithStdin(const std::vector<std::string>& args, const std::string& stdinText) {
+    const fs::path inFile = gTmpDir / "_stdin.txt";
+    writeTextFile(inFile, stdinText);
+    return runCliRedirected(args, &inFile);
+}
+
+// ---------- JSON helpers (v3 model: notes/controlEvents live in clips with relative ticks) ----------
 
 const json* findTrack(const json& project, const std::string& trackName) {
     if (!project.contains("tracks") || !project["tracks"].is_array()) return nullptr;
@@ -993,13 +1004,13 @@ void testJsonShape() {
     CHECK_TRUE("FR-3 shape", "shape project parsed", project.is_object());
     if (!project.is_object()) return;
     CHECK_EQ("FR-3 shape", "format field", project.value("format", ""), std::string("daw.project"));
-    CHECK_EQ("FR-3 shape", "version field", project.value("version", -1), 2);
+    CHECK_EQ("FR-3 shape", "version field", project.value("version", -1), 3);
     CHECK_EQ("FR-3 shape", "ppq field", project.value("ppq", -1), 960);
     CHECK_EQ("FR-3 shape", "nextId field", project.value("nextId", -1), 6);
 
     const std::string text = readTextFile(jsonPath);
     const std::vector<std::string> topKeys = {
-        "format", "version", "ppq", "nextId", "tempoMap", "timeSignatures", "keySignatures", "tracks"};
+        "format", "version", "ppq", "nextId", "tempoMap", "timeSignatures", "keySignatures", "markers", "tracks"};
     CHECK_EQ("FR-3 shape", "top-level key order", topLevelKeys(text), topKeys);
     CHECK_EQ("FR-3 shape", "tempo key order", objectKeys(text, "tempoMap/0"),
              (std::vector<std::string>{"tick", "microsecondsPerQuarter"}));
@@ -1229,7 +1240,7 @@ void testRoundTripMidiJsonMidiJson() {
     const std::string text2 = readTextFile(json2);
     CHECK_EQ("FR-6 roundtrip", "MIDI->JSON->MIDI->JSON JSON text identical", text2, text1);
     const json parsed1 = parseJsonOrNull(text1);
-    CHECK_EQ("FR-6 roundtrip", "output version 2", parsed1.value("version", -1), 2);
+    CHECK_EQ("FR-6 roundtrip", "output version 3", parsed1.value("version", -1), 3);
     CHECK_EQ("FR-6 roundtrip", "two tracks (empty conductor dropped)", parsed1["tracks"].size(), 2U);
 
     // Determinism: running the same conversion on the same inputs yields byte-identical output.
@@ -1260,13 +1271,13 @@ void testRoundTripMidiJsonMidiJson() {
     }
 }
 
-// Canonical v2 project used for round-trip and query tests. Field order matches the
-// documented JSON v2 field order, arrays are in canonical order, and IDs are globally
+// Canonical v3 project used for round-trip and query tests. Field order matches the
+// documented JSON v3 field order, arrays are in canonical order, and IDs are globally
 // unique with nextId greater than the largest sequence.
 const std::string kCanonicalV2 =
     "{\n"
     "  \"format\": \"daw.project\",\n"
-    "  \"version\": 2,\n"
+    "  \"version\": 3,\n"
     "  \"ppq\": 960,\n"
     "  \"nextId\": 14,\n"
     "  \"tempoMap\": [\n"
@@ -1280,6 +1291,8 @@ const std::string kCanonicalV2 =
     "  \"keySignatures\": [\n"
     "    { \"tick\": 0, \"sharpsFlats\": -2, \"minor\": false },\n"
     "    { \"tick\": 7680, \"sharpsFlats\": 3, \"minor\": true }\n"
+    "  ],\n"
+    "  \"markers\": [\n"
     "  ],\n"
     "  \"tracks\": [\n"
     "    {\n"
@@ -1342,7 +1355,7 @@ const std::string kCanonicalV2 =
 const std::string kEmptyV2 =
     "{\n"
     "  \"format\": \"daw.project\",\n"
-    "  \"version\": 2,\n"
+    "  \"version\": 3,\n"
     "  \"ppq\": 960,\n"
     "  \"nextId\": 1,\n"
     "  \"tempoMap\": [\n"
@@ -1352,6 +1365,8 @@ const std::string kEmptyV2 =
     "    { \"tick\": 0, \"numerator\": 4, \"denominator\": 4 }\n"
     "  ],\n"
     "  \"keySignatures\": [\n"
+    "  ],\n"
+    "  \"markers\": [\n"
     "  ],\n"
     "  \"tracks\": []\n"
     "}\n";
@@ -1461,10 +1476,10 @@ const std::string kMigrationV1 =
     "  ]\n"
     "}\n";
 
-const std::string kMigrationV2 =
+const std::string kMigrationV3 =
     "{\n"
     "  \"format\": \"daw.project\",\n"
-    "  \"version\": 2,\n"
+    "  \"version\": 3,\n"
     "  \"ppq\": 960,\n"
     "  \"nextId\": 10,\n"
     "  \"tempoMap\": [\n"
@@ -1478,6 +1493,8 @@ const std::string kMigrationV2 =
     "  \"keySignatures\": [\n"
     "    { \"tick\": 0, \"sharpsFlats\": -2, \"minor\": false },\n"
     "    { \"tick\": 7680, \"sharpsFlats\": 3, \"minor\": true }\n"
+    "  ],\n"
+    "  \"markers\": [\n"
     "  ],\n"
     "  \"tracks\": [\n"
     "    {\n"
@@ -1543,16 +1560,16 @@ void testV1MigrationViaCli() {
     const RunResult run = runEdit("mig_empty", inJson, json::array(), outJson);
     CHECK_EQ("FR-7 migration", "edit v1 file exit 0", run.exitCode, 0);
     CHECK_TRUE("FR-7 migration", "edit v1 file prints migration notice to stderr",
-               run.err.find("migrated project from version 1 to version 2") != std::string::npos);
+               run.err.find("migrated project from version 1 to version 3") != std::string::npos);
     CHECK_EQ("FR-7 migration", "edit v1 stdout summary", run.out,
              std::string("tracks=2 notes=3 controlEvents=2 created=\n"));
     CHECK_TRUE("FR-7 migration", "migrated output written", fs::exists(outJson));
     if (!fs::exists(outJson)) return;
     const std::string migrated = readTextFile(outJson);
-    CHECK_EQ("FR-7 migration", "migrated v2 text matches expected", migrated, kMigrationV2);
+    CHECK_EQ("FR-7 migration", "migrated v2 text matches expected", migrated, kMigrationV3);
 
     const json parsed = parseJsonOrNull(migrated);
-    CHECK_EQ("FR-7 migration", "migrated version 2", parsed.value("version", -1), 2);
+    CHECK_EQ("FR-7 migration", "migrated version 3", parsed.value("version", -1), 3);
     CHECK_EQ("FR-7 migration", "migrated nextId 10", parsed.value("nextId", -1), 10);
     CHECK_EQ("FR-7 migration", "migratedFromV1 is not written to JSON", parsed.contains("migratedFromV1"), false);
     CHECK_EQ("FR-7 migration", "timeline tempo preserved", parsed["tempoMap"].size(), 2U);
@@ -1600,12 +1617,12 @@ void testV1MigrationViaCli() {
     CHECK_EQ("FR-7 migration", "show v1 summary", showRun.out,
              std::string("ppq=960 tracks=2 clips=2 notes=3 controlEvents=2\n"));
     CHECK_TRUE("FR-7 migration", "show v1 prints migration notice",
-               showRun.err.find("migrated project from version 1 to version 2") != std::string::npos);
+               showRun.err.find("migrated project from version 1 to version 3") != std::string::npos);
 
     const RunResult notesRun = runCli({"notes", inJson.string(), "c2"});
     CHECK_EQ("FR-7 migration", "notes v1 exit 0", notesRun.exitCode, 0);
     CHECK_TRUE("FR-7 migration", "notes v1 prints migration notice",
-               notesRun.err.find("migrated project from version 1 to version 2") != std::string::npos);
+               notesRun.err.find("migrated project from version 1 to version 3") != std::string::npos);
     CHECK_EQ("FR-7 migration", "notes v1 uses migrated relative ticks and ids", notesRun.out,
              std::string("[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":480},"
                          "{\"id\":\"n4\",\"pitch\":62,\"velocity\":90,\"channel\":1,\"startTick\":480,\"durationTicks\":480}]\n"));
@@ -1613,7 +1630,7 @@ void testV1MigrationViaCli() {
     const RunResult controlsRun = runCli({"controls", inJson.string(), "c2"});
     CHECK_EQ("FR-7 migration", "controls v1 exit 0", controlsRun.exitCode, 0);
     CHECK_TRUE("FR-7 migration", "controls v1 prints migration notice",
-               controlsRun.err.find("migrated project from version 1 to version 2") != std::string::npos);
+               controlsRun.err.find("migrated project from version 1 to version 3") != std::string::npos);
     CHECK_EQ("FR-7 migration", "controls v1 uses migrated events", controlsRun.out,
              std::string("[{\"id\":\"e5\",\"tick\":0,\"type\":\"program_change\",\"channel\":2,\"program\":5},"
                          "{\"id\":\"e6\",\"tick\":240,\"type\":\"control_change\",\"channel\":2,\"number\":7,\"value\":100}]\n"));
@@ -1637,7 +1654,7 @@ void testV1MigrationViaCli() {
     const RunResult direct = runCli({"json2midi", inJson.string(), midDirect.string()});
     CHECK_EQ("FR-7 migration", "json2midi v1 exit 0", direct.exitCode, 0);
     CHECK_TRUE("FR-7 migration", "json2midi v1 prints migration notice",
-               direct.err.find("migrated project from version 1 to version 2") != std::string::npos);
+               direct.err.find("migrated project from version 1 to version 3") != std::string::npos);
     CHECK_EQ("FR-7 migration", "json2midi on v1 produces same bytes as migrated export",
              fs::exists(midDirect) ? readTextFile(midDirect) : std::string("<missing>"),
              fs::exists(mid1) ? readTextFile(mid1) : std::string("<missing>"));
@@ -1750,7 +1767,7 @@ void testV1MigrationEdgeCases() {
 const std::string kBaseV2 =
     "{\n"
     "  \"format\": \"daw.project\",\n"
-    "  \"version\": 2,\n"
+    "  \"version\": 3,\n"
     "  \"ppq\": 960,\n"
     "  \"nextId\": 10,\n"
     "  \"tempoMap\": [\n"
@@ -1762,6 +1779,8 @@ const std::string kBaseV2 =
     "  ],\n"
     "  \"keySignatures\": [\n"
     "    { \"tick\": 0, \"sharpsFlats\": 0, \"minor\": false }\n"
+    "  ],\n"
+    "  \"markers\": [\n"
     "  ],\n"
     "  \"tracks\": [\n"
     "    {\n"
@@ -1834,8 +1853,8 @@ void testV1JsonValidationErrors() {
          "{\"format\":\"other\",\"version\":1,\"ppq\":960,"
          "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
          "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
-        {"unsupported version 3",
-         "{\"format\":\"daw.project\",\"version\":3,\"ppq\":960,"
+        {"unsupported version 4",
+         "{\"format\":\"daw.project\",\"version\":4,\"ppq\":960,"
          "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
          "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
         {"unsupported version 0",
@@ -2031,7 +2050,7 @@ void testV2JsonValidationErrors() {
         Mutator mutate;
     };
     const std::vector<Case> invalid = {
-        {"unknown version 3", [](json& o) { o["version"] = 3; }},
+        {"unknown version 4", [](json& o) { o["version"] = 4; }},
         {"version non-integer", [](json& o) { o["version"] = "2"; }},
         {"missing version", [](json& o) { o.erase("version"); }},
         {"wrong format", [](json& o) { o["format"] = "other"; }},
@@ -2466,7 +2485,7 @@ void testCliEditEmptyBatchAndSummary() {
     if (!fs::exists(outPath)) return;
     const json out = parseJsonOrNull(readTextFile(outPath));
     CHECK_EQ("FR-5 edit", "output track renamed", out["tracks"][0].value("name", ""), std::string("Keys"));
-    CHECK_EQ("FR-5 edit", "output version 2", out.value("version", -1), 2);
+    CHECK_EQ("FR-5 edit", "output version 3", out.value("version", -1), 3);
     CHECK_EQ("FR-5 edit", "nextId unchanged when no created ids", out.value("nextId", -1), 10);
     const RunResult showRun = runCli({"show", outPath.string()});
     CHECK_EQ("FR-5 show", "show edited output", showRun.out,
@@ -3214,7 +3233,7 @@ void testRealMidiFileRoundTrip() {
     if (!fs::exists(json1)) return;
     const std::string text1 = readTextFile(json1);
     const json parsed1 = parseJsonOrNull(text1);
-    CHECK_EQ("FR-8 real file", "real file JSON version 2", parsed1.value("version", -1), 2);
+    CHECK_EQ("FR-8 real file", "real file JSON version 3", parsed1.value("version", -1), 3);
     CHECK_EQ("FR-8 real file", "real file three tracks", parsed1["tracks"].size(), 3U);
     CHECK_EQ("FR-8 real file", "real file three clips (one per track)", [&]() {
                  size_t n = 0;
@@ -3588,7 +3607,7 @@ void testMidiImportExportRoundTripStability() {
     CHECK_EQ("FR-8 stability", "midi2json #1 counts", r1.out.substr(0, r1.out.find('\n')),
              std::string("tracks=2 notes=3 controlEvents=3"));
     const json parsed = parseJsonOrNull(fs::exists(j1) ? readTextFile(j1) : "");
-    CHECK_EQ("FR-8 stability", "project version 2", parsed.value("version", -1), 2);
+    CHECK_EQ("FR-8 stability", "project version 3", parsed.value("version", -1), 3);
     CHECK_EQ("FR-8 stability", "nextId = 11", parsed.value("nextId", -1), 11);
     if (parsed.is_object() && parsed["tracks"].size() == 2U) {
         const json* leadClip = firstClipOfTrack(parsed, "Lead");
@@ -3749,12 +3768,12 @@ std::int64_t expectedSampleForTick(std::int64_t tick, int ppq, int sampleRate,
     return static_cast<std::int64_t>(frames >= 0 ? frames + 0.5L : frames - 0.5L);
 }
 
-// A minimal v2 project JSON with one or more tracks supplied by the caller.
+// A minimal v3 project JSON with one or more tracks supplied by the caller.
 json v2Project(const json& tracks, const json& tempoMap = json::array(),
                const json& timeSignatures = json::array()) {
     json project;
     project["format"] = "daw.project";
-    project["version"] = 2;
+    project["version"] = 3;
     project["ppq"] = 960;
     project["nextId"] = 1000;
     project["tempoMap"] = tempoMap.empty()
@@ -3764,6 +3783,7 @@ json v2Project(const json& tracks, const json& tempoMap = json::array(),
         ? json::array({{{"tick", 0}, {"numerator", 4}, {"denominator", 4}}})
         : timeSignatures;
     project["keySignatures"] = json::array();
+    project["markers"] = json::array();
     project["tracks"] = tracks;
     return project;
 }
@@ -3973,7 +3993,7 @@ void testRenderV1Migration() {
     const RenderFile rendered = renderProjectText("v3_mig_v1", kMigrationV1);
     CHECK_EQ("v0.3 v1 migration", "render v1 exit 0", rendered.run.exitCode, 0);
     CHECK_TRUE("v0.3 v1 migration", "render v1 prints migration notice to stderr",
-               rendered.run.err.find("note: migrated project from version 1 to version 2") != std::string::npos);
+               rendered.run.err.find("note: migrated project from version 1 to version 3") != std::string::npos);
     CHECK_TRUE("v0.3 v1 migration", "stdout summary printed",
                rendered.run.out.rfind("rendered: ", 0) == 0);
     CHECK_TRUE("v0.3 v1 migration", "WAV file written", fs::exists(rendered.wavPath));
@@ -4441,7 +4461,7 @@ void testRenderErrorHandling() {
     // Unknown project version.
     {
         json project = dataModelExampleProject();
-        project["version"] = 3;
+        project["version"] = 4;
         expectNoWav("v3_err_version", project, 1, "unsupported version");
     }
     // Missing input file.
@@ -4568,6 +4588,724 @@ void testRenderPerformance60s() {
     fs::remove(wavPath);
 }
 
+// ---------- v0.7.0: schema v3, markers, list_markers, quantize/split/merge (editing enhancements) ----------
+
+// Canonical v3 project with two markers (m5@0 Intro, m6@960 Verse), one track t1/c2/n3/e4, nextId 7.
+const std::string kMarkersV3 =
+    "{\n"
+    "  \"format\": \"daw.project\",\n"
+    "  \"version\": 3,\n"
+    "  \"ppq\": 960,\n"
+    "  \"nextId\": 7,\n"
+    "  \"tempoMap\": [\n"
+    "    { \"tick\": 0, \"microsecondsPerQuarter\": 500000 }\n"
+    "  ],\n"
+    "  \"timeSignatures\": [\n"
+    "    { \"tick\": 0, \"numerator\": 4, \"denominator\": 4 }\n"
+    "  ],\n"
+    "  \"keySignatures\": [\n"
+    "  ],\n"
+    "  \"markers\": [\n"
+    "    { \"id\": \"m5\", \"tick\": 0, \"name\": \"Intro\" },\n"
+    "    { \"id\": \"m6\", \"tick\": 960, \"name\": \"Verse\" }\n"
+    "  ],\n"
+    "  \"tracks\": [\n"
+    "    {\n"
+    "      \"id\": \"t1\",\n"
+    "      \"name\": \"Piano\",\n"
+    "      \"channel\": 0,\n"
+    "      \"gain\": 1.0,\n"
+    "      \"pan\": 0.0,\n"
+    "      \"mute\": false,\n"
+    "      \"solo\": false,\n"
+    "      \"route\": \"master\",\n"
+    "      \"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"default\" },\n"
+    "      \"clips\": [\n"
+    "        {\n"
+    "          \"id\": \"c2\",\n"
+    "          \"startTick\": 0,\n"
+    "          \"lengthTicks\": 960,\n"
+    "          \"notes\": [\n"
+    "            { \"id\": \"n3\", \"pitch\": 60, \"velocity\": 100, \"channel\": 0, \"startTick\": 0, \"durationTicks\": 480 }\n"
+    "          ],\n"
+    "          \"controlEvents\": [\n"
+    "            { \"id\": \"e4\", \"tick\": 0, \"type\": \"control_change\", \"channel\": 0, \"number\": 7, \"value\": 100 }\n"
+    "          ]\n"
+    "        }\n"
+    "      ],\n"
+    "      \"automation\": []\n"
+    "    }\n"
+    "  ]\n"
+    "}\n";
+
+void testV07V3RoundTripAndSourceVersionHidden() {
+    // midi2json writes schema v3 with an empty markers array.
+    Bytes track;
+    addMeta(track, 0, 0x03, ascii("RT"));
+    addEvent(track, 0, channelMessage(0x90, 60, 100));
+    addEvent(track, 480, channelMessage(0x80, 60, 0));
+    addEndOfTrack(track, 0);
+    RunResult importRun;
+    const json imported = midiToJson("v07_roundtrip", smf(0, 480, {track}), &importRun);
+    CHECK_EQ("v0.7.0 roundtrip", "midi2json exit 0", importRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 roundtrip", "midi2json output version 3", imported.value("version", -1), 3);
+    if (fs::exists(gTmpDir / "v07_roundtrip.json")) {
+        const std::string importedText = readTextFile(gTmpDir / "v07_roundtrip.json");
+        CHECK_TRUE("v0.7.0 roundtrip", "midi2json text has version 3 marker",
+                   importedText.find("\"version\": 3,") != std::string::npos);
+        CHECK_TRUE("v0.7.0 roundtrip", "midi2json text has empty markers array",
+                   importedText.find("\"markers\": [\n  ],\n") != std::string::npos);
+        CHECK_TRUE("v0.7.0 roundtrip", "midi2json text has no sourceVersion",
+                   importedText.find("sourceVersion") == std::string::npos);
+    }
+
+    // A canonical v3 project containing markers reads through show/notes/edit with no stderr.
+    const fs::path markersPath = gTmpDir / "v07_markers_in.json";
+    const fs::path editOut = gTmpDir / "v07_markers_edit_out.json";
+    writeTextFile(markersPath, kMarkersV3);
+    const RunResult showRun = runCli({"show", markersPath.string()});
+    CHECK_EQ("v0.7.0 roundtrip", "show v3 markers exit 0", showRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 roundtrip", "show v3 markers no stderr", showRun.err, std::string());
+    CHECK_EQ("v0.7.0 roundtrip", "show v3 markers summary", showRun.out,
+             std::string("ppq=960 tracks=1 clips=1 notes=1 controlEvents=1\n"));
+    const RunResult notesRun = runCli({"notes", markersPath.string(), "c2"});
+    CHECK_EQ("v0.7.0 roundtrip", "notes v3 markers exit 0", notesRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 roundtrip", "notes v3 markers no stderr", notesRun.err, std::string());
+    CHECK_EQ("v0.7.0 roundtrip", "notes v3 markers output", notesRun.out,
+             std::string("[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":480}]\n"));
+    fs::remove(editOut);
+    const RunResult editRun = runEdit("v07_markers_empty", markersPath, json::array(), editOut);
+    CHECK_EQ("v0.7.0 roundtrip", "edit v3 markers empty batch exit 0", editRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 roundtrip", "edit v3 markers empty batch no stderr", editRun.err, std::string());
+    CHECK_EQ("v0.7.0 roundtrip", "edit v3 markers empty batch summary", editRun.out,
+             std::string("tracks=1 notes=1 controlEvents=1 created=\n"));
+    CHECK_EQ("v0.7.0 roundtrip", "edit v3 markers empty batch text equals canonical input",
+             fs::exists(editOut) ? readTextFile(editOut) : std::string("<missing>"), kMarkersV3);
+
+    // v1, v2 and v3 inputs: edit output never contains sourceVersion or migratedFromV1.
+    const fs::path v1Path = gTmpDir / "v07_rt_v1.json";
+    const fs::path v2Path = gTmpDir / "v07_rt_v2.json";
+    const fs::path v3Path = gTmpDir / "v07_rt_v3.json";
+    const fs::path v1Out = gTmpDir / "v07_rt_v1_out.json";
+    const fs::path v2Out = gTmpDir / "v07_rt_v2_out.json";
+    const fs::path v3Out = gTmpDir / "v07_rt_v3_out.json";
+    writeTextFile(v1Path, kMigrationV1);
+    json v2Doc = parseJsonOrNull(kBaseV2);
+    v2Doc["version"] = 2;
+    v2Doc.erase("markers");
+    writeTextFile(v2Path, v2Doc.dump());
+    writeTextFile(v3Path, kBaseV2);
+    for (const auto& p : {v1Out, v2Out, v3Out}) fs::remove(p);
+    const RunResult v1Edit = runEdit("v07_rt_v1", v1Path, json::array(), v1Out);
+    const RunResult v2Edit = runEdit("v07_rt_v2", v2Path, json::array(), v2Out);
+    const RunResult v3Edit = runEdit("v07_rt_v3", v3Path, json::array(), v3Out);
+    CHECK_EQ("v0.7.0 roundtrip", "edit v1 input exit 0", v1Edit.exitCode, 0);
+    CHECK_EQ("v0.7.0 roundtrip", "edit v2 input exit 0", v2Edit.exitCode, 0);
+    CHECK_EQ("v0.7.0 roundtrip", "edit v3 input exit 0", v3Edit.exitCode, 0);
+    CHECK_EQ("v0.7.0 roundtrip", "edit v3 input no stderr", v3Edit.err, std::string());
+    for (const auto& [label, outPath] : {std::pair<const char*, fs::path>{"v1", v1Out},
+                                         {"v2", v2Out}, {"v3", v3Out}}) {
+        const std::string text = fs::exists(outPath) ? readTextFile(outPath) : std::string("<missing>");
+        CHECK_TRUE("v0.7.0 roundtrip", std::string(label) + " edit output has no sourceVersion",
+                   fs::exists(outPath) && text.find("sourceVersion") == std::string::npos);
+        CHECK_TRUE("v0.7.0 roundtrip", std::string(label) + " edit output has no migratedFromV1",
+                   fs::exists(outPath) && text.find("migratedFromV1") == std::string::npos);
+        CHECK_TRUE("v0.7.0 roundtrip", std::string(label) + " edit output is version 3",
+                   fs::exists(outPath) && parseJsonOrNull(text).value("version", -1) == 3);
+    }
+}
+
+void testV07V2ToV3Migration() {
+    const std::string notice = "note: migrated project from version 2 to version 3\n";
+    const fs::path v2Path = gTmpDir / "v07_v2_mig.json";
+    const fs::path v2Out = gTmpDir / "v07_v2_mig_out.json";
+    const fs::path queryPath = gTmpDir / "v07_v2_mig_query.json";
+    json v2Doc = parseJsonOrNull(kBaseV2);
+    v2Doc["version"] = 2;
+    v2Doc.erase("markers");
+    writeTextFile(v2Path, v2Doc.dump());
+    writeTextFile(queryPath, R"({"schema":1,"queries":[{"op":"list_markers"}]})");
+    fs::remove(v2Out);
+
+    // show / edit / query all migrate v2 -> v3 and print the exact notice on stderr.
+    const RunResult showRun = runCli({"show", v2Path.string()});
+    CHECK_EQ("FR-7 migration", "show v2 exit 0", showRun.exitCode, 0);
+    CHECK_EQ("FR-7 migration", "show v2 exact migration notice", showRun.err, notice);
+    CHECK_EQ("FR-7 migration", "show v2 summary", showRun.out,
+             std::string("ppq=960 tracks=2 clips=2 notes=3 controlEvents=2\n"));
+
+    const RunResult editRun = runEdit("v07_v2_mig", v2Path, json::array(), v2Out);
+    CHECK_EQ("FR-7 migration", "edit v2 exit 0", editRun.exitCode, 0);
+    CHECK_EQ("FR-7 migration", "edit v2 exact migration notice", editRun.err, notice);
+    CHECK_EQ("FR-7 migration", "edit v2 summary", editRun.out,
+             std::string("tracks=2 notes=3 controlEvents=2 created=\n"));
+    const std::string saved = fs::exists(v2Out) ? readTextFile(v2Out) : std::string("<missing>");
+    const json parsed = parseJsonOrNull(saved);
+    CHECK_EQ("FR-7 migration", "v2 migrated output version 3", parsed.value("version", -1), 3);
+    CHECK_EQ("FR-7 migration", "v2 migrated output empty markers", parsed.contains("markers") ? parsed["markers"].size() : 99U, 0U);
+    CHECK_TRUE("FR-7 migration", "v2 migrated output has empty markers text",
+               saved.find("\"markers\": [\n  ],\n") != std::string::npos);
+    CHECK_EQ("FR-7 migration", "v2 migrated output collapses to canonical v3 text", saved, kBaseV2);
+
+    if (fs::exists(v2Out)) {
+        const RunResult reread = runCli({"show", v2Out.string()});
+        CHECK_EQ("FR-7 migration", "re-read migrated v3 exit 0", reread.exitCode, 0);
+        CHECK_EQ("FR-7 migration", "re-read migrated v3 no notice", reread.err, std::string());
+    } else {
+        CHECK_TRUE("FR-7 migration", "v2 migrated output written", false);
+    }
+
+    const RunResult queryRun = runCli({"query", v2Path.string(), queryPath.string()});
+    CHECK_EQ("FR-7 migration", "query v2 exit 0", queryRun.exitCode, 0);
+    CHECK_EQ("FR-7 migration", "query v2 exact migration notice", queryRun.err, notice);
+    CHECK_EQ("FR-7 migration", "query v2 list_markers empty", queryRun.out, std::string("[[]]\n"));
+
+    // A v2 document carrying a markers array is accepted, the markers are discarded.
+    const fs::path v2MarkersPath = gTmpDir / "v07_v2_with_markers.json";
+    const fs::path v2MarkersOut = gTmpDir / "v07_v2_with_markers_out.json";
+    json v2WithMarkers = v2Doc;
+    v2WithMarkers["markers"] = json::array({
+        json{{"id", "m5"}, {"tick", 0}, {"name", "Intro"}},
+        json{{"id", "m6"}, {"tick", 960}, {"name", "Verse"}},
+    });
+    writeTextFile(v2MarkersPath, v2WithMarkers.dump());
+    fs::remove(v2MarkersOut);
+    const RunResult markersShow = runCli({"show", v2MarkersPath.string()});
+    CHECK_EQ("FR-7 migration", "v2 with markers show exit 0", markersShow.exitCode, 0);
+    CHECK_EQ("FR-7 migration", "v2 with markers show exact migration notice", markersShow.err, notice);
+    const RunResult markersEdit = runEdit("v07_v2_markers", v2MarkersPath, json::array(), v2MarkersOut);
+    CHECK_EQ("FR-7 migration", "v2 with markers edit exit 0", markersEdit.exitCode, 0);
+    CHECK_EQ("FR-7 migration", "v2 with markers edit exact migration notice", markersEdit.err, notice);
+    const std::string markersSaved = fs::exists(v2MarkersOut) ? readTextFile(v2MarkersOut) : std::string("<missing>");
+    CHECK_EQ("FR-7 migration", "v2 markers discarded (saved text equals canonical v3 without markers)",
+             markersSaved, kBaseV2);
+    const RunResult markersQuery = runCli({"query", v2MarkersPath.string(), queryPath.string()});
+    CHECK_EQ("FR-7 migration", "v2 with markers query exit 0", markersQuery.exitCode, 0);
+    CHECK_EQ("FR-7 migration", "v2 with markers query list_markers empty", markersQuery.out, std::string("[[]]\n"));
+}
+
+void testV07V1ToV3Migration() {
+    const fs::path v1Path = gTmpDir / "v07_v1_mig.json";
+    const fs::path v1Out = gTmpDir / "v07_v1_mig_out.json";
+    writeTextFile(v1Path, kMigrationV1);
+    fs::remove(v1Out);
+    const RunResult editRun = runEdit("v07_v1_mig", v1Path, json::array(), v1Out);
+    CHECK_EQ("FR-7 migration", "v1->v3 edit exit 0", editRun.exitCode, 0);
+    CHECK_EQ("FR-7 migration", "v1->v3 edit exact migration notice", editRun.err,
+             std::string("note: migrated project from version 1 to version 3\n"));
+    CHECK_EQ("FR-7 migration", "v1->v3 edit summary", editRun.out,
+             std::string("tracks=2 notes=3 controlEvents=2 created=\n"));
+    CHECK_EQ("FR-7 migration", "v1->v3 saved text matches canonical v3 fixture",
+             fs::exists(v1Out) ? readTextFile(v1Out) : std::string("<missing>"), kMigrationV3);
+    if (fs::exists(v1Out)) {
+        const RunResult reread = runCli({"show", v1Out.string()});
+        CHECK_EQ("FR-7 migration", "v1->v3 re-read exit 0", reread.exitCode, 0);
+        CHECK_EQ("FR-7 migration", "v1->v3 re-read no notice", reread.err, std::string());
+    }
+}
+
+void testV07MarkerCommands() {
+    const std::string queryEmpty = R"({"schema":1,"queries":[{"op":"list_markers"}]})";
+    const fs::path projectPath = gTmpDir / "v07_marker_in.json";
+    writeTextFile(projectPath, kMarkersV3);
+    const fs::path queryPath = gTmpDir / "v07_marker_query.json";
+    writeTextFile(queryPath, queryEmpty);
+
+    // One batch exercising add_marker (new m IDs), set_marker (tick only, name only, both, none)
+    // and remove_marker; canonical order is tick then lexicographic id.
+    const fs::path outPath = gTmpDir / "v07_marker_batch_out.json";
+    fs::remove(outPath);
+    const json batch = listOf(
+        cmd("add_marker", json{{"tick", 240}, {"name", "A"}}),
+        cmd("add_marker", json{{"tick", 240}, {"name", "B"}}),
+        cmd("add_marker", json{{"tick", 240}, {"name", "C"}}),
+        cmd("add_marker", json{{"tick", 240}, {"name", "D"}}),
+        cmd("add_marker", json{{"tick", 240}, {"name", "E"}}),
+        cmd("set_marker", json{{"markerId", "m7"}, {"tick", 480}}),
+        cmd("set_marker", json{{"markerId", "m8"}, {"name", "B2"}}),
+        cmd("set_marker", json{{"markerId", "m9"}}),
+        cmd("set_marker", json{{"markerId", "m10"}, {"tick", 0}, {"name", "Zero"}}),
+        cmd("remove_marker", json{{"markerId", "m11"}}));
+    const RunResult run = runEdit("v07_marker_batch", projectPath, batch, outPath);
+    CHECK_EQ("v0.7.0 markers", "marker batch exit 0", run.exitCode, 0);
+    CHECK_EQ("v0.7.0 markers", "marker batch stderr empty", run.err, std::string());
+    CHECK_EQ("v0.7.0 markers", "marker batch summary counts and created ids", run.out,
+             std::string("tracks=1 notes=1 controlEvents=1 created=m7,m8,m9,m10,m11\n"));
+    CHECK_TRUE("v0.7.0 markers", "marker batch output written", fs::exists(outPath));
+    if (!fs::exists(outPath)) return;
+    const std::string savedText = readTextFile(outPath);
+    const json saved = parseJsonOrNull(savedText);
+    CHECK_EQ("v0.7.0 markers", "marker batch nextId in saved JSON", saved.value("nextId", -1), 12);
+    CHECK_EQ("v0.7.0 markers", "marker batch saved markers count", saved["markers"].size(), 6U);
+    if (saved["markers"].size() == 6U) {
+        CHECK_EQ("v0.7.0 markers", "saved marker 0 id", saved["markers"][0].value("id", ""), std::string("m10"));
+        CHECK_EQ("v0.7.0 markers", "saved marker 0 tick", saved["markers"][0].value("tick", -1), 0);
+        CHECK_EQ("v0.7.0 markers", "saved marker 0 name", saved["markers"][0].value("name", ""), std::string("Zero"));
+        CHECK_EQ("v0.7.0 markers", "saved marker 1 id", saved["markers"][1].value("id", ""), std::string("m5"));
+        CHECK_EQ("v0.7.0 markers", "saved marker 2 id", saved["markers"][2].value("id", ""), std::string("m8"));
+        CHECK_EQ("v0.7.0 markers", "saved marker 2 name updated", saved["markers"][2].value("name", ""), std::string("B2"));
+        CHECK_EQ("v0.7.0 markers", "saved marker 3 id", saved["markers"][3].value("id", ""), std::string("m9"));
+        CHECK_EQ("v0.7.0 markers", "saved marker 3 name kept", saved["markers"][3].value("name", ""), std::string("C"));
+        CHECK_EQ("v0.7.0 markers", "saved marker 4 id", saved["markers"][4].value("id", ""), std::string("m7"));
+        CHECK_EQ("v0.7.0 markers", "saved marker 4 tick updated", saved["markers"][4].value("tick", -1), 480);
+        CHECK_EQ("v0.7.0 markers", "saved marker 4 name kept", saved["markers"][4].value("name", ""), std::string("A"));
+        CHECK_EQ("v0.7.0 markers", "saved marker 5 id", saved["markers"][5].value("id", ""), std::string("m6"));
+    }
+    CHECK_EQ("v0.7.0 markers", "saved marker key order",
+             objectKeys(savedText, "markers/0"), (std::vector<std::string>{"id", "tick", "name"}));
+
+    // query list_markers returns the markers in canonical order with id/tick/name key order.
+    const RunResult queryRun = runCli({"query", outPath.string(), queryPath.string()});
+    CHECK_EQ("v0.7.0 markers", "query markers exit 0", queryRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 markers", "query markers stderr empty", queryRun.err, std::string());
+    CHECK_EQ("v0.7.0 markers", "query list_markers exact output", queryRun.out,
+             std::string("[[{\"id\":\"m10\",\"tick\":0,\"name\":\"Zero\"},{\"id\":\"m5\",\"tick\":0,\"name\":\"Intro\"},"
+                         "{\"id\":\"m8\",\"tick\":240,\"name\":\"B2\"},{\"id\":\"m9\",\"tick\":240,\"name\":\"C\"},"
+                         "{\"id\":\"m7\",\"tick\":480,\"name\":\"A\"},{\"id\":\"m6\",\"tick\":960,\"name\":\"Verse\"}]]\n"));
+
+    // Two markers added at the same tick sort by id string (m10 before m7).
+    const fs::path lexPath = gTmpDir / "v07_marker_lex_out.json";
+    fs::remove(lexPath);
+    const json lexBatch = listOf(
+        cmd("add_marker", json{{"tick", 240}, {"name", "M7"}}),
+        cmd("add_marker", json{{"tick", 240}, {"name", "M8"}}),
+        cmd("add_marker", json{{"tick", 240}, {"name", "M9"}}),
+        cmd("add_marker", json{{"tick", 240}, {"name", "M10"}}));
+    const RunResult lexRun = runEdit("v07_marker_lex", projectPath, lexBatch, lexPath);
+    CHECK_EQ("v0.7.0 markers", "same-tick marker batch exit 0", lexRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 markers", "same-tick marker batch summary", lexRun.out,
+             std::string("tracks=1 notes=1 controlEvents=1 created=m7,m8,m9,m10\n"));
+    if (fs::exists(lexPath)) {
+        const RunResult lexQuery = runCli({"query", lexPath.string(), queryPath.string()});
+        CHECK_EQ("v0.7.0 markers", "same-tick markers query exit 0", lexQuery.exitCode, 0);
+        CHECK_EQ("v0.7.0 markers", "same-tick markers sorted by id string", lexQuery.out,
+                 std::string("[[{\"id\":\"m5\",\"tick\":0,\"name\":\"Intro\"},{\"id\":\"m10\",\"tick\":240,\"name\":\"M10\"},"
+                             "{\"id\":\"m7\",\"tick\":240,\"name\":\"M7\"},{\"id\":\"m8\",\"tick\":240,\"name\":\"M8\"},"
+                             "{\"id\":\"m9\",\"tick\":240,\"name\":\"M9\"},{\"id\":\"m6\",\"tick\":960,\"name\":\"Verse\"}]]\n"));
+    } else {
+        CHECK_TRUE("v0.7.0 markers", "same-tick marker batch output written", false);
+    }
+
+    // session batch adds a marker; query and save see it.
+    const fs::path sessionCmds = gTmpDir / "v07_session_marker_cmds.json";
+    const fs::path sessionOut = gTmpDir / "v07_session_marker_out.json";
+    writeTextFile(sessionCmds, commandFile(listOf(cmd("add_marker", json{{"tick", 480}, {"name", "Bridge"}}))).dump());
+    fs::remove(sessionOut);
+    const std::string script =
+        "batch " + sessionCmds.string() + "\n"
+        "save " + sessionOut.string() + "\n"
+        "quit\n";
+    const RunResult sessionRun = runCliWithStdin({"session", projectPath.string()}, script);
+    CHECK_EQ("v0.7.0 markers", "session batch add_marker exit 0", sessionRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 markers", "session batch add_marker stderr empty", sessionRun.err, std::string());
+    CHECK_EQ("v0.7.0 markers", "session batch add_marker output", sessionRun.out,
+             std::string("applied: tracks=1 notes=1 controlEvents=1 created=m7\nsaved: ") +
+                 sessionOut.string() + "\n");
+    CHECK_TRUE("v0.7.0 markers", "session save wrote project", fs::exists(sessionOut));
+    if (fs::exists(sessionOut)) {
+        const RunResult sessionQuery = runCli({"query", sessionOut.string(), queryPath.string()});
+        CHECK_EQ("v0.7.0 markers", "session saved markers visible via query exit 0", sessionQuery.exitCode, 0);
+        CHECK_EQ("v0.7.0 markers", "session saved markers visible via query", sessionQuery.out,
+                 std::string("[[{\"id\":\"m5\",\"tick\":0,\"name\":\"Intro\"},"
+                             "{\"id\":\"m7\",\"tick\":480,\"name\":\"Bridge\"},"
+                             "{\"id\":\"m6\",\"tick\":960,\"name\":\"Verse\"}]]\n"));
+    }
+
+    // Marker command errors: unknown markerId, empty name, tick out of range -> non-zero, no output.
+    const fs::path errOut = gTmpDir / "v07_marker_err_out.json";
+    struct ErrCase {
+        const char* name;
+        json commands;
+        const char* stderrText;
+    };
+    const std::vector<ErrCase> errCases = {
+        {"remove unknown markerId",
+         listOf(cmd("add_marker", json{{"tick", 10}, {"name", "Keep"}}),
+                cmd("remove_marker", json{{"markerId", "m99"}})),
+         "error: marker 'm99' does not exist\n"},
+        {"set unknown markerId",
+         listOf(cmd("set_marker", json{{"markerId", "m99"}, {"tick", 0}})),
+         "error: marker 'm99' does not exist\n"},
+        {"add empty name",
+         listOf(cmd("add_marker", json{{"tick", 0}, {"name", ""}})),
+         "error: name must not be empty\n"},
+        {"set empty name",
+         listOf(cmd("set_marker", json{{"markerId", "m5"}, {"name", ""}})),
+         "error: name must not be empty\n"},
+        {"add tick beyond max",
+         listOf(cmd("add_marker", json{{"tick", 268435456}, {"name", "TooLate"}})),
+         "error: tick out of range 0..0x0FFFFFFF\n"},
+        {"set tick negative",
+         listOf(cmd("set_marker", json{{"markerId", "m5"}, {"tick", -1}})),
+         "error: tick out of range 0..0x0FFFFFFF\n"},
+    };
+    for (const auto& c : errCases) {
+        fs::remove(errOut);
+        const RunResult errRun = runEdit("v07_marker_err", projectPath, c.commands, errOut);
+        CHECK_TRUE("v0.7.0 markers", std::string(c.name) + ": non-zero exit", errRun.exitCode != 0);
+        CHECK_EQ("v0.7.0 markers", std::string(c.name) + ": exact stderr", errRun.err, std::string(c.stderrText));
+        CHECK_EQ("v0.7.0 markers", std::string(c.name) + ": stdout empty", errRun.out, std::string());
+        CHECK_TRUE("v0.7.0 markers", std::string(c.name) + ": no output written", !fs::exists(errOut));
+    }
+}
+
+void testV07ListMarkersQueryOp() {
+    const fs::path markersPath = gTmpDir / "v07_list_markers_in.json";
+    const fs::path emptyPath = gTmpDir / "v07_list_markers_empty.json";
+    writeTextFile(markersPath, kMarkersV3);
+    writeTextFile(emptyPath, kEmptyV2);
+    const fs::path queryPath = gTmpDir / "v07_list_markers_query.json";
+
+    // Empty project -> [[]].
+    writeTextFile(queryPath, R"({"schema":1,"queries":[{"op":"list_markers"}]})");
+    const RunResult emptyRun = runCli({"query", emptyPath.string(), queryPath.string()});
+    CHECK_EQ("v0.7.0 list_markers", "empty project list_markers exit 0", emptyRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 list_markers", "empty project list_markers stderr empty", emptyRun.err, std::string());
+    CHECK_EQ("v0.7.0 list_markers", "empty project list_markers output", emptyRun.out, std::string("[[]]\n"));
+
+    // Multiple markers, exact JSON (key order id/tick/name); args omitted and {} equivalent,
+    // unknown args fields ignored.
+    const std::string expected = "[{\"id\":\"m5\",\"tick\":0,\"name\":\"Intro\"},"
+                                 "{\"id\":\"m6\",\"tick\":960,\"name\":\"Verse\"}]";
+    writeTextFile(queryPath, R"({"schema":1,"queries":[{"op":"list_markers"}]})");
+    const RunResult multiRun = runCli({"query", markersPath.string(), queryPath.string()});
+    CHECK_EQ("v0.7.0 list_markers", "list_markers exit 0", multiRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 list_markers", "list_markers stderr empty", multiRun.err, std::string());
+    CHECK_EQ("v0.7.0 list_markers", "list_markers exact output", multiRun.out, "[" + expected + "]\n");
+    CHECK_EQ("v0.7.0 list_markers", "list_markers marker key order",
+             objectKeys(multiRun.out, "0/0"), (std::vector<std::string>{"id", "tick", "name"}));
+
+    writeTextFile(queryPath, R"({"schema":1,"queries":[{"op":"list_markers","args":{}}]})");
+    const RunResult argsObjRun = runCli({"query", markersPath.string(), queryPath.string()});
+    CHECK_EQ("v0.7.0 list_markers", "list_markers args {} exit 0", argsObjRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 list_markers", "list_markers args {} output", argsObjRun.out, "[" + expected + "]\n");
+
+    writeTextFile(queryPath, R"({"schema":1,"queries":[{"op":"list_markers","args":{"futureArg":42}}]})");
+    const RunResult unknownArgRun = runCli({"query", markersPath.string(), queryPath.string()});
+    CHECK_EQ("v0.7.0 list_markers", "list_markers unknown arg ignored exit 0", unknownArgRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 list_markers", "list_markers unknown arg ignored output",
+             unknownArgRun.out, "[" + expected + "]\n");
+
+    // Mixed with the existing 8 query ops: results returned in order.
+    writeTextFile(queryPath,
+                  R"({"schema":1,"queries":[{"op":"get_project_summary"},{"op":"list_tracks"},)"
+                  R"({"op":"get_track","args":{"trackId":"t1"}},{"op":"get_clip","args":{"clipId":"c2"}},)"
+                  R"({"op":"get_clip_notes","args":{"clipId":"c2"}},)"
+                  R"({"op":"get_clip_control_events","args":{"clipId":"c2"}},)"
+                  R"({"op":"get_track_automation","args":{"trackId":"t1"}},)"
+                  R"({"op":"get_timeline"},{"op":"list_markers"}]})");
+    const RunResult mixedRun = runCli({"query", markersPath.string(), queryPath.string()});
+    CHECK_EQ("v0.7.0 list_markers", "9-op query exit 0", mixedRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 list_markers", "9-op query stderr empty", mixedRun.err, std::string());
+    CHECK_EQ("v0.7.0 list_markers", "9-op query exact output", mixedRun.out,
+             "[{\"ppq\":960,\"tracks\":1,\"clips\":1,\"notes\":1,\"controlEvents\":1},"
+             "[{\"id\":\"t1\",\"name\":\"Piano\",\"channel\":0,\"gain\":1.0,\"pan\":0.0,\"mute\":false,\"solo\":false,"
+             "\"route\":\"master\",\"instrument\":{\"id\":\"builtin.synth\",\"preset\":\"default\"},\"clips\":[{\"id\":\"c2\","
+             "\"startTick\":0,\"lengthTicks\":960,\"notes\":[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,"
+             "\"startTick\":0,\"durationTicks\":480}],\"controlEvents\":[{\"id\":\"e4\",\"tick\":0,\"type\":\"control_change\","
+             "\"channel\":0,\"number\":7,\"value\":100}]}],\"automation\":[]}],"
+             "{\"id\":\"t1\",\"name\":\"Piano\",\"channel\":0,\"gain\":1.0,\"pan\":0.0,\"mute\":false,\"solo\":false,"
+             "\"route\":\"master\",\"instrument\":{\"id\":\"builtin.synth\",\"preset\":\"default\"},\"clips\":[{\"id\":\"c2\","
+             "\"startTick\":0,\"lengthTicks\":960,\"notes\":[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,"
+             "\"startTick\":0,\"durationTicks\":480}],\"controlEvents\":[{\"id\":\"e4\",\"tick\":0,\"type\":\"control_change\","
+             "\"channel\":0,\"number\":7,\"value\":100}]}],\"automation\":[]},"
+             "{\"id\":\"c2\",\"startTick\":0,\"lengthTicks\":960,\"notes\":[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,"
+             "\"channel\":0,\"startTick\":0,\"durationTicks\":480}],\"controlEvents\":[{\"id\":\"e4\",\"tick\":0,"
+             "\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":100}]},"
+             "[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":480}],"
+             "[{\"id\":\"e4\",\"tick\":0,\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":100}],"
+             "[],{\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],\"timeSignatures\":[{\"tick\":0,"
+             "\"numerator\":4,\"denominator\":4}],\"keySignatures\":[]}," + expected + "]\n");
+
+    // Non-object args (array, null, string, number) fail with the documented error and no stdout.
+    for (const char* badArgs : {"[]", "null", "\"x\"", "1"}) {
+        writeTextFile(queryPath, std::string(R"({"schema":1,"queries":[{"op":"list_markers","args":)") + badArgs + "}]}");
+        const RunResult badRun = runCli({"query", markersPath.string(), queryPath.string()});
+        CHECK_TRUE("v0.7.0 list_markers", std::string("args ") + badArgs + ": non-zero exit", badRun.exitCode != 0);
+        CHECK_EQ("v0.7.0 list_markers", std::string("args ") + badArgs + ": exact stderr", badRun.err,
+                 std::string("error: Query JSON: queries[0].args must be an object\n"));
+        CHECK_EQ("v0.7.0 list_markers", std::string("args ") + badArgs + ": stdout empty", badRun.out, std::string());
+    }
+}
+
+void testV07QuantizeNotes() {
+    const fs::path projectPath = gTmpDir / "v07_quantize_in.json";
+    const fs::path outPath = gTmpDir / "v07_quantize_out.json";
+    auto makeQuantizeDoc = [](std::int64_t clipStart, std::int64_t clipLength, const json& notes) {
+        json clip = v2Clip("c2", clipStart, clipLength, notes);
+        clip["controlEvents"] = json::array();
+        json project = v2Project(json::array({v2Track("t1", json::array({clip}))}));
+        project["nextId"] = 10;
+        return project;
+    };
+    // Notes at 0/119/120/240/360/480 (duration 60, channel/pitch/velocity all distinct).
+    const json sixNotes = json::array({
+        v2Note("n3", 60, 100, 0, 60, 0),
+        v2Note("n4", 61, 99, 119, 60, 1),
+        v2Note("n5", 62, 98, 120, 60, 2),
+        v2Note("n6", 63, 97, 240, 60, 3),
+        v2Note("n7", 64, 96, 360, 60, 4),
+        v2Note("n8", 65, 95, 480, 60, 5),
+    });
+    writeTextFile(projectPath, makeQuantizeDoc(0, 960, sixNotes).dump());
+
+    // Full clip quantize with gridTicks 240: 119 -> 0 (round down), 120 -> 240 and 360 -> 480 (half up).
+    fs::remove(outPath);
+    const RunResult run = runEdit("v07_quantize", projectPath,
+                                  listOf(cmd("quantize_notes", json{{"clipId", "c2"}, {"gridTicks", 240}})), outPath);
+    CHECK_EQ("v0.7.0 quantize", "quantize exit 0", run.exitCode, 0);
+    CHECK_EQ("v0.7.0 quantize", "quantize stderr empty", run.err, std::string());
+    CHECK_EQ("v0.7.0 quantize", "quantize summary allocates no ids", run.out,
+             std::string("tracks=1 notes=6 controlEvents=0 created=\n"));
+    if (fs::exists(outPath)) {
+        const RunResult notesRun = runCli({"notes", outPath.string(), "c2"});
+        CHECK_EQ("v0.7.0 quantize", "quantized notes exit 0", notesRun.exitCode, 0);
+        CHECK_EQ("v0.7.0 quantize", "quantized notes stderr empty", notesRun.err, std::string());
+        CHECK_EQ("v0.7.0 quantize", "quantized notes exact output", notesRun.out,
+                 std::string("[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":60},"
+                             "{\"id\":\"n4\",\"pitch\":61,\"velocity\":99,\"channel\":1,\"startTick\":0,\"durationTicks\":60},"
+                             "{\"id\":\"n5\",\"pitch\":62,\"velocity\":98,\"channel\":2,\"startTick\":240,\"durationTicks\":60},"
+                             "{\"id\":\"n6\",\"pitch\":63,\"velocity\":97,\"channel\":3,\"startTick\":240,\"durationTicks\":60},"
+                             "{\"id\":\"n7\",\"pitch\":64,\"velocity\":96,\"channel\":4,\"startTick\":480,\"durationTicks\":60},"
+                             "{\"id\":\"n8\",\"pitch\":65,\"velocity\":95,\"channel\":5,\"startTick\":480,\"durationTicks\":60}]\n"));
+    } else {
+        CHECK_TRUE("v0.7.0 quantize", "quantize output written", false);
+    }
+
+    // noteIds subset: only n4 moves (119 -> 0); the rest keep their start ticks.
+    const fs::path subsetOut = gTmpDir / "v07_quantize_subset_out.json";
+    fs::remove(subsetOut);
+    const RunResult subsetRun = runEdit("v07_quantize_subset", projectPath,
+        listOf(cmd("quantize_notes", json{{"clipId", "c2"}, {"gridTicks", 240}, {"noteIds", json::array({"n4"})}})),
+        subsetOut);
+    CHECK_EQ("v0.7.0 quantize", "quantize subset exit 0", subsetRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 quantize", "quantize subset stderr empty", subsetRun.err, std::string());
+    if (fs::exists(subsetOut)) {
+        const RunResult notesRun = runCli({"notes", subsetOut.string(), "c2"});
+        CHECK_EQ("v0.7.0 quantize", "quantize subset notes exact output", notesRun.out,
+                 std::string("[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":60},"
+                             "{\"id\":\"n4\",\"pitch\":61,\"velocity\":99,\"channel\":1,\"startTick\":0,\"durationTicks\":60},"
+                             "{\"id\":\"n5\",\"pitch\":62,\"velocity\":98,\"channel\":2,\"startTick\":120,\"durationTicks\":60},"
+                             "{\"id\":\"n6\",\"pitch\":63,\"velocity\":97,\"channel\":3,\"startTick\":240,\"durationTicks\":60},"
+                             "{\"id\":\"n7\",\"pitch\":64,\"velocity\":96,\"channel\":4,\"startTick\":360,\"durationTicks\":60},"
+                             "{\"id\":\"n8\",\"pitch\":65,\"velocity\":95,\"channel\":5,\"startTick\":480,\"durationTicks\":60}]\n"));
+    } else {
+        CHECK_TRUE("v0.7.0 quantize", "quantize subset output written", false);
+    }
+
+    // Errors: gridTicks out of range (0 and kMaxTick + 1) -> non-zero, no output.
+    const fs::path errOut = gTmpDir / "v07_quantize_err_out.json";
+    for (const std::int64_t badGrid : {std::int64_t{0}, std::int64_t{268435456}}) {
+        fs::remove(errOut);
+        const RunResult errRun = runEdit("v07_quantize_err", projectPath,
+            listOf(cmd("quantize_notes", json{{"clipId", "c2"}, {"gridTicks", badGrid}})), errOut);
+        const std::string label = "gridTicks " + std::to_string(badGrid);
+        CHECK_TRUE("v0.7.0 quantize", label + ": non-zero exit", errRun.exitCode != 0);
+        CHECK_EQ("v0.7.0 quantize", label + ": exact stderr", errRun.err,
+                 std::string("error: gridTicks out of range 1..0x0FFFFFFF\n"));
+        CHECK_EQ("v0.7.0 quantize", label + ": stdout empty", errRun.out, std::string());
+        CHECK_TRUE("v0.7.0 quantize", label + ": no output written", !fs::exists(errOut));
+    }
+
+    // Non-zero clip start: relative 0 (absolute 100) snaps to 0 -> relative -100, which fails.
+    const fs::path shiftedPath = gTmpDir / "v07_quantize_shifted_in.json";
+    const json shiftedNotes = json::array({
+        v2Note("n3", 60, 100, 0, 60, 0),
+        v2Note("n4", 61, 99, 20, 60, 1),
+    });
+    writeTextFile(shiftedPath, makeQuantizeDoc(100, 860, shiftedNotes).dump());
+    fs::remove(errOut);
+    const RunResult negRun = runEdit("v07_quantize_neg", shiftedPath,
+        listOf(cmd("quantize_notes", json{{"clipId", "c2"}, {"gridTicks", 240}})), errOut);
+    CHECK_TRUE("v0.7.0 quantize", "nonzero clip start negative relative tick: non-zero exit", negRun.exitCode != 0);
+    CHECK_EQ("v0.7.0 quantize", "nonzero clip start negative relative tick: exact stderr", negRun.err,
+             std::string("error: note 'n3' would fall outside clip tick range after quantize\n"));
+    CHECK_EQ("v0.7.0 quantize", "nonzero clip start negative relative tick: stdout empty", negRun.out, std::string());
+    CHECK_TRUE("v0.7.0 quantize", "nonzero clip start negative relative tick: no output written", !fs::exists(errOut));
+
+    // Non-zero clip start elsewhere: relative 20 (absolute 120) snaps to 240 -> relative 140.
+    const fs::path shiftOut = gTmpDir / "v07_quantize_shift_out.json";
+    fs::remove(shiftOut);
+    const RunResult shiftRun = runEdit("v07_quantize_shift", shiftedPath,
+        listOf(cmd("quantize_notes", json{{"clipId", "c2"}, {"gridTicks", 240}, {"noteIds", json::array({"n4"})}})),
+        shiftOut);
+    CHECK_EQ("v0.7.0 quantize", "nonzero clip start subset exit 0", shiftRun.exitCode, 0);
+    if (fs::exists(shiftOut)) {
+        const RunResult notesRun = runCli({"notes", shiftOut.string(), "c2"});
+        CHECK_EQ("v0.7.0 quantize", "nonzero clip start subset exact output", notesRun.out,
+                 std::string("[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":60},"
+                             "{\"id\":\"n4\",\"pitch\":61,\"velocity\":99,\"channel\":1,\"startTick\":140,\"durationTicks\":60}]\n"));
+    } else {
+        CHECK_TRUE("v0.7.0 quantize", "nonzero clip start subset output written", false);
+    }
+}
+
+void testV07SplitAndMergeClips() {
+    // Fixture: t1/c2 (0..1920) with n3 0..240, n4 480..960, n5 900..1380 and e6@120, e7@960;
+    // t8/c9 (0..960) empty, so cross-track merges can be attempted. nextId 10.
+    json c2 = v2Clip("c2", 0, 1920, json::array({
+        v2Note("n3", 60, 100, 0, 240, 0),
+        v2Note("n4", 62, 90, 480, 480, 1),
+        v2Note("n5", 64, 80, 900, 480, 2),
+    }));
+    c2["controlEvents"] = json::array({
+        json{{"id", "e6"}, {"tick", 120}, {"type", "control_change"}, {"channel", 0}, {"number", 7}, {"value", 100}},
+        json{{"id", "e7"}, {"tick", 960}, {"type", "control_change"}, {"channel", 0}, {"number", 7}, {"value", 64}},
+    });
+    const json fixture = [&]() {
+        json project = v2Project(json::array({
+            v2Track("t1", json::array({c2})),
+            v2Track("t8", json::array({v2Clip("c9", 0, 960, json::array())})),
+        }));
+        project["nextId"] = 10;
+        return project;
+    }();
+    const fs::path projectPath = gTmpDir / "v07_split_in.json";
+    writeTextFile(projectPath, fixture.dump());
+
+    // split_clip(c2, 960): left c2 0..960 keeps n3/n4, truncates n5 to 60, keeps e6;
+    // right new clip c10 960..1920 gets new note n11 (0..420, same pitch/velocity/channel as n5) and e7@0.
+    const fs::path splitOut = gTmpDir / "v07_split_out.json";
+    fs::remove(splitOut);
+    const RunResult splitRun = runEdit("v07_split", projectPath,
+        listOf(cmd("split_clip", json{{"clipId", "c2"}, {"tick", 960}})), splitOut);
+    CHECK_EQ("v0.7.0 split/merge", "split exit 0", splitRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 split/merge", "split stderr empty", splitRun.err, std::string());
+    CHECK_EQ("v0.7.0 split/merge", "split summary and created order (new clip first, then new note)", splitRun.out,
+             std::string("tracks=2 notes=4 controlEvents=2 created=c10,n11\n"));
+    CHECK_TRUE("v0.7.0 split/merge", "split output written", fs::exists(splitOut));
+    if (!fs::exists(splitOut)) return;
+    const json splitProject = parseJsonOrNull(readTextFile(splitOut));
+    CHECK_EQ("v0.7.0 split/merge", "split nextId advances to 12", splitProject.value("nextId", -1), 12);
+    CHECK_EQ("v0.7.0 split/merge", "split track t1 has two clips", splitProject["tracks"][0]["clips"].size(), 2U);
+    if (splitProject["tracks"][0]["clips"].size() == 2U) {
+        const json& left = splitProject["tracks"][0]["clips"][0];
+        const json& right = splitProject["tracks"][0]["clips"][1];
+        CHECK_EQ("v0.7.0 split/merge", "left clip id", left.value("id", ""), std::string("c2"));
+        CHECK_EQ("v0.7.0 split/merge", "left clip startTick", left.value("startTick", -1), 0);
+        CHECK_EQ("v0.7.0 split/merge", "left clip lengthTicks", left.value("lengthTicks", -1), 960);
+        CHECK_EQ("v0.7.0 split/merge", "left clip notes count", left["notes"].size(), 3U);
+        CHECK_EQ("v0.7.0 split/merge", "left clip controls count", left["controlEvents"].size(), 1U);
+        CHECK_EQ("v0.7.0 split/merge", "right clip id", right.value("id", ""), std::string("c10"));
+        CHECK_EQ("v0.7.0 split/merge", "right clip startTick", right.value("startTick", -1), 960);
+        CHECK_EQ("v0.7.0 split/merge", "right clip lengthTicks", right.value("lengthTicks", -1), 960);
+        CHECK_EQ("v0.7.0 split/merge", "right clip notes count", right["notes"].size(), 1U);
+        CHECK_EQ("v0.7.0 split/merge", "right clip controls count", right["controlEvents"].size(), 1U);
+        if (right["notes"].size() == 1U) {
+            CHECK_EQ("v0.7.0 split/merge", "right half note id", right["notes"][0].value("id", ""), std::string("n11"));
+            CHECK_EQ("v0.7.0 split/merge", "right half note start 0", right["notes"][0].value("startTick", -1), 0);
+            CHECK_EQ("v0.7.0 split/merge", "right half note duration 420", right["notes"][0].value("durationTicks", -1), 420);
+            CHECK_EQ("v0.7.0 split/merge", "right half note pitch copied", right["notes"][0].value("pitch", -1), 64);
+            CHECK_EQ("v0.7.0 split/merge", "right half note velocity copied", right["notes"][0].value("velocity", -1), 80);
+            CHECK_EQ("v0.7.0 split/merge", "right half note channel copied", right["notes"][0].value("channel", -1), 2);
+        }
+    }
+    CHECK_EQ("v0.7.0 split/merge", "second track untouched", splitProject["tracks"][1]["clips"].size(), 1U);
+
+    const RunResult splitShow = runCli({"show", splitOut.string()});
+    CHECK_EQ("v0.7.0 split/merge", "show after split", splitShow.out,
+             std::string("ppq=960 tracks=2 clips=3 notes=4 controlEvents=2\n"));
+    const RunResult leftNotes = runCli({"notes", splitOut.string(), "c2"});
+    CHECK_EQ("v0.7.0 split/merge", "left clip notes after split", leftNotes.out,
+             std::string("[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":240},"
+                         "{\"id\":\"n4\",\"pitch\":62,\"velocity\":90,\"channel\":1,\"startTick\":480,\"durationTicks\":480},"
+                         "{\"id\":\"n5\",\"pitch\":64,\"velocity\":80,\"channel\":2,\"startTick\":900,\"durationTicks\":60}]\n"));
+    const RunResult leftControls = runCli({"controls", splitOut.string(), "c2"});
+    CHECK_EQ("v0.7.0 split/merge", "left clip controls after split", leftControls.out,
+             std::string("[{\"id\":\"e6\",\"tick\":120,\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":100}]\n"));
+    const RunResult rightNotes = runCli({"notes", splitOut.string(), "c10"});
+    CHECK_EQ("v0.7.0 split/merge", "right clip notes after split", rightNotes.out,
+             std::string("[{\"id\":\"n11\",\"pitch\":64,\"velocity\":80,\"channel\":2,\"startTick\":0,\"durationTicks\":420}]\n"));
+    const RunResult rightControls = runCli({"controls", splitOut.string(), "c10"});
+    CHECK_EQ("v0.7.0 split/merge", "right clip controls after split", rightControls.out,
+             std::string("[{\"id\":\"e7\",\"tick\":0,\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":64}]\n"));
+
+    // merge_clips(c2, c10): c2 length back to 1920, c10 removed, events shifted to relative ticks.
+    const fs::path mergedOut = gTmpDir / "v07_merged_out.json";
+    fs::remove(mergedOut);
+    const RunResult mergeRun = runEdit("v07_merge", splitOut,
+        listOf(cmd("merge_clips", json{{"firstClipId", "c2"}, {"secondClipId", "c10"}})), mergedOut);
+    CHECK_EQ("v0.7.0 split/merge", "merge exit 0", mergeRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 split/merge", "merge stderr empty", mergeRun.err, std::string());
+    CHECK_EQ("v0.7.0 split/merge", "merge summary allocates no ids", mergeRun.out,
+             std::string("tracks=2 notes=4 controlEvents=2 created=\n"));
+    if (fs::exists(mergedOut)) {
+        const json merged = parseJsonOrNull(readTextFile(mergedOut));
+        CHECK_EQ("v0.7.0 split/merge", "merge nextId not rewound", merged.value("nextId", -1), 12);
+        CHECK_EQ("v0.7.0 split/merge", "merge leaves one clip on t1", merged["tracks"][0]["clips"].size(), 1U);
+        if (merged["tracks"][0]["clips"].size() == 1U) {
+            CHECK_EQ("v0.7.0 split/merge", "merged clip id c2", merged["tracks"][0]["clips"][0].value("id", ""), std::string("c2"));
+            CHECK_EQ("v0.7.0 split/merge", "merged clip lengthTicks restored 1920",
+                     merged["tracks"][0]["clips"][0].value("lengthTicks", -1), 1920);
+        }
+        const RunResult mergedShow = runCli({"show", mergedOut.string()});
+        CHECK_EQ("v0.7.0 split/merge", "show after merge", mergedShow.out,
+                 std::string("ppq=960 tracks=2 clips=2 notes=4 controlEvents=2\n"));
+        const RunResult mergedNotes = runCli({"notes", mergedOut.string(), "c2"});
+        CHECK_EQ("v0.7.0 split/merge", "merged clip notes positions", mergedNotes.out,
+                 std::string("[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":240},"
+                             "{\"id\":\"n4\",\"pitch\":62,\"velocity\":90,\"channel\":1,\"startTick\":480,\"durationTicks\":480},"
+                             "{\"id\":\"n5\",\"pitch\":64,\"velocity\":80,\"channel\":2,\"startTick\":900,\"durationTicks\":60},"
+                             "{\"id\":\"n11\",\"pitch\":64,\"velocity\":80,\"channel\":2,\"startTick\":960,\"durationTicks\":420}]\n"));
+        const RunResult mergedControls = runCli({"controls", mergedOut.string(), "c2"});
+        CHECK_EQ("v0.7.0 split/merge", "merged clip control positions", mergedControls.out,
+                 std::string("[{\"id\":\"e6\",\"tick\":120,\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":100},"
+                             "{\"id\":\"e7\",\"tick\":960,\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":64}]\n"));
+        const RunResult removed = runCli({"notes", mergedOut.string(), "c10"});
+        CHECK_TRUE("v0.7.0 split/merge", "merged-away clip c10 no longer exists", removed.exitCode != 0);
+    } else {
+        CHECK_TRUE("v0.7.0 split/merge", "merge output written", false);
+    }
+
+    // Merge errors: different track and non-adjacent clips -> non-zero, no output.
+    const fs::path errOut = gTmpDir / "v07_merge_err_out.json";
+    fs::remove(errOut);
+    const RunResult diffTrack = runEdit("v07_merge_diff_track", projectPath,
+        listOf(cmd("merge_clips", json{{"firstClipId", "c2"}, {"secondClipId", "c9"}})), errOut);
+    CHECK_TRUE("v0.7.0 split/merge", "merge different track: non-zero exit", diffTrack.exitCode != 0);
+    CHECK_EQ("v0.7.0 split/merge", "merge different track: exact stderr", diffTrack.err,
+             std::string("error: clip 'c9' is not on the same track as 'c2'\n"));
+    CHECK_EQ("v0.7.0 split/merge", "merge different track: stdout empty", diffTrack.out, std::string());
+    CHECK_TRUE("v0.7.0 split/merge", "merge different track: no output written", !fs::exists(errOut));
+
+    fs::remove(errOut);
+    const RunResult nonAdjacent = runEdit("v07_merge_non_adjacent", splitOut,
+        listOf(cmd("add_clip", json{{"trackId", "t1"}, {"startTick", 2400}, {"lengthTicks", 100}}),
+               cmd("merge_clips", json{{"firstClipId", "c2"}, {"secondClipId", "c12"}})), errOut);
+    CHECK_TRUE("v0.7.0 split/merge", "merge non-adjacent: non-zero exit", nonAdjacent.exitCode != 0);
+    CHECK_EQ("v0.7.0 split/merge", "merge non-adjacent: exact stderr", nonAdjacent.err,
+             std::string("error: clip 'c12' must start at the end of clip 'c2'\n"));
+    CHECK_EQ("v0.7.0 split/merge", "merge non-adjacent: stdout empty", nonAdjacent.out, std::string());
+    CHECK_TRUE("v0.7.0 split/merge", "merge non-adjacent: no output written", !fs::exists(errOut));
+}
+
+void testV07UnsupportedVersion4() {
+    const fs::path inPath = gTmpDir / "v07_version4.json";
+    const fs::path outJson = gTmpDir / "v07_version4_edit_out.json";
+    const fs::path outMid = gTmpDir / "v07_version4.mid";
+    json doc = parseJsonOrNull(kBaseV2);
+    doc["version"] = 4;
+    writeTextFile(inPath, doc.dump());
+    const std::string exactError = "error: Project JSON: unsupported version 4\n";
+
+    const RunResult showRun = runCli({"show", inPath.string()});
+    CHECK_TRUE("v0.7.0 version 4", "show version 4 non-zero", showRun.exitCode != 0);
+    CHECK_EQ("v0.7.0 version 4", "show version 4 exact stderr", showRun.err, exactError);
+    CHECK_EQ("v0.7.0 version 4", "show version 4 stdout empty", showRun.out, std::string());
+
+    fs::remove(outJson);
+    const RunResult editRun = runEdit("v07_version4", inPath, json::array(), outJson);
+    CHECK_TRUE("v0.7.0 version 4", "edit version 4 non-zero", editRun.exitCode != 0);
+    CHECK_EQ("v0.7.0 version 4", "edit version 4 exact stderr", editRun.err, exactError);
+    CHECK_TRUE("v0.7.0 version 4", "edit version 4 no output written", !fs::exists(outJson));
+
+    fs::remove(outMid);
+    const RunResult exportRun = runCli({"json2midi", inPath.string(), outMid.string()});
+    CHECK_TRUE("v0.7.0 version 4", "json2midi version 4 non-zero", exportRun.exitCode != 0);
+    CHECK_EQ("v0.7.0 version 4", "json2midi version 4 exact stderr", exportRun.err, exactError);
+    CHECK_TRUE("v0.7.0 version 4", "json2midi version 4 no output written", !fs::exists(outMid));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -4636,6 +5374,15 @@ int main(int argc, char** argv) {
     testRenderAutomation();
     testRenderErrorHandling();
     testRenderPerformance60s();
+
+    testV07V3RoundTripAndSourceVersionHidden();
+    testV07V2ToV3Migration();
+    testV07V1ToV3Migration();
+    testV07MarkerCommands();
+    testV07ListMarkersQueryOp();
+    testV07QuantizeNotes();
+    testV07SplitAndMergeClips();
+    testV07UnsupportedVersion4();
 
     std::cout << "\nchecks=" << gChecks << " failures=" << gFailures << "\n";
     return gFailures == 0 ? 0 : 1;

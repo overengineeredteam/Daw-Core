@@ -78,7 +78,7 @@
 | N-3 | `quantize_notes`：`gridTicks` 1..`kMaxTick`、绝对 tick 0 对齐、半格进位（`2r >= gridTicks`）、只改 `Note.startTick`、`fitsInClip` 校验、`noteIds` 可选；命令 JSON op；`tests/core/editing_commands_test.cpp` 追加（含 1000 音符计时）；`cli_test` 追加 `edit`/`session batch` 用例 | v0.7.0 FR-3 | N-1, N-2 | 完成 |
 | N-4 | `split_clip` / `merge_clips`：切点严格在 clip 内、跨切点音符拆成左右两个音符（左保留 ID，右新 `n` ID，新 ID 顺序：新 clip 先 → 跨切点音符按原规范顺序）、控制事件按绝对 tick 归属、计数规则；`merge_clips` 同轨相邻且 first 在前、second 事件相对右移、删 second；命令 JSON 2 个 op；`editing_commands_test.cpp` 追加（含 1000 音符计时）；`cli_test` 追加 `edit`/`session batch` 用例 | v0.7.0 FR-4 | N-1, N-2, N-3 | 完成 |
 | N-5 | `Editor::setUndoLimit(limit)`：裁剪最旧快照、`redo_`/`project_`/`version_` 不变；`editor_test` 追加；`command_json_test` 37 个 op 汇总用例（保留原 31 op 用例；6 个新 op 的解析/执行一致性与缺字段/类型错用例） | v0.7.0 FR-5, FR-2, FR-3, FR-4 | N-2, N-3, N-4 | 完成 |
-| N-6 | 独立黑盒验收套件更新到 v0.7.0：版本期望 3、`topKeys` 加 `markers`、迁移提示文本（6 处 `find` 断言）、`markers` 往返与 `list_markers`、marker 命令、`quantize_notes`、`split_clip`、`merge_clips`、`unsupported version 4`（`version: 0` 保持不变）；只改 `tests/acceptance/acceptance_test.cpp` | v0.7.0 FR-6, FR-2, FR-3, FR-4 | N-1, N-2, N-3, N-4, N-5 | 待开始 |
+| N-6 | 独立黑盒验收套件更新到 v0.7.0：版本期望 3、`topKeys` 加 `markers`、迁移提示文本（6 处 `find` 断言）、`markers` 往返与 `list_markers`、marker 命令、`quantize_notes`、`split_clip`、`merge_clips`、`unsupported version 4`（`version: 0` 保持不变）；只改 `tests/acceptance/acceptance_test.cpp` | v0.7.0 FR-6, FR-2, FR-3, FR-4 | N-1, N-2, N-3, N-4, N-5 | 完成 |
 
 ## 后续版本
 

@@ -379,3 +379,185 @@ TEST_CASE(editorDepthGettersTrackStacks) {
     CHECK(capped.undoDepth() == 0U);
     CHECK(capped.redoDepth() == 3U);
 }
+
+TEST_CASE(editorSetUndoLimitTrimsOldestSnapshots) {
+    Editor editor({}, 3);
+    editor.executeBatch(std::vector<EditCommand>{addTrack("One")}, 0);
+    editor.executeBatch(std::vector<EditCommand>{addTrack("Two")}, 1);
+    editor.executeBatch(std::vector<EditCommand>{addTrack("Three")}, 2);
+    const Project beforeLimit = editor.project();
+    const std::uint64_t versionBeforeLimit = editor.version();
+    CHECK(editor.undoDepth() == 3U);
+    CHECK(versionBeforeLimit == 3U);
+
+    editor.setUndoLimit(1);
+    CHECK(editor.undoLimit() == 1U);
+    CHECK(editor.undoDepth() == 1U);
+    CHECK(editor.canUndo());
+    CHECK(editor.project() == beforeLimit);
+    CHECK(editor.version() == versionBeforeLimit);
+
+    // The surviving snapshot is the most recent one (after "Two"), not the oldest.
+    CHECK(editor.undo());
+    CHECK(editor.version() == 4U);
+    CHECK(editor.project().tracks.size() == 2U);
+    CHECK(editor.project().tracks[0].name == "One");
+    CHECK(editor.project().tracks[1].name == "Two");
+    CHECK(!editor.canUndo());
+    CHECK(editor.undoDepth() == 0U);
+    CHECK(!editor.undo());
+    CHECK(editor.canRedo());
+    CHECK(editor.redoDepth() == 1U);
+
+    // redo_ is untouched by setUndoLimit, so redo still works and pushes the replaced
+    // state back onto the capped undo stack.
+    CHECK(editor.redo());
+    CHECK(editor.version() == 5U);
+    CHECK(editor.project().tracks.size() == 3U);
+    CHECK(editor.project().tracks[2].name == "Three");
+    CHECK(!editor.canRedo());
+    CHECK(editor.undoDepth() == 1U);
+    CHECK(editor.canUndo());
+
+    // pushUndo keeps applying the new cap: each further transaction drops the oldest.
+    editor.executeBatch(std::vector<EditCommand>{addTrack("Four")}, 5);
+    CHECK(editor.version() == 6U);
+    CHECK(editor.undoDepth() == 1U);
+    editor.executeBatch(std::vector<EditCommand>{addTrack("Five")}, 6);
+    CHECK(editor.version() == 7U);
+    CHECK(editor.undoDepth() == 1U);
+    CHECK(editor.undo());
+    CHECK(editor.project().tracks.size() == 4U);
+    CHECK(editor.project().tracks[3].name == "Four");
+    CHECK(!editor.canUndo());
+    CHECK(editor.version() == 8U);
+}
+
+TEST_CASE(editorSetUndoLimitZeroClearsUndoStack) {
+    Editor editor;
+    editor.executeBatch(std::vector<EditCommand>{addTrack("One")}, 0);
+    editor.executeBatch(std::vector<EditCommand>{addTrack("Two")}, 1);
+    const Project before = editor.project();
+    const std::uint64_t versionBefore = editor.version();
+    CHECK(editor.undoDepth() == 2U);
+
+    editor.setUndoLimit(0);
+    CHECK(editor.undoLimit() == 0U);
+    CHECK(editor.undoDepth() == 0U);
+    CHECK(!editor.canUndo());
+    CHECK(!editor.undo());
+    CHECK(editor.project() == before);
+    CHECK(editor.version() == versionBefore);
+
+    // New transactions still succeed but keep no undo history under a zero cap.
+    const CommandResult result =
+        editor.executeBatch(std::vector<EditCommand>{addTrack("Three")}, versionBefore);
+    CHECK(result.createdIds == std::vector<std::string>{"t3"});
+    CHECK(editor.version() == versionBefore + 1U);
+    CHECK(editor.project().tracks.size() == 3U);
+    CHECK(editor.undoDepth() == 0U);
+    CHECK(!editor.canUndo());
+    CHECK(!editor.undo());
+    CHECK(editor.project().tracks.size() == 3U);
+}
+
+TEST_CASE(editorSetUndoLimitZeroPreservesRedoStack) {
+    Editor editor;
+    editor.executeBatch(std::vector<EditCommand>{addTrack("One")}, 0);
+    editor.executeBatch(std::vector<EditCommand>{addTrack("Two")}, 1);
+    CHECK(editor.undo());
+    const Project before = editor.project();
+    const std::uint64_t versionBefore = editor.version();
+    CHECK(editor.undoDepth() == 1U);
+    CHECK(editor.redoDepth() == 1U);
+
+    editor.setUndoLimit(0);
+    CHECK(editor.undoDepth() == 0U);
+    CHECK(editor.redoDepth() == 1U);
+    CHECK(!editor.canUndo());
+    CHECK(editor.canRedo());
+    CHECK(editor.project() == before);
+    CHECK(editor.version() == versionBefore);
+    CHECK(!editor.undo());
+
+    CHECK(editor.redo());
+    CHECK(editor.version() == versionBefore + 1U);
+    CHECK(editor.project().tracks.size() == 2U);
+    CHECK(editor.project().tracks[1].name == "Two");
+    CHECK(editor.redoDepth() == 0U);
+    // redo pushes the replaced state through pushUndo, which keeps nothing at limit 0.
+    CHECK(editor.undoDepth() == 0U);
+    CHECK(!editor.canUndo());
+    CHECK(!editor.undo());
+    CHECK(editor.project().tracks.size() == 2U);
+}
+
+TEST_CASE(editorSetUndoLimitRaisesCapForFutureTransactions) {
+    Editor editor;
+    for (int i = 0; i < 5; ++i) {
+        editor.executeBatch(std::vector<EditCommand>{addTrack("T" + std::to_string(i))},
+                            static_cast<std::uint64_t>(i));
+    }
+    const Project before = editor.project();
+    CHECK(editor.version() == 5U);
+    CHECK(editor.undoDepth() == 5U);
+
+    editor.setUndoLimit(10);
+    CHECK(editor.undoLimit() == 10U);
+    CHECK(editor.undoDepth() == 5U);
+    CHECK(editor.canUndo());
+    CHECK(editor.project() == before);
+    CHECK(editor.version() == 5U);
+
+    for (int i = 5; i < 10; ++i) {
+        editor.executeBatch(std::vector<EditCommand>{addTrack("T" + std::to_string(i))},
+                            static_cast<std::uint64_t>(i));
+    }
+    CHECK(editor.undoDepth() == 10U);
+    CHECK(editor.project().tracks.size() == 10U);
+
+    // The 11th transaction drops the oldest snapshot (the empty state before "T0").
+    editor.executeBatch(std::vector<EditCommand>{addTrack("T10")}, 10);
+    CHECK(editor.undoDepth() == 10U);
+    CHECK(editor.project().tracks.size() == 11U);
+
+    for (int i = 0; i < 10; ++i) {
+        CHECK(editor.undo());
+    }
+    CHECK(!editor.canUndo());
+    CHECK(editor.undoDepth() == 0U);
+    CHECK(editor.project().tracks.size() == 1U);
+    CHECK(editor.project().tracks[0].name == "T0");
+    CHECK(editor.version() == 21U);
+}
+
+TEST_CASE(editorZeroLimitConstructorRecoversHistoryAfterSetUndoLimit) {
+    Editor editor({}, 0);
+    CHECK(editor.undoLimit() == 0U);
+    editor.executeBatch(std::vector<EditCommand>{addTrack("One")}, 0);
+    CHECK(editor.version() == 1U);
+    CHECK(editor.project().tracks.size() == 1U);
+    CHECK(editor.undoDepth() == 0U);
+    CHECK(!editor.canUndo());
+    CHECK(!editor.undo());
+    CHECK(editor.project().tracks.size() == 1U);
+    CHECK(editor.version() == 1U);
+
+    editor.setUndoLimit(5);
+    CHECK(editor.undoLimit() == 5U);
+    CHECK(editor.undoDepth() == 0U);
+    CHECK(!editor.canUndo());
+
+    // pushUndo now follows the new limit.
+    editor.executeBatch(std::vector<EditCommand>{addTrack("Two")}, 1);
+    CHECK(editor.version() == 2U);
+    CHECK(editor.undoDepth() == 1U);
+    CHECK(editor.canUndo());
+    CHECK(editor.undo());
+    CHECK(editor.version() == 3U);
+    CHECK(editor.project().tracks.size() == 1U);
+    CHECK(editor.project().tracks[0].name == "One");
+    CHECK(editor.undoDepth() == 0U);
+    CHECK(!editor.canUndo());
+    CHECK(editor.canRedo());
+}

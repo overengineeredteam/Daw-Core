@@ -55,6 +55,13 @@ bool Editor::redo() {
     return true;
 }
 
+void Editor::setUndoLimit(std::size_t limit) {
+    undoLimit_ = limit;
+    while (undo_.size() > limit) {
+        undo_.pop_front();
+    }
+}
+
 void Editor::pushUndo(Project snapshot) {
     if (undoLimit_ == 0) return;
     undo_.push_back(std::move(snapshot));

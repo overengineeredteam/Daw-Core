@@ -2331,3 +2331,192 @@ TEST_CASE(cliSessionBatchQuantizeNotes) {
               daw::core::Note{"n4", 64, 90, 0, 240, 120},
           }));
 }
+
+namespace {
+
+// Split/merge CLI fixture: c2 (0..1920) on t1 with n3 (0..240), n4 (480..960), n5
+// (900..1380) and CC events e6@120, e7@960; nextId 8 so split allocates c8 and n9.
+daw::core::Project makeSplitMergeCliProject() {
+    daw::core::Project project;
+    project.tempoMap = {daw::core::TempoEvent{0, 500000}};
+    project.timeSignatures = {daw::core::TimeSignatureEvent{0, 4, 4}};
+    daw::core::Track track;
+    track.id = "t1";
+    track.name = "Piano";
+    daw::core::Clip clip;
+    clip.id = "c2";
+    clip.startTick = 0;
+    clip.lengthTicks = 1920;
+    clip.notes = {
+        daw::core::Note{"n3", 60, 100, 0, 0, 240},
+        daw::core::Note{"n4", 62, 90, 1, 480, 480},
+        daw::core::Note{"n5", 64, 80, 2, 900, 480},
+    };
+    clip.controlEvents = {
+        daw::core::ControlEvent{"e6", 120, daw::core::ControlEventType::ControlChange, 0, 7, 100, 0},
+        daw::core::ControlEvent{"e7", 960, daw::core::ControlEventType::ControlChange, 0, 7, 64, 0},
+    };
+    track.clips = {clip};
+    project.tracks = {track};
+    project.nextId = 8;
+    return project;
+}
+
+}  // namespace
+
+TEST_CASE(cliEditSplitClipAndMergeClips) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "split_edit_in.json";
+    const auto splitCommandsPath = dir / "split_commands.json";
+    const auto mergeCommandsPath = dir / "merge_commands.json";
+    const auto splitOutPath = dir / "split_edit_out.json";
+    const auto mergedOutPath = dir / "merge_edit_out.json";
+    std::filesystem::remove(splitOutPath);
+    std::filesystem::remove(mergedOutPath);
+    daw::io::ProjectJson::save(makeSplitMergeCliProject(), projectPath);
+
+    // Step 1: split at 960 creates clip c8 and the right half n9 of the crossing note.
+    writeText(splitCommandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"split_clip","args":{"clipId":"c2","tick":960}}
+    ]})");
+    const CapturedOutput split = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), splitCommandsPath.string(),
+         splitOutPath.string()});
+    CHECK(split.exitCode == 0);
+    CHECK(split.stderrText.empty());
+    CHECK(split.stdoutText == "tracks=1 notes=4 controlEvents=2 created=c8,n9\n");
+
+    const daw::core::Project splitProject = daw::io::ProjectJson::load(splitOutPath);
+    CHECK(splitProject.nextId == 10U);
+    CHECK(splitProject.tracks[0].clips.size() == 2U);
+    CHECK(splitProject.tracks[0].clips[0] ==
+          (daw::core::Clip{
+              "c2", 0, 960,
+              {
+                  daw::core::Note{"n3", 60, 100, 0, 0, 240},
+                  daw::core::Note{"n4", 62, 90, 1, 480, 480},
+                  daw::core::Note{"n5", 64, 80, 2, 900, 60},
+              },
+              {daw::core::ControlEvent{"e6", 120, daw::core::ControlEventType::ControlChange, 0, 7, 100, 0}},
+          }));
+    CHECK(splitProject.tracks[0].clips[1] ==
+          (daw::core::Clip{
+              "c8", 960, 960,
+              {daw::core::Note{"n9", 64, 80, 2, 0, 420}},
+              {daw::core::ControlEvent{"e7", 0, daw::core::ControlEventType::ControlChange, 0, 7, 64, 0}},
+          }));
+    // The output text carries the new clip's ID and the advanced nextId.
+    const std::string splitText = readText(splitOutPath);
+    CHECK(splitText.find("\"nextId\": 10,") != std::string::npos);
+    CHECK(splitText.find("\"id\": \"c8\"") != std::string::npos);
+    CHECK(splitText.find("\"id\": \"n9\"") != std::string::npos);
+
+    const CapturedOutput rightNotes = runCliCapturingBoth(
+        {"daw_cli", "notes", splitOutPath.string(), "c8"});
+    CHECK(rightNotes.exitCode == 0);
+    CHECK(rightNotes.stderrText.empty());
+    CHECK(rightNotes.stdoutText ==
+          "[{\"id\":\"n9\",\"pitch\":64,\"velocity\":80,\"channel\":2,\"startTick\":0,\"durationTicks\":420}]\n");
+
+    // Step 2: merging c2 and c8 restores the window; the crossing note stays split.
+    writeText(mergeCommandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"merge_clips","args":{"firstClipId":"c2","secondClipId":"c8"}}
+    ]})");
+    const CapturedOutput merged = runCliCapturingBoth(
+        {"daw_cli", "edit", splitOutPath.string(), mergeCommandsPath.string(),
+         mergedOutPath.string()});
+    CHECK(merged.exitCode == 0);
+    CHECK(merged.stderrText.empty());
+    CHECK(merged.stdoutText == "tracks=1 notes=4 controlEvents=2 created=\n");
+
+    const daw::core::Project mergedProject = daw::io::ProjectJson::load(mergedOutPath);
+    CHECK(mergedProject.nextId == 10U);  // merging allocates no ID and does not rewind nextId
+    CHECK(mergedProject.tracks[0].clips.size() == 1U);
+    CHECK(mergedProject.tracks[0].clips[0] ==
+          (daw::core::Clip{
+              "c2", 0, 1920,
+              {
+                  daw::core::Note{"n3", 60, 100, 0, 0, 240},
+                  daw::core::Note{"n4", 62, 90, 1, 480, 480},
+                  daw::core::Note{"n5", 64, 80, 2, 900, 60},
+                  daw::core::Note{"n9", 64, 80, 2, 960, 420},
+              },
+              {
+                  daw::core::ControlEvent{"e6", 120, daw::core::ControlEventType::ControlChange, 0, 7, 100, 0},
+                  daw::core::ControlEvent{"e7", 960, daw::core::ControlEventType::ControlChange, 0, 7, 64, 0},
+              },
+          }));
+}
+
+TEST_CASE(cliSessionBatchSplitAndMergeClips) {
+    const auto dir = tempDir();
+    const auto commandsPath = dir / "session_split_merge_commands.json";
+    const auto outPath = dir / "session_split_merge_out.json";
+    std::filesystem::remove(outPath);
+    // split_clip creates c8 and n9 inside the same transaction; merge_clips then resolves
+    // the ID allocated earlier in that batch.
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"split_clip","args":{"clipId":"c2","tick":960}},
+        {"op":"merge_clips","args":{"firstClipId":"c2","secondClipId":"c8"}}
+    ]})");
+
+    const SessionRun run = runSessionText(makeSplitMergeCliProject(),
+                                          "batch " + commandsPath.string() + "\n"
+                                          "notes c2\n"
+                                          "status\n"
+                                          "save " + outPath.string() + "\n"
+                                          "quit\n");
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(run.factoryCalls == 0);
+    CHECK(run.outText ==
+          "applied: tracks=1 notes=4 controlEvents=2 created=c8,n9\n"
+          "[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":240},"
+          "{\"id\":\"n4\",\"pitch\":62,\"velocity\":90,\"channel\":1,\"startTick\":480,\"durationTicks\":480},"
+          "{\"id\":\"n5\",\"pitch\":64,\"velocity\":80,\"channel\":2,\"startTick\":900,\"durationTicks\":60},"
+          "{\"id\":\"n9\",\"pitch\":64,\"velocity\":80,\"channel\":2,\"startTick\":960,\"durationTicks\":420}]\n"
+          "version=1 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=4 controlEvents=2\n"
+          "playback: inactive loop=off metronome=off\n"
+          "saved: " + outPath.string() + "\n");
+
+    const daw::core::Project saved = daw::io::ProjectJson::load(outPath);
+    CHECK(saved.nextId == 10U);
+    CHECK(saved.tracks[0].clips.size() == 1U);
+    CHECK(saved.tracks[0].clips[0].lengthTicks == 1920);
+    CHECK(saved.tracks[0].clips[0].notes ==
+          (std::vector<daw::core::Note>{
+              daw::core::Note{"n3", 60, 100, 0, 0, 240},
+              daw::core::Note{"n4", 62, 90, 1, 480, 480},
+              daw::core::Note{"n5", 64, 80, 2, 900, 60},
+              daw::core::Note{"n9", 64, 80, 2, 960, 420},
+          }));
+    CHECK(saved.tracks[0].clips[0].controlEvents ==
+          (std::vector<daw::core::ControlEvent>{
+              daw::core::ControlEvent{"e6", 120, daw::core::ControlEventType::ControlChange, 0, 7, 100, 0},
+              daw::core::ControlEvent{"e7", 960, daw::core::ControlEventType::ControlChange, 0, 7, 64, 0},
+          }));
+}
+
+TEST_CASE(cliSessionBatchSplitClipThenInspectRightClip) {
+    const auto dir = tempDir();
+    const auto commandsPath = dir / "session_split_only_commands.json";
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"split_clip","args":{"clipId":"c2","tick":960}}
+    ]})");
+
+    const SessionRun run = runSessionText(makeSplitMergeCliProject(),
+                                          "batch " + commandsPath.string() + "\n"
+                                          "notes c8\n"
+                                          "controls c8\n"
+                                          "status\n"
+                                          "quit\n");
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(run.factoryCalls == 0);
+    CHECK(run.outText ==
+          "applied: tracks=1 notes=4 controlEvents=2 created=c8,n9\n"
+          "[{\"id\":\"n9\",\"pitch\":64,\"velocity\":80,\"channel\":2,\"startTick\":0,\"durationTicks\":420}]\n"
+          "[{\"id\":\"e7\",\"tick\":0,\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":64}]\n"
+          "version=1 undoDepth=1 redoDepth=0 tracks=1 clips=2 notes=4 controlEvents=2\n"
+          "playback: inactive loop=off metronome=off\n");
+}

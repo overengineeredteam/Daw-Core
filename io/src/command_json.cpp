@@ -273,6 +273,7 @@ bool isKnownOp(std::string_view op) {
         "remove_key_signature", "add_automation_points", "set_automation_point",
         "remove_automation_points", "remove_automation_lane",
         "add_marker", "remove_marker", "set_marker", "quantize_notes",
+        "split_clip", "merge_clips",
     };
     return std::find(std::begin(kOps), std::end(kOps), op) != std::end(kOps);
 }
@@ -502,8 +503,20 @@ core::EditCommand parseCommand(const ordered_json& json, const std::string& cont
         }
         return command;
     }
-    // isKnownOp already rejected unknown ops, so every known op has returned above and
-    // this tail can only be set_marker.
+    if (op == "split_clip") {
+        core::SplitClipCommand command;
+        command.clipId = requireString(args, "clipId", argContext);
+        command.tick = requireInt64(args, "tick", argContext);
+        return command;
+    }
+    if (op == "merge_clips") {
+        core::MergeClipsCommand command;
+        command.firstClipId = requireString(args, "firstClipId", argContext);
+        command.secondClipId = requireString(args, "secondClipId", argContext);
+        return command;
+    }
+    // isKnownOp already rejected unknown ops, and every op except set_marker has returned
+    // above, so this tail can only be set_marker.
     core::SetMarkerCommand command;
     command.markerId = requireString(args, "markerId", argContext);
     command.tick = optionalInt64(args, "tick", argContext);

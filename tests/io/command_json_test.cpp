@@ -877,3 +877,155 @@ TEST_CASE(commandJsonQuantizeNotesValuesAreValidatedByCore) {
     expectCoreRejects(offset, wrap(R"({"op":"quantize_notes","args":{"clipId":"c2","gridTicks":240}})"),
                       "note 'n3' would fall outside clip tick range after quantize");
 }
+
+namespace {
+
+// Split/merge fixture: c2 (0..1920) with n3 (0..240), n4 (480..960), n5 (900..1380) and
+// CC events e6@120, e7@960; nextId 8 so split allocates c8 and n9.
+Project makeSplitMergeJsonProject() {
+    Project project = makeProject();
+    Clip& clip = project.tracks[0].clips[0];
+    clip.lengthTicks = 1920;
+    clip.notes = {
+        Note{"n3", 60, 100, 0, 0, 240},
+        Note{"n4", 62, 90, 1, 480, 480},
+        Note{"n5", 64, 80, 2, 900, 480},
+    };
+    clip.controlEvents = {
+        ControlEvent{"e6", 120, ControlEventType::ControlChange, 0, 7, 100, 0},
+        ControlEvent{"e7", 960, ControlEventType::ControlChange, 0, 7, 64, 0},
+    };
+    project.nextId = 8;
+    return project;
+}
+
+}  // namespace
+
+TEST_CASE(commandJsonMapsSplitClipCommand) {
+    const Project base = makeSplitMergeJsonProject();
+    const std::string json =
+        wrap(R"({"op":"split_clip","args":{"clipId":"c2","tick":960}})");
+
+    Editor jsonEditor(base);
+    const CommandBatch batch = CommandJson::parse(json);
+    const CommandResult jsonResult = jsonEditor.executeBatch(batch.commands, batch.baseVersion);
+    Editor directEditor(base);
+    const CommandResult directResult =
+        directEditor.executeBatch(std::vector<EditCommand>{SplitClipCommand{"c2", 960}}, 0);
+    CHECK(jsonResult.createdIds == (std::vector<std::string>{"c8", "n9"}));
+    CHECK(jsonResult.createdIds == directResult.createdIds);
+    CHECK(jsonResult.affectedClips == directResult.affectedClips);
+    CHECK(jsonResult.affectedNotes == directResult.affectedNotes);
+    CHECK(jsonResult.affectedControlEvents == directResult.affectedControlEvents);
+    CHECK(jsonEditor.project() == directEditor.project());
+    CHECK(jsonEditor.project().tracks[0].clips.size() == 2U);
+    CHECK(jsonEditor.project().tracks[0].clips[1] ==
+          (Clip{"c8", 960, 960,
+                {Note{"n9", 64, 80, 2, 0, 420}},
+                {ControlEvent{"e7", 0, ControlEventType::ControlChange, 0, 7, 64, 0}}}));
+}
+
+TEST_CASE(commandJsonMapsMergeClipsCommand) {
+    const Project base = makeSplitMergeJsonProject();
+    // Split first so c8 exists, then merge through JSON; the direct run uses the same two
+    // commands.
+    const std::string json = wrap(R"(
+        {"op":"split_clip","args":{"clipId":"c2","tick":960}},
+        {"op":"merge_clips","args":{"firstClipId":"c2","secondClipId":"c8"}}
+    )");
+    Editor jsonEditor(base);
+    const CommandBatch batch = CommandJson::parse(json);
+    const CommandResult jsonResult = jsonEditor.executeBatch(batch.commands, batch.baseVersion);
+    Editor directEditor(base);
+    const CommandResult directResult =
+        directEditor.executeBatch(std::vector<EditCommand>{SplitClipCommand{"c2", 960},
+                                                           MergeClipsCommand{"c2", "c8"}},
+                                  0);
+    CHECK(jsonResult.createdIds == directResult.createdIds);
+    CHECK(jsonResult.affectedClips == 4U);
+    CHECK(jsonResult.affectedNotes == 3U);
+    CHECK(jsonResult.affectedControlEvents == 2U);
+    CHECK(jsonResult.affectedClips == directResult.affectedClips);
+    CHECK(jsonResult.affectedNotes == directResult.affectedNotes);
+    CHECK(jsonResult.affectedControlEvents == directResult.affectedControlEvents);
+    CHECK(jsonEditor.project() == directEditor.project());
+    CHECK(jsonEditor.project().tracks[0].clips.size() == 1U);
+    CHECK(jsonEditor.project().tracks[0].clips[0].lengthTicks == 1920);
+}
+
+TEST_CASE(commandJsonSplitMergeIgnoresUnknownArgsFields) {
+    const Project base = makeSplitMergeJsonProject();
+    const Project result = applyJson(base, wrap(R"(
+        {"op":"split_clip","args":{"clipId":"c2","tick":960,"futureArg":42}},
+        {"op":"merge_clips","args":{"firstClipId":"c2","secondClipId":"c8","futureArg":{"x":1}}}
+    )"));
+    CHECK(result ==
+          applyDirect(base, {SplitClipCommand{"c2", 960}, MergeClipsCommand{"c2", "c8"}}));
+}
+
+TEST_CASE(commandJsonSplitMergeParseErrors) {
+    expectParseError(wrap(R"({"op":"split_clip","args":{"tick":960}})"),
+                     "split_clip missing clipId");
+    expectParseError(wrap(R"({"op":"split_clip","args":{"clipId":5,"tick":960}})"),
+                     "split_clip clipId not string");
+    expectParseError(wrap(R"({"op":"split_clip","args":{"clipId":"c2"}})"),
+                     "split_clip missing tick");
+    expectParseError(wrap(R"({"op":"split_clip","args":{"clipId":"c2","tick":"960"}})"),
+                     "split_clip tick string");
+    expectParseError(wrap(R"({"op":"split_clip","args":{"clipId":"c2","tick":1.5}})"),
+                     "split_clip tick float");
+    expectParseError(wrap(R"({"op":"split_clip","args":{"clipId":"c2","tick":null}})"),
+                     "split_clip tick null");
+    expectParseError(wrap(R"({"op":"merge_clips","args":{"secondClipId":"c8"}})"),
+                     "merge_clips missing firstClipId");
+    expectParseError(wrap(R"({"op":"merge_clips","args":{"firstClipId":"c2"}})"),
+                     "merge_clips missing secondClipId");
+    expectParseError(wrap(R"({"op":"merge_clips","args":{"firstClipId":5,"secondClipId":"c8"}})"),
+                     "merge_clips firstClipId not string");
+    expectParseError(wrap(R"({"op":"merge_clips","args":{"firstClipId":"c2","secondClipId":5}})"),
+                     "merge_clips secondClipId not string");
+
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"split_clip","args":{"clipId":"c2"}})")) ==
+          "Command JSON: commands[0].args.tick is required");
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"split_clip","args":{"tick":960}})")) ==
+          "Command JSON: commands[0].args.clipId is required");
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"merge_clips","args":{"firstClipId":"c2"}})")) ==
+          "Command JSON: commands[0].args.secondClipId is required");
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"merge_clips","args":{"firstClipId":5,"secondClipId":"c8"}})")) ==
+          "Command JSON: commands[0].args.firstClipId must be a string");
+}
+
+TEST_CASE(commandJsonSplitMergeValuesAreValidatedByCore) {
+    const Project base = makeSplitMergeJsonProject();
+    expectCoreRejects(base, wrap(R"({"op":"split_clip","args":{"clipId":"c999","tick":960}})"),
+                      "clip 'c999' does not exist");
+    expectCoreRejects(base, wrap(R"({"op":"split_clip","args":{"clipId":"c2","tick":-1}})"),
+                      "tick out of range 0..0x0FFFFFFF");
+    expectCoreRejects(base, wrap(R"({"op":"split_clip","args":{"clipId":"c2","tick":268435456}})"),
+                      "tick out of range 0..0x0FFFFFFF");
+    expectCoreRejects(base, wrap(R"({"op":"split_clip","args":{"clipId":"c2","tick":0}})"),
+                      "split tick must be strictly inside clip 'c2'");
+    expectCoreRejects(base, wrap(R"({"op":"split_clip","args":{"clipId":"c2","tick":1920}})"),
+                      "split tick must be strictly inside clip 'c2'");
+    expectCoreRejects(base, wrap(R"({"op":"merge_clips","args":{"firstClipId":"c2","secondClipId":"c999"}})"),
+                      "clip 'c999' does not exist");
+    expectCoreRejects(base, wrap(R"({"op":"merge_clips","args":{"firstClipId":"c2","secondClipId":"c2"}})"),
+                      "clip 'c2' cannot be merged with itself");
+
+    // c2 ends at 1920, so merging with a clip starting elsewhere fails the adjacency check.
+    const std::string json = wrap(R"(
+        {"op":"split_clip","args":{"clipId":"c2","tick":960}},
+        {"op":"merge_clips","args":{"firstClipId":"c8","secondClipId":"c2"}}
+    )");
+    const CommandBatch batch = CommandJson::parse(json);
+    Editor editor(base);
+    std::string message;
+    try {
+        editor.executeBatch(batch.commands, batch.baseVersion);
+    } catch (const CommandError& error) {
+        message = error.what();
+    }
+    CHECK(message == "clip 'c2' must start at the end of clip 'c8'");
+    CHECK(editor.project() == base);
+    CHECK(editor.version() == 0U);
+}

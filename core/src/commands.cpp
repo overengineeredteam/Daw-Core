@@ -805,4 +805,118 @@ void apply(const QuantizeNotesCommand& command, Project& project, CommandResult&
     sortNotes(clip.notes);
 }
 
+void apply(const SplitClipCommand& command, Project& project, CommandResult& result) {
+    ClipLocation location = findClip(project, command.clipId);
+    Clip& clip = location.clip;
+    validateTimelineTick(command.tick);
+    const Tick tick = command.tick;
+    // The project is valid, so clip.startTick and the clip end are within 0..kMaxTick.
+    if (!(clip.startTick < tick && tick < clip.startTick + clip.lengthTicks)) {
+        throw CommandError("split tick must be strictly inside clip '" + command.clipId + "'");
+    }
+    // Sorting first makes the new right-half note IDs independent of the stored array order
+    // (docs/data-models.md 13.5).
+    sortNotes(clip.notes);
+
+    Clip right;
+    right.id = allocateId(project, IdKind::Clip);
+    right.startTick = tick;
+    right.lengthTicks = clip.startTick + clip.lengthTicks - tick;
+    result.createdIds.push_back(right.id);
+
+    std::vector<Note> leftNotes;
+    leftNotes.reserve(clip.notes.size());
+    std::size_t truncatedNotes = 0;
+    for (Note& note : clip.notes) {
+        const Tick absStart = clip.startTick + note.startTick;
+        const Tick absEnd = absStart + note.durationTicks;
+        // Check absStart first so zero-duration notes belong by their start tick.
+        if (absStart >= tick) {
+            note.startTick = absStart - tick;
+            right.notes.push_back(std::move(note));
+        } else if (absEnd <= tick) {
+            leftNotes.push_back(std::move(note));
+        } else {
+            Note rightHalf;
+            rightHalf.id = allocateId(project, IdKind::Note);
+            rightHalf.pitch = note.pitch;
+            rightHalf.velocity = note.velocity;
+            rightHalf.channel = note.channel;
+            rightHalf.startTick = 0;
+            rightHalf.durationTicks = absEnd - tick;
+            result.createdIds.push_back(rightHalf.id);
+            right.notes.push_back(std::move(rightHalf));
+            note.durationTicks = tick - absStart;
+            leftNotes.push_back(std::move(note));
+            ++truncatedNotes;
+        }
+    }
+    clip.notes = std::move(leftNotes);
+
+    std::vector<ControlEvent> leftEvents;
+    leftEvents.reserve(clip.controlEvents.size());
+    for (ControlEvent& event : clip.controlEvents) {
+        const Tick abs = clip.startTick + event.tick;
+        if (abs < tick) {
+            leftEvents.push_back(std::move(event));
+        } else {
+            event.tick = abs - tick;
+            right.controlEvents.push_back(std::move(event));
+        }
+    }
+    clip.controlEvents = std::move(leftEvents);
+
+    clip.lengthTicks = tick - clip.startTick;
+    sortNotes(clip.notes);
+    sortControlEvents(clip.controlEvents);
+    sortNotes(right.notes);
+    sortControlEvents(right.controlEvents);
+    result.affectedClips += 2;
+    // Crossing notes count twice: the truncated left note and the new right note.
+    result.affectedNotes += truncatedNotes + right.notes.size();
+    result.affectedControlEvents += right.controlEvents.size();
+    location.track.clips.push_back(std::move(right));
+    sortClips(location.track.clips);
+}
+
+void apply(const MergeClipsCommand& command, Project& project, CommandResult& result) {
+    ClipLocation firstLocation = findClip(project, command.firstClipId);
+    ClipLocation secondLocation = findClip(project, command.secondClipId);
+    if (command.firstClipId == command.secondClipId) {
+        throw CommandError("clip '" + command.firstClipId + "' cannot be merged with itself");
+    }
+    if (&firstLocation.track != &secondLocation.track) {
+        throw CommandError("clip '" + command.secondClipId + "' is not on the same track as '" +
+                           command.firstClipId + "'");
+    }
+    Clip& first = firstLocation.clip;
+    Clip& second = secondLocation.clip;
+    // Adjacency also implies first is before second and delta is non-negative.
+    if (first.startTick + first.lengthTicks != second.startTick) {
+        throw CommandError("clip '" + command.secondClipId +
+                           "' must start at the end of clip '" + command.firstClipId + "'");
+    }
+
+    const Tick delta = second.startTick - first.startTick;
+    const std::size_t secondNotes = second.notes.size();
+    const std::size_t secondEvents = second.controlEvents.size();
+    first.lengthTicks = first.lengthTicks + second.lengthTicks;
+    for (Note& note : second.notes) {
+        note.startTick += delta;
+        first.notes.push_back(std::move(note));
+    }
+    for (ControlEvent& event : second.controlEvents) {
+        event.tick += delta;
+        first.controlEvents.push_back(std::move(event));
+    }
+    result.affectedClips += 2;
+    result.affectedNotes += secondNotes;
+    result.affectedControlEvents += secondEvents;
+    sortNotes(first.notes);
+    sortControlEvents(first.controlEvents);
+
+    std::vector<Clip>& clips = firstLocation.track.clips;
+    std::erase_if(clips, [&](const Clip& clip) { return clip.id == command.secondClipId; });
+}
+
 }  // namespace daw::core

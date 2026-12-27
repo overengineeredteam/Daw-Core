@@ -1,6 +1,6 @@
 # 需求文档
 
-本文档按版本分节：v0.1.0（已发布）；v0.2.0（模型地基，已实现，2026-12-24 发布）；v0.3.0（离线引擎，已实现，2026-12-25 发布）；v0.4.0（实时播放，已实现，2026-12-25 发布）；v0.5.0（命令/查询入口完善，已实现，2026-12-26 发布）；v0.6.0（MIDI 语义补全，已实现，2026-12-27 发布）；v0.7.0（编辑增强，已实现，2026-12-27 发布）；v0.8.0（音频能力，设计草案，2026-12-28）。
+本文档按版本分节：v0.1.0（已发布）；v0.2.0（模型地基，已实现，2026-12-24 发布）；v0.3.0（离线引擎，已实现，2026-12-25 发布）；v0.4.0（实时播放，已实现，2026-12-25 发布）；v0.5.0（命令/查询入口完善，已实现，2026-12-26 发布）；v0.6.0（MIDI 语义补全，已实现，2026-12-27 发布）；v0.7.0（编辑增强，已实现，2026-12-27 发布）；v0.8.0（音频能力，设计已冻结，2026-12-28）。
 
 # v0.1.0：MIDI ↔ JSON 双向转换
 
@@ -1187,7 +1187,7 @@
 
 # 需求文档：音频能力（v0.8.0）
 
-- 状态：草案（2026-12-28 初稿，待评审确认后冻结；实现以此为准，变更需先改文档并说明原因）
+- 状态：已确认（2026-12-28 冻结；实现以此为准，变更需先改文档并说明原因）
 - 日期：2026-12-28
 - 设计依据：`docs/decisions/0007-audio-capability-decisions.md`、`docs/data-models.md` 第 14 节。
 
@@ -1203,13 +1203,13 @@
 
 - `core`：`ClipKind`（`midi`/`audio`）与 `Clip` 的 8 个新字段（`kind`、`sourceId`、`sourceOffsetTicks`、`gain`、`fadeInTicks`、`fadeOutTicks`、`loopEnabled`、`loopTicks`）；`AudioSource { id, path, sampleRate, channels, frameCount }`、`IdKind::AudioSource = 's'`、`Project.audioSources`；`validateProject` 校验（midi/audio 字段约束、源引用、循环组合、采样器源引用）；`sortProject` 不变（`audioSources` 保持数组顺序）。
 - `core`：新命令 `add_audio_source`、`remove_audio_source`、`add_audio_clip`、`set_audio_clip`、`set_clip_loop`（命令结构体、`apply` 重载、`EditCommand` 变体）；`CommandResult` 增加 `affectedAudioSources` 字段；既有命令对 audio clip 的拒绝规则（只允许移动/改名类操作，见 FR-2）。
-- `core`：`query::listAudioSources(project)`、`query::findAudioSource(project, sourceId)`；`ProjectSummary` 增加 `audioSources` 计数。
+- `core`：`query::listAudioSources(project)`、`query::findAudioSource(project, sourceId)`；`ProjectSummary` 在 `controlEvents` 之后增加 `std::size_t audioSources = 0;`（带默认值，既有位置式聚合初始化 `ProjectSummary{960, 0, 0, 0, 0}` 继续合法；不进 `QueryJson::summary`/`showLine`）。
 - `io`：`daw.project` version 4（顶层 `audioSources`、clip 新字段总是写出；`kind`/新字段可省略取默认）；v1/v2/v3 → v4 自动迁移；只写 v4；`kProjectVersion = 4`、`ProjectJson::kVersion = 4`；CLI 迁移提示 `note: migrated project from version <源版本> to version 4`。
 - `io`：新 `WavReader`（`WavData`、`WavParseError`、`parse`/`readFile`）读取 16-bit PCM 立体声 RIFF/WAVE。
 - `io`：命令 JSON 解析 5 个新 op（共 42 个）；`QueryJson::clip`/`track` 输出 clip 新字段，`QueryJson::audioSources` 与 `daw.query` 新查询 op `list_audio_sources`（共 10 个查询 op）；`QueryJson::summary` 不含 `audioSources` 计数（形状不变），`QueryJson::showLine` 不变。
 - `engine`：`AudioSourceBuffer`/`AudioSourceTable`；`RenderAudioSource`/`RenderAudioClip`；`RenderTrack.samplerSourceIndex`；`buildRenderSnapshot(const Project&, const AudioSourceTable&)` 重载；`buildRenderSnapshot(const Project&)` 保持兼容（无音频的工程行为不变，含音频的工程抛错）；MIDI clip 循环展开；`endTick` 纳入音频 clip；`Renderer` 消费音频 clip（源偏移、增益、淡入淡出、循环）与采样器 voice；总帧数纳入音频 clip；`prepare` 校验（源采样率、缓冲一致性）；`locate` 对音频无需恢复状态。
 - `cli`：`render`/`play`/`session` 通过 `WavReader` 读取工程引用的音频源（相对路径相对工程文件目录）并传给 `buildRenderSnapshot`；`audioSources` 加 `add_audio_source` 的 `path`/元数据由命令参数给出（CLI 不自动读 WAV 头）。
-- 测试：新增 `tests/core/audio_clip_test.cpp`、`tests/io/project_json_v4_test.cpp`、`tests/io/wav_reader_test.cpp`、`tests/engine/render_snapshot_audio_test.cpp`、`tests/engine/renderer_audio_test.cpp`；更新既有 schema/迁移/clip 文本断言；独立黑盒验收套件更新到 v0.8.0（FR-8）。
+- 测试：新增 `tests/core/audio_clip_test.cpp`、`tests/io/project_json_v4_test.cpp`、`tests/io/wav_reader_test.cpp`、`tests/engine/render_snapshot_audio_test.cpp`、`tests/engine/renderer_audio_test.cpp`；更新既有 schema/迁移/clip 文本断言（清单见 FR-6）；独立黑盒验收套件更新到 v0.8.0（见 FR-6 验收套件条目）。
 
 ### 不做（v0.8.0 非目标）
 
@@ -1228,7 +1228,7 @@
 ### FR-1 音频 clip、音频源模型与 `daw.project` v4
 
 - `core/include/daw/core/document.hpp`：
-  - `enum class ClipKind { Midi, Audio };`（JSON 字符串 `"midi"`/`"audio"`；`clipKindName(ClipKind)` / `parseClipKind(std::string_view)` 辅助函数，风格同 `controlEventTypeName`/`parseControlEventType`）。
+  - `enum class ClipKind { Midi, Audio };`；`clipKindName(ClipKind) -> std::string_view` 返回 `"midi"`/`"audio"`，`parseClipKind(std::string_view) -> std::optional<ClipKind>` 识别 `"midi"`/`"audio"`、其他输入返回 `std::nullopt`（与 `controlEventTypeName`/`parseControlEventType` 同形）。
   - `Clip` 在 `controlEvents` 之后追加字段：`ClipKind kind = ClipKind::Midi;`、`std::string sourceId;`、`Tick sourceOffsetTicks = 0;`、`double gain = 1.0;`、`Tick fadeInTicks = 0;`、`Tick fadeOutTicks = 0;`、`bool loopEnabled = false;`、`Tick loopTicks = 0;`（带默认值，既有 `Clip{id, startTick, lengthTicks, notes, controlEvents}` 聚合初始化继续合法）。
   - `struct AudioSource { std::string id; std::string path; int sampleRate = 48000; int channels = 2; std::uint64_t frameCount = 0; bool operator==(const AudioSource&) const = default; };`；`IdKind` 增加 `AudioSource = 's'`。
   - `Project` 在 `markers` 之后、`tracks` 之前增加 `std::vector<AudioSource> audioSources;`（保持数组顺序，不排序）。
@@ -1238,25 +1238,26 @@
   - audio clip：`sourceId` 非空（`audio clip sourceId must not be empty`）、必须引用存在的 `audioSources` ID（`audio clip source '<id>' does not exist`）；`notes` 为空（`audio clip must not contain notes`，路径 `/notes`）、`controlEvents` 为空（`audio clip must not contain control events`，路径 `/controlEvents`）；`gain` 有限（`audio clip gain must be finite`）且 `>= 0`（`audio clip gain must not be negative`）；`sourceOffsetTicks`/`fadeInTicks`/`fadeOutTicks` 在 `0..kMaxTick`（`<field> out of range`）。
   - 循环（两种 clip 共用）：`loopEnabled` 为 true 时 `loopTicks` 必须在 `1..kMaxTick`（`loopTicks < 1` 报 `clip loopTicks must be positive when loop is enabled`，`> kMaxTick` 报 `clip loopTicks out of range`）；`loopEnabled` 为 false 时 `loopTicks` 必须为 0（`clip loopTicks must be 0 when loop is disabled`）。
   - 采样器：`Track.instrument.id == "builtin.sampler"` 时 `instrument.preset` 必须引用存在的 `audioSources` ID（`sampler source '<preset>' does not exist`，路径 `/tracks/<ti>/instrument/preset`）。
-  - 校验顺序：在既有 `checkId`/`startTick`/`lengthTicks` 之后、`notes`/`controlEvents` 循环之前按上述顺序检查（具体顺序由实现固定并在测试中断言第一条错误）。
+  - 校验顺序（`Validator`）：`ppq`/`nextId` → `checkTimeline` → `checkMarkers` → `checkAudioSources`（在 markers 之后、tracks 之前，与 JSON 顺序一致）→ `checkTrack` 循环；clip 内在既有 `checkId`/`startTick`/`lengthTicks` 之后、`notes`/`controlEvents` 循环之前按上表顺序检查（循环字段顺序：范围 → `loopEnabled && loopTicks == 0` → `!loopEnabled && loopTicks != 0`；测试断言第一条错误）。
 - `daw.project` version 4：
   - 顶层字段顺序固定：`format`、`version`、`ppq`、`nextId`、`tempoMap`、`timeSignatures`、`keySignatures`、`markers`、`audioSources`、`tracks`。
   - `audioSources` 元素键序 `id`、`path`、`sampleRate`、`channels`、`frameCount`，单行写法 `{ "id": "s5", "path": "kick.wav", "sampleRate": 48000, "channels": 2, "frameCount": 4800 }`；空数组写作 `"audioSources": [\n  ],\n`。
   - clip 键序：`id`、`startTick`、`lengthTicks`、`notes`、`controlEvents`、`kind`、`sourceId`、`sourceOffsetTicks`、`gain`、`fadeInTicks`、`fadeOutTicks`、`loopEnabled`、`loopTicks`；每个 clip 总是写出全部 8 个新字段（midi 写 `"kind": "midi"`、`"sourceId": ""`、`"sourceOffsetTicks": 0`、`"gain": 1.0`、`"fadeInTicks": 0`、`"fadeOutTicks": 0`、`"loopEnabled": false`、`"loopTicks": 0`）；`gain` 用 `formatNumber` 写；`sourceId` 用 `quoteString` 写；`kind` 写 `"midi"` 或 `"audio"`；`loopEnabled` 写 `true`/`false`。8 个新键在 `controlEvents` 的值之后各占一行（10 空格缩进，与 `id`/`startTick`/`lengthTicks` 相同），`loopTicks` 为 clip 对象最后一个键（无尾逗号）：
     ```text
-              "controlEvents": [...],
-              "kind": "midi",
-              "sourceId": "",
-              "sourceOffsetTicks": 0,
-              "gain": 1.0,
-              "fadeInTicks": 0,
-              "fadeOutTicks": 0,
-              "loopEnabled": false,
-              "loopTicks": 0
-            }
+          "controlEvents": [...],
+          "kind": "midi",
+          "sourceId": "",
+          "sourceOffsetTicks": 0,
+          "gain": 1.0,
+          "fadeInTicks": 0,
+          "fadeOutTicks": 0,
+          "loopEnabled": false,
+          "loopTicks": 0
+        }
     ```
     （`controlEvents` 为 `[]` 时写作 `"controlEvents": [],`。）`tests/io/project_json_v4_test.cpp` 逐字符断言该段文本。
-  - 解析：`kind` 可省略（默认 `midi`）；`sourceId`/`sourceOffsetTicks`/`gain`/`fadeInTicks`/`fadeOutTicks`/`loopEnabled`/`loopTicks` 均可省略取默认值；给出时类型必须正确：`kind` 字符串且为 `"midi"`/`"audio"`（否则 `clips[i].kind must be "midi" or "audio"`）、`sourceId` 字符串、`sourceOffsetTicks`/`fadeInTicks`/`fadeOutTicks`/`loopTicks` 整数 tick（`must be an integer tick`/`is out of range`）、`gain` 有限数、`loopEnabled` 布尔。`notes`/`controlEvents` 仍必填数组。解析后 `validateProject` 校验（含引用关系）。
+  - 解析：`kind` 可省略（默认 `midi`）；`sourceId`/`sourceOffsetTicks`/`gain`/`fadeInTicks`/`fadeOutTicks`/`loopEnabled`/`loopTicks` 均可省略取默认值；给出时类型必须正确：`kind` 字符串且为 `"midi"`/`"audio"`（否则 `tracks[<ti>].clips[<ci>].kind must be "midi" or "audio"`，clip 解析错误上下文同既有 `tracks[<ti>].clips[<ci>].<field>`）、`sourceId` 字符串、`sourceOffsetTicks`/`fadeInTicks`/`fadeOutTicks`/`loopTicks` 整数 tick（`must be an integer tick`/`is out of range`）、`gain` 有限数（`must be a number`/`must be a finite number`）、`loopEnabled` 布尔（`must be a boolean`）。`notes`/`controlEvents` 仍必填数组。解析顺序：`ppq` → `nextId` → `parseTimeline` → `tracks`（含 clips）→ `markers` → `audioSources`，**全部读入后才调用一次 `validateProject`**（`parseV4` 必须在解析 `audioSources` 之后再校验，否则 audio clip 的源引用会误报不存在）；解析错误先于校验错误，第一条错误以 `Project JSON: <message>` 抛出。
+  - `audioSources` 解析错误上下文：`audioSources[<i>].id must be a string`、`audioSources[<i>].path must be a string`、`audioSources[<i>].sampleRate must be an integer`/`is out of range`、`audioSources[<i>].channels must be an integer`/`is out of range`、`audioSources[<i>].frameCount must be an integer`/`must not be negative`（复用 `requireUnsigned` 的既有消息）。
   - 加载器分支：`version == 4` 按 v4 解析；`version == 3` 按 v3 规则解析后补默认值（`kind = Midi`、音频字段默认、循环默认）、`audioSources` 为空，`sourceVersion = 3`；`version == 2`、`1` 按既有迁移链迁移到 v4，`sourceVersion = 2`/`1`；其他版本 `unsupported version N`；只写 v4。
   - `LoadResult::sourceVersion` 仍为读入 `version`（1..4）；`kProjectVersion = 4`、`ProjectJson::kVersion = 4`；CLI 迁移提示 `note: migrated project from version <源版本> to version 4`（v1/v2/v3 输入各提示对应源版本）。
   - 迁移不分配 ID、不改变 `nextId` 与已有顺序；`audioSources` 为空。
@@ -1278,20 +1279,20 @@
 |---|---|---|---|
 | `add_audio_source` | `{path, sampleRate, channels, frameCount}` | AudioSource（`s`） | path 空（`path must not be empty`）；sampleRate 不在 1..0x7FFFFFFF（`sampleRate out of range 1..0x7FFFFFFF`）；channels != 2（`channels must be 2`）；frameCount < 0（`frameCount must not be negative`） |
 | `remove_audio_source` | `{sourceId}` | — | 源不存在（`audio source '<id>' does not exist`）；仍被 audio clip 或采样器引用（`audio source '<id>' is in use`） |
-| `add_audio_clip` | `{trackId, startTick, lengthTicks, sourceId, sourceOffsetTicks?, gain?, fadeInTicks?, fadeOutTicks?, loopEnabled?, loopTicks?}`（可选项省略取默认：0、1.0、0、0、false、0） | Clip（`c`） | track 不存在；startTick 越界（`clip startTick must not be negative`/`clip startTick out of range`）；lengthTicks 负或 `startTick + lengthTicks > kMaxTick`（`clip lengthTicks must not be negative`/`clip startTick + lengthTicks exceeds 0x0FFFFFFF`）；sourceId 不存在（`audio clip source '<id>' does not exist`）；gain 非有限或负（`audio clip gain must be finite`/`audio clip gain must not be negative`）；fadeIn/fadeOut/sourceOffsetTicks 越界（`<field> out of range 0..0x0FFFFFFF`）；循环组合非法（`clip loopTicks must be positive when loop is enabled`/`clip loopTicks must be 0 when loop is disabled`）；`loopTicks` 越界（`clip loopTicks out of range 0..0x0FFFFFFF`） |
-| `set_audio_clip` | `{clipId, sourceId?, sourceOffsetTicks?, gain?, fadeInTicks?, fadeOutTicks?}`（给出要改的字段；都省略成功且内容不变） | — | clip 不存在（`clip '<id>' does not exist`）；clip 不是 audio（`clip '<id>' is not an audio clip`）；sourceId 不存在（`audio clip source '<id>' does not exist`）；gain/fade/offset 非法同上 |
-| `set_clip_loop` | `{clipId, loopEnabled, loopTicks}`（两种 clip 都可用；两个字段必填） | — | clip 不存在；`loopEnabled` true 且 `loopTicks` 不在 1..kMaxTick、或 false 且 `loopTicks != 0`（同上两条消息）；`loopTicks > kMaxTick`（`clip loopTicks out of range 0..0x0FFFFFFF`） |
+| `add_audio_clip` | `{trackId, startTick, lengthTicks, sourceId, sourceOffsetTicks?, gain?, fadeInTicks?, fadeOutTicks?, loopEnabled?, loopTicks?}`（可选项省略取默认：0、1.0、0、0、false、0） | Clip（`c`） | track 不存在（`track '<id>' does not exist`）；startTick 越界（`clip startTick must not be negative`/`clip startTick out of range`）；lengthTicks 负或 `startTick + lengthTicks > kMaxTick`（`clip lengthTicks must not be negative`/`clip startTick + lengthTicks exceeds 0x0FFFFFFF`）；sourceId 为空或不存在（`audio clip source '<id>' does not exist`，空串同样报 `audio clip source '' does not exist`）；gain 非有限或负（`audio clip gain must be finite`/`audio clip gain must not be negative`）；fadeIn/fadeOut/sourceOffsetTicks 越界（`<field> out of range 0..0x0FFFFFFF`）；`loopTicks` 越界（`clip loopTicks out of range 0..0x0FFFFFFF`）；循环组合非法（`clip loopTicks must be positive when loop is enabled`/`clip loopTicks must be 0 when loop is disabled`）。校验顺序同 FR-1 的 clip 顺序：startTick → lengthTicks → sourceId → gain → offset/fade → 循环范围 → 循环组合 |
+| `set_audio_clip` | `{clipId, sourceId?, sourceOffsetTicks?, gain?, fadeInTicks?, fadeOutTicks?}`（给出要改的字段；都省略成功且内容不变） | — | clip 不存在（`clip '<id>' does not exist`）；clip 不是 audio（`clip '<id>' is not an audio clip`）；sourceId 为空或不存在（`audio clip source '<id>' does not exist`）；gain/fade/offset 非法同上 |
+| `set_clip_loop` | `{clipId, loopEnabled, loopTicks}`（两种 clip 都可用；两个字段必填） | — | clip 不存在；`loopTicks > kMaxTick`（`clip loopTicks out of range 0..0x0FFFFFFF`）；`loopEnabled` true 且 `loopTicks` 不在 1..kMaxTick、或 false 且 `loopTicks != 0`（同上两条消息）；校验顺序：范围 → 组合 |
 
 - 计数字段：`add_audio_source`/`remove_audio_source` → `affectedAudioSources += 1`；`add_audio_clip` → `affectedClips += 1`、新 ID 进 `createdIds`、`sortClips`；`set_audio_clip`/`set_clip_loop` → `affectedClips += 1`（`set_audio_clip` 无字段也计 1）；失败不改变状态（Editor 事务回滚）。
 - 既有命令与 audio clip：
   - 允许作用于 audio clip：`move_clip`（只改 `startTick`；`startTick + lengthTicks <= kMaxTick` 仍校验）、`resize_clip`（只改 `lengthTicks`）、`remove_clip`（`affectedNotes`/`affectedControlEvents` 为 0，音符/控制事件计数不含 audio clip）、`remove_track`（计数同上）、`split_clip` 对 audio clip 报 `clip '<id>' is not a midi clip`、`merge_clips` 涉及 audio clip 报 `clip '<id>' is not a midi clip`。
-  - 拒绝（`clip '<id>' is not a midi clip`）：`add_notes`/`remove_notes`/`move_notes`/`set_note_velocity`/`set_note_duration`/`quantize_notes`（含 `noteIds` 省略）、`add_control_events`/`remove_control_events`/`set_control_event`、`split_clip`、`merge_clips`（first 或 second 为 audio）。
+  - 拒绝（`clip '<id>' is not a midi clip`）：`add_notes`/`remove_notes`/`move_notes`/`set_note_velocity`/`set_note_duration`/`quantize_notes`（含 `noteIds` 省略）、`add_control_events`/`remove_control_events`/`set_control_event`、`split_clip`、`merge_clips`（`merge_clips` 先查 `firstClipId` 再查 `secondClipId`，消息里的 `<id>` 是那个 audio clip 的 ID）。
   - 设置类命令（`add_notes`/`move_notes`/`set_note_*`/`remove_notes`/`add_control_events`/`set_control_event`/`remove_control_events`/`quantize_notes`）的拒绝在按 `clipId` 找到 clip 之后、校验其余参数之前（找到的 clip 是 audio 即报错）。
   - SMF 导出：`exportSmf` 跳过 audio clip，`ExportReport` 增加 `int skippedAudioClips = 0;`（`midi2json`/`json2midi` 对不含 audio clip 的工程输出不变；含 audio clip 的工程导出不报错，audio clip 不进 SMF）。
   - 拒绝（采样器）：`add_track`/`set_track_instrument` 在 `instrument.id == "builtin.sampler"` 且 `preset` 不是已存在 `audioSources` ID 时抛 `CommandError("sampler source '<id>' does not exist")`；其它 `instrument.id` 不在此层校验（仍由快照构建报未知 instrument）。
   - `remove_audio_source` 的引用检查：任一 audio clip 的 `sourceId` 或任一轨的 `instrument.preset`（`id == "builtin.sampler"`）引用该源时报 `audio source '<id>' is in use`。
-- 命令 JSON：`isKnownOp` 增加 5 个 op（共 42 个）；`add_audio_source` 需 `path` 字符串、`sampleRate` 整数、`channels` 整数、`frameCount` 非负整数；`remove_audio_source` 需 `sourceId` 字符串；`add_audio_clip` 需 `trackId` 字符串、`startTick`/`lengthTicks` 整数、`sourceId` 字符串，`sourceOffsetTicks`/`gain`/`fadeInTicks`/`fadeOutTicks`/`loopTicks` 可选（数字/整数）、`loopEnabled` 可选布尔；`set_audio_clip` 需 `clipId` 字符串，`sourceId` 可选字符串、其余可选数字/整数；`set_clip_loop` 需 `clipId` 字符串、`loopEnabled` 布尔、`loopTicks` 整数。未知 args 字段忽略。
-- 查询：`core::query::listAudioSources(project) -> std::vector<AudioSource>`（工程数组顺序拷贝）、`findAudioSource(project, sourceId) -> std::optional<AudioSource>`；`ProjectSummary.audioSources`（计数，不进 `QueryJson::summary`/`showLine`）；`QueryJson::clip` 与 `QueryJson::track`/`tracks` 中每个 clip 输出 8 个新字段（键序同 FR-1，紧凑 JSON：`"kind":"midi","sourceId":"","sourceOffsetTicks":0,"gain":1.0,"fadeInTicks":0,"fadeOutTicks":0,"loopEnabled":false,"loopTicks":0`）；`QueryJson::audioSources(lanes...)`（紧凑 JSON 数组，键序 `id`、`path`、`sampleRate`、`channels`、`frameCount`）与 `daw.query` op `list_audio_sources`（`args` 规则同既有 op；共 10 个查询 op）。
+- 命令 JSON：`isKnownOp` 增加 5 个 op（共 42 个）；`add_audio_source` 需 `path` 字符串、`sampleRate` 整数、`channels` 整数、`frameCount` 非负整数；`remove_audio_source` 需 `sourceId` 字符串；`add_audio_clip` 需 `trackId` 字符串、`startTick`/`lengthTicks` 整数、`sourceId` 字符串，可选 `sourceOffsetTicks`/`fadeInTicks`/`fadeOutTicks`/`loopTicks`（整数 tick）、`gain`（数字）、`loopEnabled`（布尔）；`set_audio_clip` 需 `clipId` 字符串，可选 `sourceId`（字符串）、`sourceOffsetTicks`/`fadeInTicks`/`fadeOutTicks`（整数 tick）、`gain`（数字）；`set_clip_loop` 需 `clipId` 字符串、`loopEnabled` 布尔、`loopTicks` 整数。未知 args 字段忽略。
+- 查询：`core::query::listAudioSources(project) -> std::vector<AudioSource>`（工程数组顺序拷贝）、`findAudioSource(project, sourceId) -> std::optional<AudioSource>`；`ProjectSummary.audioSources`（计数，不进 `QueryJson::summary`/`showLine`）；`QueryJson::clip` 与 `QueryJson::track`/`tracks` 中每个 clip 输出 8 个新字段（键序同 FR-1，紧凑 JSON：`"kind":"midi","sourceId":"","sourceOffsetTicks":0,"gain":1.0,"fadeInTicks":0,"fadeOutTicks":0,"loopEnabled":false,"loopTicks":0`）；`QueryJson::audioSources(items)`（紧凑 JSON 数组，键序 `id`、`path`、`sampleRate`、`channels`、`frameCount`）与 `daw.query` op `list_audio_sources`（`args` 省略或 `{}` 等价；`args` 存在但非对象报 `queries[i].args must be an object`；未知 args 字段忽略；共 10 个查询 op）。
 - CLI：新命令经 `edit`/`session batch` 自动可用；`show` 行不变；`session` 行协议与 `help` 不变。
 
 验收：
@@ -1316,26 +1317,26 @@
   - `using AudioSourceTable = std::map<std::string, AudioSourceBuffer>;`
   - `struct RenderAudioSource { std::string id; int sampleRate = 48000; std::size_t frameCount = 0; std::shared_ptr<const std::vector<float>> interleaved; bool operator==(const RenderAudioSource&) const = default; };`
   - `struct RenderAudioClip { core::Tick startTick = 0; core::Tick lengthTicks = 0; std::size_t trackIndex = 0; std::size_t sourceIndex = 0; core::Tick sourceOffsetTicks = 0; double gain = 1.0; core::Tick fadeInTicks = 0; core::Tick fadeOutTicks = 0; bool loopEnabled = false; core::Tick loopTicks = 0; bool operator==(const RenderAudioClip&) const = default; };`
-  - `RenderTrack` 增加 `int samplerSourceIndex = -1;`（`-1` 非采样器；否则为 `audioSources` 下标；`operator==` 仍为 default）。
+  - `RenderTrack` 在末尾追加 `int samplerSourceIndex = -1;`（`-1` 非采样器；否则为 `audioSources` 下标；`operator==` 仍为 default；`RenderTrack{}` 与既有聚合初始化继续合法）。
   - `RenderSnapshot` 增加 `std::vector<RenderAudioSource> audioSources;`（只含被引用源，按 ID 字典序升序）与 `std::vector<RenderAudioClip> audioClips;`（按 `tracks` 顺序 → 每轨 `clips` 规范顺序）。
   - `RenderSnapshot buildRenderSnapshot(const core::Project& project, const AudioSourceTable& audio);`；既有 `buildRenderSnapshot(const core::Project& project)` 行为：工程不含 audio clip 且不含 `builtin.sampler` 轨道时与 v0.7.0 完全一致（`audioSources`/`audioClips` 为空、所有 `samplerSourceIndex == -1`）；工程含 audio clip 或 `builtin.sampler` 轨道时抛 `std::invalid_argument("render snapshot: audio data is required for '<sourceId>'")`（取第一个被引用源，按 tracks → clips 顺序查找）。
   - 带数据表的重载校验：每个被引用源（audio clip 的 `sourceId`、sampler 轨道 `instrument.preset`）在表中存在（缺报 `render snapshot: audio data is missing for '<sourceId>'`）；`buffer.sampleRate == source.sampleRate`、`buffer.frameCount == source.frameCount`、`buffer.interleaved != nullptr` 且 `size() == frameCount × 2`（不符报 `render snapshot: audio data for '<sourceId>' does not match the project`）；`source.sampleRate` 在 1..0x7FFFFFFF 且 `source.channels == 2`（报 `render snapshot: audio source '<id>' has invalid sample rate` / `render snapshot: audio source '<id>' channels must be 2`）；audio clip 的 `sourceId` 不存在的报错与 `validateProject` 一致。
-  - `RenderSnapshot.endTick` 修订（v0.8.0 起）：进入 `events` 的事件与 `audioClips` 中 `lengthTicks > 0` 的 clip 的 `startTick + lengthTicks` 两者的最大值；都没有时 0。零长度音频 clip 不影响 `endTick`。
-  - `RenderSnapshot`/`RenderTrack`/`RenderAudioSource`/`RenderAudioClip` 的 `operator==` 仅在有需要时提供（`shared_ptr` 比较按指针地址或内容由实现决定；测试用字段逐一断言，不依赖整结构相等）。
+  - `RenderSnapshot.endTick` 修订（v0.8.0 起）：进入 `events` 的事件与 `audioClips` 中 `lengthTicks > 0` 的 clip 的 `startTick + lengthTicks` 两者的最大值；都没有时 0。零长度音频 clip 不影响 `endTick`。`ClickTrack::prepare` 用 `endTick` 决定拍点范围（v0.4 FR-6），因此纯音频工程开启节拍器时 click 范围延伸到最后一个音频 clip 末端；`totalFrames` 不受 `endTick` 影响。
+  - `RenderAudioSource`/`RenderAudioClip` 提供默认 `operator==`（`RenderAudioSource` 的 `shared_ptr` 按存储指针比较；测试用字段逐一断言，不依赖整结构相等）；`RenderSnapshot`/`RenderTrack` 不提供 `operator==`。`engine/include/daw/engine/render_snapshot.hpp` 增加 `#include <map>` 与 `<memory>`。
 - `Renderer` 音频播放（`engine/src/renderer.cpp`）：
   - 时间换算口径（FR-3 与 14.3）：`framesForTick(值)` 取「从 tick 0 起经过 `值` 个 tick 的帧数」；`startFrame = framesForTick(startTick)`、`endFrame = framesForTick(startTick + lengthTicks)`（clip 窗口绝对位置）；`sourceOffsetFrame = framesForTick(sourceOffsetTicks)`、`fadeInFrames = framesForTick(fadeInTicks)`、`fadeOutFrames = framesForTick(fadeOutTicks)`、`loopFrames = framesForTick(loopTicks)`。
-  - `prepare` 校验（失败保留旧的 prepared 状态）：`audioClips` 的 `trackIndex < tracks.size()`、`sourceIndex < audioSources.size()`、源 `sampleRate == config.sampleRate`（否则 `std::invalid_argument("RenderSnapshot: audio source '<id>' sample rate must match the render sample rate")`）；`interleaved` 非空且 `size() == frameCount × 2`（否则 `RenderSnapshot: audio source '<id>' data size mismatch`）；`samplerSourceIndex >= -1 && < audioSources.size()`（越界 `RenderSnapshot: sampler source index out of range`）；`gain` 有限且非负；`startTick`/`lengthTicks`/`sourceOffsetTicks`/`fadeInTicks`/`fadeOutTicks`/`loopTicks` 非负。
-  - 音频 clip 每采样点（在 `renderBlock` 中按绝对样本位置 `s` 求值）：`t = s − startFrame`；若 `t < 0 || t >= endFrame − startFrame` 不贡献；否则 `L = endFrame − startFrame`、`srcPos = sourceOffsetFrame + (loopEnabled && loopFrames > 0 ? t % loopFrames : t)`；`srcPos >= frameCount` 时贡献 0，否则左 = `interleaved[2 × srcPos]`、右 = `interleaved[2 × srcPos + 1]`（**不插值**：`srcPos` 为整数）；乘 `gain × fadeIn(t) × fadeOut(t)`，其中淡入因子 `fadeInFrames == 0 || t >= fadeInFrames ? 1.0 : double(t) / fadeInFrames`，淡出因子 `fadeOutFrames == 0 || L − 1 − t >= fadeOutFrames ? 1.0 : double(L − t) / fadeOutFrames`（两段重叠时相乘）；结果左乘 `trackLeft_`、右乘 `trackRight_` 加入轨道的 `trackLeft_`/`trackRight_` 累加器；**不乘 `channelGain_`**。`audible == false` 时贡献 0（仍参与总帧数与 `endTick`）。
+  - `prepare` 校验（失败保留旧的 prepared 状态）：`audioClips` 的 `trackIndex < tracks.size()`（`RenderSnapshot: audio clip track index out of range`）、`sourceIndex < audioSources.size()`（`RenderSnapshot: audio clip source index out of range`）、源 `sampleRate == config.sampleRate`（`std::invalid_argument("RenderSnapshot: audio source '<id>' sample rate must match the render sample rate")`）；`interleaved` 非空且 `size() == frameCount × 2`（`RenderSnapshot: audio source '<id>' data size mismatch`）；`samplerSourceIndex >= -1 && < audioSources.size()`（越界 `RenderSnapshot: sampler source index out of range`）；`gain` 有限且非负（`RenderSnapshot: audio clip gain out of range`）；`startTick`/`lengthTicks`/`sourceOffsetTicks`/`fadeInTicks`/`fadeOutTicks`/`loopTicks` 非负（`RenderSnapshot: audio clip field out of range`）且 `startTick + lengthTicks` 不溢出 `int64`（`RenderSnapshot: audio clip field out of range`）；手构快照 `loopEnabled && loopTicks == 0` 合法并按非循环播放（`loopFrames = 0`）。
+  - 音频 clip 每采样点（在 `renderBlock` 中按绝对样本位置 `s` 求值）：`t = s − startFrame`；若 `t < 0 || t >= endFrame − startFrame` 不贡献；否则 `L = endFrame − startFrame`、`srcPos = sourceOffsetFrame + (loopEnabled && loopFrames > 0 ? t % loopFrames : t)`；`srcPos >= frameCount` 时贡献 0，否则左 = `interleaved[2 × srcPos]`、右 = `interleaved[2 × srcPos + 1]`（**不插值**：`srcPos` 为整数）；乘 `gain × fadeIn(t) × fadeOut(t)`，其中淡入因子 `fadeInFrames == 0 || t >= fadeInFrames ? 1.0 : double(t) / fadeInFrames`，淡出因子 `fadeOutFrames == 0 || L − 1 − t >= fadeOutFrames ? 1.0 : double(L − t) / fadeOutFrames`（`L − 1 − t < fadeOutFrames` 蕴含 `L − t <= fadeOutFrames`，所以淡出因子在 `[0, 1]` 内，不会大于 1；两段重叠时相乘）；结果左乘 `trackLeft_`、右乘 `trackRight_` 加入轨道的 `trackLeft_`/`trackRight_` 累加器；**不乘 `channelGain_`**。`audible == false` 时贡献 0（仍参与总帧数与 `endTick`）。
   - 采样器（`Track.instrument.id == "builtin.sampler"`，`samplerSourceIndex >= 0`）：`NoteOn` 占用 `Voice` 池空闲槽（满则 `ignoredNoteOns_ += 1`），初始化 `position = 0.0`、`step = 2^((pitch − 60) / 12)`；每采样点：`i = floor(position)`，`frameCount == 0 || i >= frameCount` → voice 失活、输出 0；否则 `j = min(i + 1, frameCount − 1)`、`frac = position − i`，`left = buf[2i] + (buf[2j] − buf[2i]) × frac`、`right = buf[2i + 1] + (buf[2j + 1] − buf[2i + 1]) × frac`，各乘 `amplitude = velocity / 127 × 0.1`，再乘 `trackMix.left/right × channelGain_[channel]` 加入轨道累加器；`position += step × bendRatio_[channel]`（每采样点推进，Pitch Bend 生效）；无 ADSR、无低通；`NoteOff` 直接失活（踏板按下时 `sustained` 标记、抬起时失活）；`totalFrames` 的 `hasRelease`/`lastRelease` 规则对采样器轨道同样生效（`releaseSamples = 0`）。
   - 混音顺序：每采样点 ① 事件（合成器与采样器）→ ② 通道增益平滑 → ③ 轨道当前增益 → ④ `voices_` 池下标升序（合成器与采样器各按池槽顺序）→ ⑤ `audioClips_` 按快照顺序 → ⑥ 轨道按 `trackIndex` 升序求和写出。输出不 clamp（同 v0.3.0）。
   - 总帧数：既有 `hasRelease`/`lastRelease` 结果与「所有 `lengthTicks > 0` 的 audio clip 的 `endFrame`」取最大值；两者都没有时 0。音频 clip 不计踏板/释放；muted/solo 排除的轨道仍参与。
   - `locate(frame)`：清 voice、恢复通道状态同 v0.7.0；音频 clip 无状态（从绝对位置求值）；`locate` 后重放与离线切片逐样本一致（音频部分）。
-  - `prepare` 之后 `renderBlock` 不分配、不加锁、不做 I/O；`audioClips_` 与音频缓冲在 `prepare` 中整理为固定结构（缓冲由快照共享只读）。
+  - `prepare` 之后 `renderBlock` 不分配、不加锁、不做 I/O；`audioClips_` 与音频缓冲在 `prepare` 中整理为固定结构；音频缓冲的指针只指向快照中 `audioSources[].interleaved` 的只读内容（由快照持有 `shared_ptr`，快照必须先于 `Renderer` 存活——与既有 `Renderer` 的「快照必须比 renderer 活得久」约定一致，`RenderProgram` 的成员顺序保证这一点）。
   - 实时与离线一致：`PlaybackSession`（`RenderProgram`）使用同一 `Renderer`；无循环/节拍器/定位时流式与 `renderOffline` 逐样本一致（含音频 clip 与采样器）。
 
 验收：
-- MIDI 循环：clip `[0, 1920)`、`loopTicks 480`、音符 `n`（相对 0，时长 200）→ 4 个副本（tick 0/480/960/1440），每个终点 `tick + 200`；音符时长 500 → 终点截到 `480/960/1440/1920`（前三个截到周期末，最后一个截到窗口末）；相对 tick 500（>= loopTicks）不播放；`lengthTicks` 不是 `loopTicks` 整数倍时最后一个副本截到窗口末；控制事件同理按周期重复；`noteInstance` 按 k 升序 → 音符规范顺序；非循环 clip 输出与 v0.7.0 逐字节一致；`loopEnabled` false 但 `loopTicks` 非 0 的工程构建快照抛 `std::invalid_argument`（防御）。
-- 音频 clip：单 clip（源 4 帧 [1,2,3,4] 单声道口径的立体声对）、`startTick 0`、`lengthTicks` 覆盖 4 帧 → 输出逐样本等于源帧 × 轨道增益（左/右）；`sourceOffsetTicks` 跳过源帧；`gain` 缩放；淡入/淡出逐帧按公式；循环 `loopTicks` 回绕源位置；`srcPos >= frameCount` 输出 0；`lengthTicks == 0` 不贡献、不影响 `endTick`/总帧数；多 clip 同轨按累加；muted/solo 排除；不乘通道增益（同通道 CC7 不影响音频 clip）；`locate` 后与切片一致；block size 32/64/512 逐样本一致；两次渲染逐字节一致；`prepare` 校验（采样率不符、数据大小不符、越界、负值）；失败保留旧状态。
+- MIDI 循环：clip `[0, 1920)`、`loopTicks 480`、音符 `n`（相对 0，时长 200）→ 4 个副本（tick 0/480/960/1440），每个终点 `tick + 200`；音符时长 500 → 终点截到 `480/960/1440/1920`（前三个截到周期末，最后一个截到窗口末）；相对 tick 500（>= loopTicks）不播放；`lengthTicks` 不是 `loopTicks` 整数倍时最后一个副本截到窗口末；控制事件同理按周期重复；`noteInstance` 按 k 升序 → 音符规范顺序；非循环 clip 输出与 v0.7.0 逐字节一致；未校验工程的循环字段防御规则：`loopEnabled == true && loopTicks <= 0` 或 `loopEnabled == false && loopTicks != 0` 都按非循环（`loopEnabled == false`）展开、`buildRenderSnapshot` 不抛错（校验由 `validateProject` 负责）。
+- 音频 clip：单 clip（源 4 帧，交错缓冲 `[1,1, 2,2, 3,3, 4,4]`，左右声道相同）、`startTick 0`、`lengthTicks` 覆盖 4 帧 → 输出逐样本等于源帧 × 轨道增益（左/右）；`sourceOffsetTicks` 跳过源帧；`gain` 缩放；淡入/淡出逐帧按公式（含 `fadeOutFrames > L` 时淡出因子在窗口内从 `L/fadeOutFrames` 递减、最大不超过 1；含 `fadeInFrames + fadeOutFrames > L` 的重叠相乘；含 `L − 1 − t < fadeOutFrames` 时淡出因子公式的逐帧值）；循环 `loopTicks` 回绕源位置；`srcPos >= frameCount` 输出 0；`lengthTicks == 0` 不贡献、不影响 `endTick`/总帧数；多 clip 同轨按累加；muted/solo 排除；不乘通道增益（同通道 CC7 不影响音频 clip）；`locate` 后与切片一致；block size 32/64/512 逐样本一致；两次渲染逐字节一致；`prepare` 校验（采样率不符、数据大小不符、越界、负值）；失败保留旧状态。
 - 采样器：根音 60 1:1 回放（输出 = 源帧 × amplitude × 轨道/通道增益）；pitch 72 步长 2（隔帧取，插值）；pitch 48 步长 0.5（`frac 0.5` 插值）；pitch bend 影响步长；`NoteOff` 立即失活；`srcPos` 超出 `frameCount` 失活；无 ADSR/无低通；64 voice 共享池；`totalFrames` 规则；block size 与确定性。
 - 混合：MIDI 合成器 + 采样器 + 音频 clip 同轨/跨轨同时渲染按混音顺序叠加，与手算一致；无音频工程输出与 v0.7.0 逐字节一致。
 - `buildRenderSnapshot(project)`（无表）对含音频的工程抛 `render snapshot: audio data is required for '<id>'`；带表重载校验缺源/数据不匹配/采样率非法。
@@ -1353,18 +1354,18 @@
 - 验收：
   - `WavWriter::serialize` 写出的 PCM（含 0 帧、满幅 ±1、多帧）→ `WavReader::parse`：`sampleRate`/`channels`/`frameCount` 正确、解码值手算一致（`32767 → 1.0`、`-32767 → -1.0`、`0 → 0`、`16384 → 16384/32767`）；再 `WavWriter::serialize` 与原字节逐字节相等。
   - 跳过未知块（在 `fmt ` 前后各插一个未知块，含奇数 size 的填充字节）成功。
-  - 错误：非 RIFF、非 WAVE、短文件、缺 `fmt `、缺 `data`、`data` 在 `fmt ` 前、`audioFormat` 非 1、位深 8/24、单声道、`sampleRate` 0、`data` 长度非 4 倍数、截断块 → `WavParseError` 且 `what()` 以 `WAV: ` 开头并含对应消息。
+  - 错误（消息列表与检查顺序以 `docs/data-models.md` 14.4 为准）：非 RIFF/WAVE 或少于 12 字节（`not a RIFF/WAVE file`）、缺 `fmt `（`missing fmt chunk`）、缺 `data`（`missing data chunk`）、`data` 在 `fmt ` 前（`data chunk before fmt chunk`）、`fmt ` size 小于 16（`fmt chunk too small`）、`audioFormat` 非 1（`unsupported audio format`）、位深 8/24（`bitsPerSample must be 16`）、单声道（`channels must be 2`）、`sampleRate` 0（`sampleRate must be positive`）、`data` 长度非 4 倍数（`data chunk length is not a multiple of the frame size`）、块头/数据超出文件（`truncated chunk`）→ `WavParseError` 且 `what()` 以 `WAV: ` 开头并含对应消息。
   - `readFile` 读临时文件与不存在路径（`WAV: cannot open file: <path>`）。
   - 性能：1 秒 48kHz 立体声（192000 字节）解析 < 50ms（计时打印，宽松上界）。
 
 ### FR-5 CLI 接线
 
 - `render`（`render <project.json> <out.wav>`）：读取工程后，对 `Project.audioSources` 每一项用 `WavReader::readFile` 读取（相对路径 `path` 相对于**工程文件所在目录**解析，绝对路径直接使用），按源 ID 构造 `AudioSourceTable` 传给 `buildRenderSnapshot(project, table)`；WAV 的 `sampleRate`/`frameCount` 与 `AudioSource` 记录的 `sampleRate`/`frameCount` 不符时 `buildRenderSnapshot` 抛 `render snapshot: audio data for '<id>' does not match the project`（CLI 输出 `error: ...` 退出 1）；读取失败 `error: WAV: ...` 退出 1；不再引用任何源的源不读（`buildRenderSnapshot` 会忽略）。无 `audioSources` 的工程行为不变（不读文件）。
-- `play` 与 `session` 的 `play`/播放中快照更新（`refreshSnapshot`）：同样构造 `AudioSourceTable` 后调用 `buildRenderSnapshot(project, table)`。
+- `play` 与 `session` 的 `play`/播放中快照更新（`refreshSnapshot`）：同样构造 `AudioSourceTable` 后调用 `buildRenderSnapshot(project, table)`；`play` 成功时与 `render` 相同规则解析相对路径（`play` 有工程路径）；`session` 的相对路径**相对于进程当前工作目录**解析（`runSession(Editor&, ...)` 不接收工程路径，会话层不改变这一事实；绝对路径直接使用）；`refreshSnapshot` 失败时仍输出 `error: snapshot: <message>`（既有行为，消息内保留 `WAV: ` 前缀的原文）。
 - 新增 CLI 命令入口不新增（`add_audio_source` 经 `edit`/`session batch`）。
 - 验收：
-  - 写一个 WAV（`WavWriter::save`，例如 4 帧常数样本），在工程 JSON 的 `audioSources` 以相对文件名引用，`render` 输出该源（`frames=` 与 WAV 样本按 FR-3 断言）；`play`/`session play` 在 FakeDevice 下测试路径可用（音频数据被读入并能 `playing: frames=`）。
-  - 源文件缺失：`render`/`play` 退出 1，stderr 含 `error: WAV:` 或 `cannot open file`；源元数据不匹配：退出 1，stderr 含 `does not match the project`。
+  - 写一个 WAV（`WavWriter::save`，例如 4 帧常数样本），在工程 JSON 的 `audioSources` 以相对文件名引用，`render` 输出该源（`frames=` 与 WAV 样本按 FR-3 断言）；`play`/`session play` 在 FakeDevice 下测试路径可用（音频数据被读入并能 `playing: frames=`；`session` 测试用绝对路径或把进程工作目录设到 WAV 所在目录）。
+  - 源文件缺失：`render`/`play` 退出 1，stderr 含 `error: WAV: cannot open file:`；源元数据不匹配：退出 1，stderr 含 `does not match the project`；`session play` 失败输出 `error: WAV: cannot open file:`（不置 `active`）；播放中 `batch` 触发 `refreshSnapshot` 读源失败输出 `error: snapshot: WAV: ...`（不更新快照）。
   - 无音频源的工程：`render` 输出与 v0.7.0 相同。
 
 ### FR-6 兼容性与既有测试更新
@@ -1380,9 +1381,10 @@
 ` 的断言；`projectV3WritesDataModelExampleText`/`projectV3RoundTrips*` 的期望文本在 `markers` 与 `tracks` 之间加空 `audioSources`；`projectRejectsUnsupportedAndMalformedVersions` 里 `version: 4` 改为未知版本 `version: 5`（`version: 0` 不变）；v2/v1 分支用例的 `"version": 3,` 改 `"version": 4,`；原本以 `version: 3` 为输入的用例改作 v3→v4 迁移（`sourceVersion == 3`、输出 v4），或与 `tests/io/project_json_v4_test.cpp` 的新迁移用例合并；`tests/io/project_json_v4_test.cpp` 必须覆盖 v3→v4（见上）。
   3. `tests/io/roundtrip_test.cpp`：`"version": 3,` 断言改 4。
   4. `tests/io/roundtrip_migration_test.cpp`：断言文本随 `serialize` 变（无硬编码版本号，仅 `sourceVersion == 1` 不变）。
-  5. `tests/io/query_json_test.cpp`：`QueryJson::track`/`clip`/`tracks` 的逐字符期望字符串在每个 clip 的 `controlEvents` 后加 8 个新字段（`"kind":"midi","sourceId":"","sourceOffsetTicks":0,"gain":1.0,"fadeInTicks":0,"fadeOutTicks":0,"loopEnabled":false,"loopTicks":0`，在 `"lengthTicks":...` 之后、`"notes"` 之前）；`list_tracks`/`get_track`/`get_clip` 相关期望同；`queryJsonEmptyContainers` 的 `track` 期望串同步。
-  6. `tests/cli_test.cpp`：`kMigrationNotice` 改 `to version 4`；所有硬编码 `from version 1 to version 3`/`from version 2 to version 3` 改 `to version 4`；`"version": 3,` 文本断言（`midi2json`、`v2Text`、`saved`、`firstText`）改 `"version": 4,`；`kQueryClipC2Json`/`kQueryClipC10Json`/`kAllEightQueryOutput` 的 clip 期望在 `lengthTicks` 后、`notes` 前加 8 个新字段；`kMigrationNotice` 的精确比较自动更新。
-  7. `tests/acceptance/acceptance_test.cpp`：`kCanonicalV2`/`kEmptyV2`/`kBaseV2`/`kMigrationV3`/`kMarkersV3` 与 `v2Project`/`v2Clip` helper 改 `version: 4`、`markers` 后加空 `"audioSources": [\n  ],\n`、每个 clip 加 8 个新字段（文本夹具与 `v2Clip` helper 都要改；`topKeys` 列表在 `"markers"` 与 `"tracks"` 之间加 `"audioSources"` 共 10 项）；`value("version", -1), 3` 的断言改 4；迁移提示 `to version 3` 改 `to version 4`；未知版本 `version: 4` 改 5（`v0.7.0 version 4` 用例、`unknown version 4`、`unsupported version 4` 用例、`render` 的 `project["version"] = 4` 等）；`v2Doc["version"] = 2` 保持不变；`all31` 保持 31 op；`FR-3 shape` 的 clip 键列表加 8 个新字段（顺序断言）。
+  5. `tests/io/query_json_test.cpp`：`QueryJson::track`/`clip`/`tracks` 的逐字符期望字符串在每个 clip 的 `controlEvents` 之后加 8 个新字段（`"kind":"midi","sourceId":"","sourceOffsetTicks":0,"gain":1.0,"fadeInTicks":0,"fadeOutTicks":0,"loopEnabled":false,"loopTicks":0`，即 `"controlEvents":[...]` 之后、`}` 之前）；`list_tracks`/`get_track`/`get_clip` 相关期望同；`queryJsonEmptyContainers` 的 `track` 期望串同步。
+  6. `tests/io/command_json_test.cpp`：`queryJsonShowLineAndStructuredResults` 中 `QueryJson::track(...)`/`QueryJson::clip(...)` 的逐字符期望串同第 5 条在 `controlEvents` 之后加 8 个新字段；`ProjectSummary{960, 0, 0, 0, 0}` 位置式聚合初始化因 `audioSources` 在末尾带默认值继续合法。
+  7. `tests/cli_test.cpp`：`kMigrationNotice` 改 `to version 4`；所有硬编码 `from version 1 to version 3`/`from version 2 to version 3` 改 `to version 4`；`"version": 3,` 文本断言（`midi2json`、`v2Text`、`saved`、`firstText`）改 `"version": 4,`；`kQueryClipC2Json`/`kQueryClipC10Json`/`kAllEightQueryOutput` 的 clip 期望在 `controlEvents` 之后加 8 个新字段；`kMigrationNotice` 的精确比较自动更新。
+  8. `tests/acceptance/acceptance_test.cpp`：`kCanonicalV2`/`kEmptyV2`/`kBaseV2`/`kMigrationV3`/`kMarkersV3` 与 `v2Project`/`v2Clip` helper 改 `version: 4`、`markers` 后加空 `"audioSources": [\n  ],\n`、每个 clip 在 `controlEvents` 之后加 8 个新字段（文本夹具与 `v2Clip` helper 都要改；`topKeys` 列表在 `"markers"` 与 `"tracks"` 之间加 `"audioSources"` 共 10 项）；`value("version", -1), 3` 的断言改 4；迁移提示 `to version 3` 改 `to version 4`；未知版本 `version: 4` 改 5（`v0.7.0 version 4` 用例、`unknown version 4`、`unsupported version 4` 用例、`render` 的 `project["version"] = 4` 等）；`v2Doc["version"] = 2` 保持不变；`all31` 保持 31 op；`FR-3 shape` 的 clip 键列表加 8 个新字段（顺序断言）；`testV07ListMarkersQueryOp` 的 9-op 查询逐字符期望输出（含 3 个 clip 的 `list_tracks`/`get_track`/`get_clip`）在每个 clip 的 `controlEvents` 之后加 8 个新字段。
 - 新增测试：
   - `tests/core/audio_clip_test.cpp`：`ClipKind`/`AudioSource` 模型、`s` 前缀 ID、`validateProject` 全部新错误（逐条断言消息与路径）、`sortProject` 不改变 `audioSources` 顺序、`add_audio_source`/`remove_audio_source`/`add_audio_clip`/`set_audio_clip`/`set_clip_loop`（含 undo/redo、计数、createdIds、错误、批量回滚、被引用源的删除拒绝）、既有命令对 audio clip 的允许/拒绝、`listAudioSources`/`findAudioSource`、1000 audio clip 的 `validateProject` 与序列化计时（100ms 上界，打印）。
   - `tests/io/project_json_v4_test.cpp`：v4 往返与文本（clip 键序、8 字段、`audioSources` 键序与空写法）、省略与未知字段、v3→v4/v2→v4/v1→v4 迁移（`sourceVersion` 3/2/1、默认值、空 `audioSources`）、v4 拒绝（FR-1 列表逐条 `ProjectJsonError` 完整消息含路径）、版本 0/5/非整数/缺失、`audioSources` 与 clip 新字段的类型错、1000 clip 序列化计时。

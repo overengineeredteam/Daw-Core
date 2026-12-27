@@ -1,6 +1,6 @@
 # 数据模型说明
 
-- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 冻结；已实现并发布 v0.5.0）；第 12 节为 v0.6.0 MIDI 语义补全模型（2026-12-26 冻结；已实现并发布 v0.6.0）；第 13 节为 v0.7.0 编辑增强模型（2026-12-27 冻结；已实现并发布 v0.7.0）；第 14 节为 v0.8.0 音频能力模型（2026-12-28 草案）
+- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 冻结；已实现并发布 v0.5.0）；第 12 节为 v0.6.0 MIDI 语义补全模型（2026-12-26 冻结；已实现并发布 v0.6.0）；第 13 节为 v0.7.0 编辑增强模型（2026-12-27 冻结；已实现并发布 v0.7.0）；第 14 节为 v0.8.0 音频能力模型（2026-12-28 冻结）
 - 日期：2026-12-22（第 9 节 2026-12-24；第 10 节 2026-12-25；第 11 节 2026-12-26；第 12 节 2026-12-26；第 13 节 2026-12-27；第 14 节 2026-12-28）
 - 说明：v0.2.0 的模型与 JSON 见第 8 节；v0.3.0 离线引擎的模型见第 9 节；v0.4.0 实时播放的模型见第 10 节；v0.5.0 命令/查询入口的请求/响应模型见第 11 节；v0.8.0 音频能力的模型见第 14 节；第 2、3 节保留为 v0.1.0 的历史格式（`version 1`），并可由 8.5 节迁移。
 
@@ -1654,7 +1654,7 @@ stdout（12 行，按输入逐条对应）：
 
 ---
 
-## 14. v0.8.0：音频能力数据模型（2026-12-28 草案）
+## 14. v0.8.0：音频能力数据模型（2026-12-28 冻结）
 
 本节描述 v0.8.0「音频能力」对权威文档模型与引擎模型的增量：`Clip` 增加种类与音频字段、工程级 `audioSources` 表、`daw.project` schema v4、`io::WavReader`、MIDI clip 循环在 `RenderSnapshot` 的展开、`Renderer` 的音频 clip 与采样器回放。第 8 节的 `Project`/`Track`/`Clip`/`Note`/`ControlEvent`、第 9–12 节的引擎模型与第 13 节的 marker/v3 模型是输入与渲染核心；第 11 节的查询/命令入口模型按本节增量扩展（`CommandResult.affectedAudioSources`、`daw.query` 加 `list_audio_sources`，见 14.1/14.2 与 `docs/requirements.md` v0.8.0 FR-2）。流式磁盘读取与时间拉伸/变调不在本版本（ADR-0007 决策 1）。
 
@@ -1665,7 +1665,7 @@ stdout（12 行，按输入逐条对应）：
 | 8.1 结构图 / 8.3 字段表（`Clip` 块） | `Clip` 只有 `id`/`startTick`/`lengthTicks`/`notes`/`controlEvents` | `Clip` 增加 `kind`、`sourceId`、`sourceOffsetTicks`、`gain`、`fadeInTicks`、`fadeOutTicks`、`loopEnabled`、`loopTicks`（14.1） |
 | 8.1 结构图（`Project` 块）/ 8.3 字段表 | `Project` 无音频源表 | `Project` 增加 `audioSources`（`AudioSource` 数组，位于 `markers` 与 `tracks` 之间；14.1） |
 | 8.4 ID 前缀 | `t`/`c`/`n`/`e`/`a`（13.0 增加 `m`） | 增加 `s`（`AudioSource`） |
-| 8.4 JSON v2 / 13.2 JSON v3 | `version` 为 2（13.2 为 3）；顶层到 `markers` 后是 `tracks`；clip 5 个键 | `daw.project` `version` 为 4；顶层 `...`、`markers`、`audioSources`、`tracks`；clip 13 个键（8 个新键在 `controlEvents` 之后总是写出）；v1/v2/v3 可读并迁移（14.2） |
+| 8.4 JSON v2 / 13.2 JSON v3 | `version` 为 2（13.2 为 3）；顶层到 `markers` 后是 `tracks`；clip 5 个键 | `daw.project` `version` 为 4；顶层 `format`、`version`、`ppq`、`nextId`、`tempoMap`、`timeSignatures`、`keySignatures`、`markers`、`audioSources`、`tracks`；clip 13 个键（`id`、`startTick`、`lengthTicks`、`notes`、`controlEvents`、`kind`、`sourceId`、`sourceOffsetTicks`、`gain`、`fadeInTicks`、`fadeOutTicks`、`loopEnabled`、`loopTicks`；8 个新键在 `controlEvents` 之后总是写出）；v1/v2/v3 可读并迁移（14.2） |
 | 8.5 迁移 / 13.3 迁移 | 迁移到 v3，只写 v3；`version` 不是 1、2、3 报错 | 迁移到 v4，只写 v4；`version` 不是 1、2、3、4 报错 |
 | 9.2 `RenderSnapshot` | 只有 `ppq`/`endTick`/`tempoMap`/`timeSignatures`/`tracks`/`events`；`endTick` 为进入 `events` 的事件最大绝对 tick | 增加 `audioSources`、`audioClips`；`RenderTrack` 增加 `samplerSourceIndex`；`endTick` 见 14.6 |
 | 9.5「note → 事件」 | 按 clip 窗口展开一次 | 循环 clip 按 14.5 展开重复副本（非循环 clip 不变） |
@@ -1767,8 +1767,9 @@ stdout（12 行，按输入逐条对应）：
   `controlEvents` 空时该行写 `"controlEvents": [],`。`gain` 用 `formatNumber`（最短往返），`sourceId` 用 `quoteString`（空串写 `""`），`kind` 写 `"midi"`/`"audio"`，`loopEnabled` 写 `true`/`false`。每个 clip 总是写出全部 8 个新键（即使为默认值）。
 - 解析（v4）：
   - `audioSources` 可省略（等价空数组）；存在时必须是数组、元素必须是对象（`audioSources[i] must be an object`）；`id`/`path` 字符串（`audioSources[i].id must be a string` 等）、`sampleRate`/`channels` 整数、`frameCount` 非负整数（`audioSources[i].frameCount must be a non-negative integer`）；未知字段忽略。
-  - clip：`kind` 可省略（默认 `midi`）；给出时必须是 `"midi"` 或 `"audio"` 字符串（`clips[i].kind must be "midi" or "audio"`）；`sourceId` 可省略（默认空串），给出时字符串；`sourceOffsetTicks`/`fadeInTicks`/`fadeOutTicks`/`loopTicks` 可省略（默认 0），给出时整数 tick（复用 `requireTick` 风格：`clips[i].<field> must be an integer tick` / `is out of range`）；`gain` 可省略（默认 1.0），给出时有限数（`clips[i].gain must be a finite number`，非数 `must be a number`）；`loopEnabled` 可省略（默认 false），给出时布尔（`clips[i].loopEnabled must be a boolean`）；未知字段忽略。`notes`/`controlEvents` 仍必填数组。
-  - 解析顺序沿用 v3：`ppq` → `nextId` → `parseTimeline` → `tracks`（含 clips）→ `markers` → `audioSources`（在 `parseV3` 的基础上追加）；解析后 `validateProject` 校验（含引用关系，第一条错误以 `Project JSON: <message>` 形式抛出）。
+  - clip：`kind` 可省略（默认 `midi`）；给出时必须是 `"midi"` 或 `"audio"` 字符串（其他值或非字符串报 `tracks[<ti>].clips[<ci>].kind must be "midi" or "audio"`）；`sourceId` 可省略（默认空串），给出时字符串；`sourceOffsetTicks`/`fadeInTicks`/`fadeOutTicks`/`loopTicks` 可省略（默认 0），给出时整数 tick（`tracks[<ti>].clips[<ci>].<field> must be an integer tick` / `is out of range`）；`gain` 可省略（默认 1.0），给出时有限数（`tracks[<ti>].clips[<ci>].gain must be a number` / `must be a finite number`）；`loopEnabled` 可省略（默认 false），给出时布尔（`tracks[<ti>].clips[<ci>].loopEnabled must be a boolean`）；未知字段忽略。`notes`/`controlEvents` 仍必填数组。
+  - `audioSources` 可省略（等价空数组）；存在时必须是数组（`project.audioSources must be an array`）、元素必须是对象（`audioSources[<i>] must be an object`）；`id`/`path` 字符串（`audioSources[<i>].id must be a string` / `.path must be a string`）；`sampleRate`/`channels` 整数（`audioSources[<i>].sampleRate must be an integer` / `is out of range`；`.channels must be an integer` / `is out of range`）；`frameCount` 非负整数（`audioSources[<i>].frameCount must be an integer` / `must not be negative`，复用 `requireUnsigned` 的既有消息）；未知字段忽略。
+  - 解析顺序：`ppq` → `nextId` → `parseTimeline` → `tracks`（含 clips）→ `markers` → `audioSources`。**全部读入后才调用一次 `validateProject`**（现有 `parseV3` 在自身末尾调用 `validateProject`；`parseV4` 必须把 v3 解析拆成不校验的部分，读入 `audioSources` 后再统一校验，否则 audio clip 的源引用会误报不存在）。解析错误先于校验错误；校验的第一条错误以 `Project JSON: <message>` 形式抛出。
 - 写出：`ProjectJson::kVersion = 4`、`kProjectVersion = 4`；总是写 `audioSources` 与 clip 的 8 个新键；`validateProject` 通过后才写。
 - 加载器分支：`version == 4` → `parseV4`（`sourceVersion = 4`）；`version == 3` → 按 v3 规则解析后补默认值（clip `kind = Midi` 与 8 字段默认、`audioSources` 空），`sourceVersion = 3`；`version == 2` → v2 解析后补空 `markers`、`audioSources` 与 clip 默认值，`sourceVersion = 2`；`version == 1` → 迁移链补同上，`sourceVersion = 1`；其他整数 → `unsupported version N`。
 - `LoadResult::sourceVersion`：读入文档的 `version`（1..4）；未迁移时为 4；不进入 JSON。
@@ -1866,20 +1867,26 @@ WavReader（静态方法）
 | | `interleaved` | 交错浮点样本（左、右…），长度 `frameCount × 2` | `[1.0f, 1.0f, ...]` |
 | `WavParseError` | 继承 `std::runtime_error` | 解析/读取失败 | `WAV: bitsPerSample must be 16` |
 
-- 解析：`RIFF`（4 字节）+ 小端 `size`（4 字节）+ `WAVE`（4 字节）；随后是子块序列：4 字节 ID、4 字节小端 `size`、`size` 字节数据、奇数 `size` 后 1 字节填充。`fmt ` 块要求 `audioFormat == 1`（`unsupported audio format`）、`bitsPerSample == 16`（`bitsPerSample must be 16`）、`channels == 2`（`channels must be 2`）、`sampleRate > 0`（`sampleRate must be positive`）；`fmt ` 块 `size` 小于 16 报 `fmt chunk too small`。`data` 块要求 `size % 4 == 0`（`data chunk length is not a multiple of the frame size`）；`data` 在 `fmt ` 之前出现报 `data chunk before fmt chunk`。未知块跳过；块头或块数据超出可用字节报 `truncated chunk`；开头不是 `RIFF`/`WAVE` 报 `not a RIFF/WAVE file`；缺 `fmt ` 报 `missing fmt chunk`、缺 `data` 报 `missing data chunk`；`data` 块长度为 0 时 `frameCount == 0`、`interleaved` 为空（合法）。`RIFF` 的 `size` 字段不参与长度判断（以实际可读字节为准）。
+- 解析（错误消息以本节为唯一权威列表；检查顺序即下文的叙述顺序：先 12 字节头 → 再逐个块头 → 再块内容 → 最后缺块检查）：
+  - 头：`RIFF`（4 字节）+ 小端 `size`（4 字节）+ `WAVE`（4 字节）；字节数少于 12 或开头不是 `RIFF`/`WAVE` 报 `not a RIFF/WAVE file`。
+  - 子块：4 字节 ID、4 字节小端 `size`、`size` 字节数据、奇数 `size` 后 1 字节填充；块头（8 字节）或块数据超出可用字节报 `truncated chunk`；未知块跳过。
+  - `fmt ` 块：`size < 16` 报 `fmt chunk too small`；`audioFormat != 1` 报 `unsupported audio format`；`bitsPerSample != 16` 报 `bitsPerSample must be 16`；`channels != 2` 报 `channels must be 2`；`sampleRate <= 0` 报 `sampleRate must be positive`（检查顺序：格式 → 位深 → 声道 → 采样率）。
+  - `data` 块：在 `fmt ` 之前出现报 `data chunk before fmt chunk`；`size % 4 != 0` 报 `data chunk length is not a multiple of the frame size`；`size == 0` 合法（`frameCount == 0`、`interleaved` 为空）。
+  - 缺块：没有 `fmt ` 报 `missing fmt chunk`；没有 `data` 报 `missing data chunk`。
+  - `RIFF` 的 `size` 字段不参与长度判断（以实际可读字节为准）。
 - 解码：小端有符号 16 位 `v` → `std::max(-1.0f, static_cast<float>(v) / 32767.0f)`（`32767 → 1.0`、`-32767 → -1.0`、`-32768 → -1.0`、`0 → 0`、`16384 → 16384/32767 ≈ 0.5000153`）。
 - `readFile`：二进制读入全部字节后 `parse`；打不开报 `WavParseError("WAV: cannot open file: <path>")`（UTF-8 路径）。
 
 ### 14.5 MIDI clip 循环的展开规则（`buildRenderSnapshot`）
 
-`loopEnabled == true` 时 `loopTicks > 0`（14.1）。对每个 midi clip（按 9.2 的遍历顺序为 `tracks` 顺序 → 每轨 `clips` 规范顺序）：
+已校验工程满足 `loopEnabled == true` 时 `loopTicks > 0`（14.1）；未校验工程按下面的「非循环 clip」规则防御。对每个 midi clip（按 9.2 的遍历顺序为 `tracks` 顺序 → 每轨 `clips` 规范顺序）：
 
 - 相对 tick `rel = note.startTick`（`controlEvents` 为 `event.tick`）必须满足 `0 <= rel < loopTicks` 才有副本；`rel >= loopTicks` 的音符/控制事件不播放（被循环区域隐藏）。
 - 对 `k = 0, 1, ...` 直到 `rel + k × loopTicks >= clip.lengthTicks`：
   - 音符副本起点相对 tick `rel + k × loopTicks`，相对终点 `min(rel + k × loopTicks + durationTicks, (k + 1) × loopTicks, clip.lengthTicks)`；绝对 tick = `clip.startTick + 相对 tick`；终点 `<=` 起点（0 长度）时跳过该副本。`durationTicks == 0` 或 `velocity == 0` 原音符仍按 9.5 跳过。
   - 控制事件副本在 `clip.startTick + rel + k × loopTicks`（`< clip.startTick + clip.lengthTicks`），进入 `events` 的条件同 12.1（只展开 CC7/CC11/CC64/PitchBend，窗口判定用绝对 tick）。
 - `noteInstance` 分配顺序：`tracks` 顺序 → 每轨 `clips` 规范顺序 → 循环副本 `k` 升序 → 每个 `k` 内 `notes` 规范顺序（`noteLess`）；从 1 连续编号，只给实际进入 `events` 的副本（被窗口/循环区丢弃或截成 0 长度的副本不占号）。
-- 非循环 clip（`loopEnabled == false`）：与 v0.6.0 之后的规则完全相同（`loopEnabled` 为 true 但 `loopTicks == 0` 的未校验工程按 `loopEnabled == false` 处理，`buildRenderSnapshot` 不抛错）。
+- 非循环 clip（`loopEnabled == false`）：与 v0.6.0 之后的规则完全相同。未校验工程的防御规则：`loopEnabled == true && loopTicks <= 0` 或 `loopEnabled == false && loopTicks != 0` 都按非循环展开（等同 `loopEnabled == false`），`buildRenderSnapshot` 不抛错（校验由 `validateProject` 负责）。
 - `events` 排序不变：`tick` → `kind` 数值 → `noteInstance`，`std::stable_sort`。
 
 ### 14.6 `RenderSnapshot` 与 `Renderer` 的音频模型
@@ -1910,7 +1917,7 @@ WavReader（静态方法）
     - `buffer.sampleRate != source.sampleRate || buffer.frameCount != source.frameCount || !buffer.interleaved || buffer.interleaved->size() != buffer.frameCount * 2` → `render snapshot: audio data for '<sourceId>' does not match the project`；
     - audio clip 的 `sourceId` 不存在 → `render snapshot: audio clip source '<sourceId>' does not exist`；audio clip 的 `gain` 非有限或负 → 同 `validateProject` 消息。
   - 未被引用的源不进 `audioSources`，也不校验其表项。
-- `Renderer::prepare` 校验（失败保留旧的 prepared 状态，`std::invalid_argument`）：`audioClips` 的 `trackIndex < tracks.size()`（`RenderSnapshot: audio clip track index out of range`）、`sourceIndex < audioSources.size()`（`RenderSnapshot: audio clip source index out of range`）、源 `sampleRate == config.sampleRate`（`RenderSnapshot: audio source '<id>' sample rate must match the render sample rate`）、`interleaved` 非空且 `size() == frameCount × 2`（`RenderSnapshot: audio source '<id>' data size mismatch`）、`samplerSourceIndex` 在 `-1..audioSources.size()-1`（`RenderSnapshot: sampler source index out of range`）、音频 clip 的 `startTick`/`lengthTicks`/`sourceOffsetTicks`/`fadeInTicks`/`fadeOutTicks`/`loopTicks` 非负（`RenderSnapshot: audio clip field out of range`）与 `gain` 有限非负（`RenderSnapshot: audio clip gain out of range`）。
+- `Renderer::prepare` 校验（失败保留旧的 prepared 状态，`std::invalid_argument`）：`audioClips` 的 `trackIndex < tracks.size()`（`RenderSnapshot: audio clip track index out of range`）、`sourceIndex < audioSources.size()`（`RenderSnapshot: audio clip source index out of range`）、源 `sampleRate == config.sampleRate`（`RenderSnapshot: audio source '<id>' sample rate must match the render sample rate`）、`interleaved` 非空且 `size() == frameCount × 2`（`RenderSnapshot: audio source '<id>' data size mismatch`）、`samplerSourceIndex` 在 `-1..audioSources.size()-1`（`RenderSnapshot: sampler source index out of range`）、音频 clip 的 `startTick`/`lengthTicks`/`sourceOffsetTicks`/`fadeInTicks`/`fadeOutTicks`/`loopTicks` 非负（`RenderSnapshot: audio clip field out of range`）且 `startTick + lengthTicks` 不溢出 `int64`（`RenderSnapshot: audio clip field out of range`）、`gain` 有限非负（`RenderSnapshot: audio clip gain out of range`）。手构快照 `loopEnabled && loopTicks == 0` 合法并按非循环播放（`loopFrames = 0`）；`sourceIndex`/`trackIndex` 等既有的 `RenderEvent` 校验（12.0）不变。
 - `prepare` 换算（14.3）：每个 `RenderAudioClip` 得到 `startFrame`/`endFrame`/`sourceOffsetFrame`/`fadeInFrames`/`fadeOutFrames`/`loopFrames`（`loopFrames` 仅 `loopEnabled && loopTicks > 0` 时非 0）；音频缓冲直接共享快照的 `shared_ptr`（不拷贝）。
 - `renderBlock` 逐 sample 顺序（在 9.5/12.3 基础上的 v0.8.0 修订）：
   1. 处理 `scheduled_` 事件：合成器与采样器共用 `Voice` 池、同一 `NoteOn`/`NoteOff`/CC/PitchBend 路径。`NoteOn` 命中的轨道 `samplerSourceIndex >= 0` 时初始化采样器 voice（`position = 0.0`、`step = 2^((pitch − 60)/12)`、`amplitude = velocity/127 × 0.1`），否则按 9.5 初始化合成器 voice。
@@ -1921,6 +1928,7 @@ WavReader（静态方法）
   6. 轨道按 `trackIndex` 升序求和写出（同 9.5）。
 - 总帧数：既有 `hasRelease`/`lastRelease` 规则（12.4）的结果与「所有 `lengthTicks > 0` 的 audio clip 的 `endFrame`」的最大值；都没有时 0（空工程与纯音频长度 0 的工程为 0 帧）。
 - `locate(frame)`：清 voice、恢复通道状态同 12.5；音频 clip 无状态，按绝对位置求值；`locate` 后重放与离线切片在音频部分逐样本一致。
+- 节拍器：`ClickTrack::prepare` 用快照 `endTick` 决定拍点范围（10.5）；v0.8.0 起 `endTick` 含 audio clip 末端，因此纯音频工程开启节拍器时 click 范围延伸到最后一个音频 clip 末端（`totalFrames` 不受 `endTick` 影响）。
 - 实时与离线一致：`PlaybackSession` 的 `RenderProgram` 使用同一个 `Renderer` 与快照（含音频缓冲）；无循环/节拍器/定位时流式与 `renderOffline` 逐样本一致。
 
 ### 14.7 例子
@@ -1928,15 +1936,15 @@ WavReader（静态方法）
 工程：`ppq 960`、`tempoMap = [{tick 0, microsecondsPerQuarter 500000}]`（每 tick 25 sample，48000 采样率）、`timeSignatures = [{tick 0, 4, 4}]`；音频源 `s3`：`path "tone.wav"`、`sampleRate 48000`、`channels 2`、`frameCount 4`，缓冲 `[1,1, 0.5,0.5, -0.5,-0.5, -1,-1]`（左/右相同）。
 
 - **音频 clip**：`c4`（`t3` 轨道）`kind audio`、`startTick 0`、`lengthTicks 2`（2 tick = 50 sample）、`sourceId "s3"`、`sourceOffsetTicks 0`、`gain 0.5`、`fadeInTicks 0`、`fadeOutTicks 0`、`loopEnabled true`、`loopTicks 1`（1 tick = 25 sample）。轨道 `gain 1.0`、`pan 0.0` → 每帧 L=R = 源样本 × 0.5：
-  - `s = 0..24`：`t = 0..24`、`loopFrames = 25`、`srcPos = 0 + t % 25 = 0` → 0.5；
-  - `s = 25..49`：`t = 25..49`、`srcPos = 0 + (t % 25) = 0` → 0.5（回绕；源帧 1..3 未被读到）。
+  - `s = 0..24`：`t = 0..24`、`loopFrames = 25`、`srcPos = 0 + t % 25 = t`：`t = 0` → 源帧 0（1）× 0.5 = 0.5；`t = 1` → 帧 1（0.5）× 0.5 = 0.25；`t = 2` → 帧 2（−0.5）× 0.5 = −0.25；`t = 3` → 帧 3（−1）× 0.5 = −0.5；`t = 4..24` → `srcPos >= 4` 贡献 0；
+  - `s = 25..49`：`t = 25..49`、`srcPos = t % 25 = 0..24`，与上一行相同（回绕）：`t = 25` → 0.5、`t = 26` → 0.25、`t = 27` → −0.25、`t = 28` → −0.5、`t = 29..49` → 0。
   - `totalFrames = endFrame = framesForTick(2) = 50`（clip 窗口 2 tick = 50 帧）。
   - 若 `loopEnabled false`、`lengthTicks 4`（`L = 100`）、`gain 1.0`：`s = 0..3` 输出源帧 0..3（1、0.5、-0.5、-1），`s = 4..99` `srcPos = 4 >= frameCount 4` → 贡献 0。
 - **淡入**：上例 `loopEnabled false`、`lengthTicks 4`（`L = 100`）、`sourceOffsetTicks 0`、`gain 1.0`、`fadeInTicks 2`（50 帧）：淡入因子 `t < 50` 时 `t/50`（`t = 0` 为 0、`t = 25` 为 0.5、`t = 49` 为 0.98），`t >= 50` 为 1.0；源帧只在 `t = 0..3` 有数据（`srcPos = t < 4`），输出 = 源样本 × 淡入因子（`t = 0` 为 `1 × 0 = 0`、`t = 1` 为 `0.5 × 0.02 = 0.01`、`t = 2` 为 `-0.5 × 0.04 = -0.02`、`t = 3` 为 `-1 × 0.06 = -0.06`），`t = 4..49` 源越界贡献 0。
 - **采样器**：轨道 `t1` `instrument {id "builtin.sampler", preset "s3"}`，音符 `n2` pitch 60、velocity 127、channel 0，`startTick 0`、`durationTicks 4`（100 帧）。`amplitude = 1/127 × 0.1 = 0.000787...`；步长 1.0；`s = 0..3` 输出 `[1, 0.5, -0.5, -1] × amplitude × 轨道增益 × channelGain[0]`，`s = 4` 起 `position = 4.0`，`floor = 4 >= frameCount 4` → voice 失活输出 0；`s = 100` NoteOff（voice 已失活）。`totalFrames`：NoteOff sample 100 + releaseSamples 0 = 100（若没有音频 clip）；`pitch 72` 时步长 2.0：`s = 0` 输出帧 0、`s = 1` 输出帧 2、`s = 2` `position = 4.0` 失活；`pitch 61` 时步长 `2^(1/12) ≈ 1.059463`：`s = 0` `position 0`、`s = 1` `position 1.059463` → `i = 1`、`frac 0.059463`，`left = 0.5 + (-0.5 − 0.5) × 0.059463 = 0.440537`。
 - **MIDI 循环**：clip `c2`（midi）`startTick 0`、`lengthTicks 1920`、`loopEnabled true`、`loopTicks 480`；音符 `n1`（相对 0，时长 200）、`n2`（相对 500，时长 100）、`n3`（相对 400，时长 200）、控制事件 `e4`（相对 240，CC7，value 100）、`e5`（相对 600，CC7，value 0）。展开结果：`n1` 副本 4 个：tick 0..200、480..680、960..1160、1440..1640；`n3` 副本 4 个：tick 400..480、880..960、1360..1440、1840..1920（前三个终点截到周期末 `rel + k × loopTicks + durationTicks = 600 > 480` 截到 480/960/1440，最后一个截到窗口末 1920）；`n2`（相对 500 >= 480）不播放；`e4` 副本 4 个：tick 240、720、1200、1680；`e5`（相对 600 >= 480）不展开。`noteInstance` 顺序：k = 0 时音符规范顺序 `n1`（0）、`n3`（400）→ 1、2；k = 1：`n1`（480）、`n3`（880，起点 400 + 480 = 880）→ 3、4；等等。
 
-### 14.8 已确认的设计点（2026-12-28 草案，待冻结）
+### 14.8 已确认的设计点（2026-12-28 冻结）
 
 1. v0.8.0 只做音频 clip + MIDI clip 循环 + `WavReader` + 基础采样器；流式磁盘读取与时间拉伸/变调推迟（ADR-0007 决策 1）。
 2. `Clip` 增加 `kind`（`midi`/`audio`）与 8 个新字段（在 `controlEvents` 之后，带默认值）；midi clip 的音频字段必须为默认值；audio clip 的 `notes`/`controlEvents` 必须为空（ADR-0007 决策 2）。

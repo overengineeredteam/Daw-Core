@@ -1029,3 +1029,146 @@ TEST_CASE(commandJsonSplitMergeValuesAreValidatedByCore) {
     CHECK(editor.project() == base);
     CHECK(editor.version() == 0U);
 }
+
+namespace {
+
+// Marker/quantize/split/merge fixture: c2 (0..1000) on t1 with a note crossing the split
+// at 500 and unquantized notes, plus markers m1@0 "A" and m2@960 "B"; nextId 7.
+Project makeThirtySevenOpProject() {
+    Project project = makeProject();
+    project.markers = {Marker{"m1", 0, "A"}, Marker{"m2", 960, "B"}};
+    project.nextId = 7;
+    Clip& clip = project.tracks[0].clips[0];
+    clip.lengthTicks = 1000;
+    clip.notes = {
+        Note{"n3", 60, 100, 0, 119, 60},
+        Note{"n4", 64, 90, 0, 480, 60},
+        Note{"n5", 67, 70, 0, 900, 200},
+    };
+    return project;
+}
+
+}  // namespace
+
+TEST_CASE(commandJsonParsesAllThirtySevenOps) {
+    const std::string commands = R"(
+        {"op":"add_track","args":{"name":"Lead","channel":2,"gain":0.5,"pan":-0.25,"mute":true,"solo":false,"instrument":{"id":"builtin.synth","preset":"lead"}}},
+        {"op":"remove_track","args":{"trackId":"t1"}},
+        {"op":"set_track_name","args":{"trackId":"t1","name":"Renamed"}},
+        {"op":"set_track_channel","args":{"trackId":"t1","channel":3}},
+        {"op":"set_track_instrument","args":{"trackId":"t1","instrument":{"id":"x","preset":"y"}}},
+        {"op":"set_track_gain","args":{"trackId":"t1","value":0.75}},
+        {"op":"set_track_pan","args":{"trackId":"t1","value":0.5}},
+        {"op":"set_track_mute","args":{"trackId":"t1","value":true}},
+        {"op":"set_track_solo","args":{"trackId":"t1","value":true}},
+        {"op":"add_clip","args":{"trackId":"t1","startTick":100,"lengthTicks":200}},
+        {"op":"remove_clip","args":{"clipId":"c2"}},
+        {"op":"move_clip","args":{"clipId":"c2","startTick":50}},
+        {"op":"resize_clip","args":{"clipId":"c2","lengthTicks":300}},
+        {"op":"add_notes","args":{"clipId":"c2","notes":[{"pitch":60,"velocity":100,"channel":1,"startTick":0,"durationTicks":10},{"pitch":61,"velocity":90,"startTick":5,"durationTicks":5}]}},
+        {"op":"remove_notes","args":{"clipId":"c2","noteIds":["n3"]}},
+        {"op":"move_notes","args":{"clipId":"c2","noteIds":["n3"],"deltaTicks":-5}},
+        {"op":"set_note_velocity","args":{"clipId":"c2","noteIds":["n3"],"value":80}},
+        {"op":"set_note_duration","args":{"clipId":"c2","noteIds":["n3"],"durationTicks":100}},
+        {"op":"add_control_events","args":{"clipId":"c2","events":[{"tick":0,"type":"control_change","channel":0,"number":7,"value":100},{"tick":0,"type":"program_change","channel":0,"program":3},{"tick":0,"type":"pitch_bend","channel":0,"value":8192},{"tick":0,"type":"poly_pressure","channel":0,"number":60,"value":10},{"tick":0,"type":"channel_pressure","channel":0,"value":20}]}},
+        {"op":"remove_control_events","args":{"clipId":"c2","eventIds":["e4"]}},
+        {"op":"set_control_event","args":{"clipId":"c2","eventId":"e4","tick":10,"type":"pitch_bend","channel":1,"value":0}},
+        {"op":"set_tempo","args":{"tick":0,"microsecondsPerQuarter":600000}},
+        {"op":"remove_tempo","args":{"tick":960}},
+        {"op":"set_time_signature","args":{"tick":0,"numerator":3,"denominator":4}},
+        {"op":"remove_time_signature","args":{"tick":960}},
+        {"op":"set_key_signature","args":{"tick":0,"sharpsFlats":-3,"minor":true}},
+        {"op":"remove_key_signature","args":{"tick":0}},
+        {"op":"add_automation_points","args":{"trackId":"t1","parameter":"gain","points":[{"tick":0,"value":1.0},{"tick":100,"value":0.5}]}},
+        {"op":"set_automation_point","args":{"trackId":"t1","parameter":"pan","tick":0,"value":-0.5}},
+        {"op":"remove_automation_points","args":{"trackId":"t1","parameter":"gain","ticks":[0]}},
+        {"op":"remove_automation_lane","args":{"trackId":"t1","parameter":"pan"}},
+        {"op":"add_marker","args":{"tick":0,"name":"A"}},
+        {"op":"remove_marker","args":{"markerId":"m1"}},
+        {"op":"set_marker","args":{"markerId":"m1","tick":10,"name":"B"}},
+        {"op":"quantize_notes","args":{"clipId":"c2","gridTicks":240}},
+        {"op":"split_clip","args":{"clipId":"c2","tick":100}},
+        {"op":"merge_clips","args":{"firstClipId":"c2","secondClipId":"c7"}}
+    )";
+    const CommandBatch batch = CommandJson::parse(wrap(commands));
+    CHECK(batch.baseVersion == 0U);
+    CHECK(batch.commands.size() == 37U);
+}
+
+TEST_CASE(commandJsonNewOpsMixedExecutionMatchesDirect) {
+    const Project base = makeThirtySevenOpProject();
+    const std::string commands = R"(
+        {"op":"add_marker","args":{"tick":240,"name":"C"}},
+        {"op":"set_marker","args":{"markerId":"m1","tick":120,"name":"A2"}},
+        {"op":"quantize_notes","args":{"clipId":"c2","gridTicks":240}},
+        {"op":"split_clip","args":{"clipId":"c2","tick":500}},
+        {"op":"merge_clips","args":{"firstClipId":"c2","secondClipId":"c8"}},
+        {"op":"remove_marker","args":{"markerId":"m2"}}
+    )";
+    Editor jsonEditor(base);
+    const CommandBatch batch = CommandJson::parse(wrap(commands));
+    const CommandResult jsonResult = jsonEditor.executeBatch(batch.commands, batch.baseVersion);
+
+    Editor directEditor(base);
+    const CommandResult directResult = directEditor.executeBatch(
+        std::vector<EditCommand>{
+            AddMarkerCommand{240, "C"},
+            SetMarkerCommand{"m1", 120, std::string("A2")},
+            QuantizeNotesCommand{"c2", 240, std::nullopt},
+            SplitClipCommand{"c2", 500},
+            MergeClipsCommand{"c2", "c8"},
+            RemoveMarkerCommand{"m2"},
+        },
+        0);
+
+    // add_marker allocates m7; quantize touches 3 notes; split cuts n4 into a new right
+    // half and allocates c8 then n9 (3 notes counted: truncated + both right notes); merge
+    // moves the 2 right notes back; remove hits m2.
+    CHECK(jsonResult.createdIds == (std::vector<std::string>{"m7", "c8", "n9"}));
+    CHECK(jsonResult.createdIds == directResult.createdIds);
+    CHECK(jsonResult.affectedMarkers == 3U);
+    CHECK(jsonResult.affectedMarkers == directResult.affectedMarkers);
+    CHECK(jsonResult.affectedNotes == 8U);
+    CHECK(jsonResult.affectedNotes == directResult.affectedNotes);
+    CHECK(jsonResult.affectedClips == 4U);
+    CHECK(jsonResult.affectedClips == directResult.affectedClips);
+    CHECK(jsonResult.affectedControlEvents == directResult.affectedControlEvents);
+    CHECK(jsonEditor.project() == directEditor.project());
+    CHECK(jsonEditor.project().markers ==
+          (std::vector<Marker>{Marker{"m1", 120, "A2"}, Marker{"m7", 240, "C"}}));
+    CHECK(jsonEditor.project().tracks[0].clips.size() == 1U);
+    CHECK(jsonEditor.project().tracks[0].clips[0].lengthTicks == 1000U);
+    CHECK(jsonEditor.project().nextId == 10U);
+}
+
+TEST_CASE(commandJsonNewOpsMissingFieldsAndWrongTypes) {
+    // add_marker: name missing, tick not an integer.
+    expectParseError(wrap(R"({"op":"add_marker","args":{"tick":0}})"),
+                     "add_marker missing name");
+    expectParseError(wrap(R"({"op":"add_marker","args":{"tick":"0","name":"A"}})"),
+                     "add_marker tick not integer");
+    // remove_marker: markerId missing, markerId not a string.
+    expectParseError(wrap(R"({"op":"remove_marker","args":{}})"),
+                     "remove_marker missing markerId");
+    expectParseError(wrap(R"({"op":"remove_marker","args":{"markerId":5}})"),
+                     "remove_marker markerId not string");
+    // set_marker: markerId missing, tick not an integer.
+    expectParseError(wrap(R"({"op":"set_marker","args":{}})"), "set_marker missing markerId");
+    expectParseError(wrap(R"({"op":"set_marker","args":{"markerId":"m1","tick":"10"}})"),
+                     "set_marker tick not integer");
+    // quantize_notes: gridTicks missing, noteIds not an array.
+    expectParseError(wrap(R"({"op":"quantize_notes","args":{"clipId":"c2"}})"),
+                     "quantize_notes missing gridTicks");
+    expectParseError(wrap(R"({"op":"quantize_notes","args":{"clipId":"c2","gridTicks":240,"noteIds":"n3"}})"),
+                     "quantize_notes noteIds not array");
+    // split_clip: tick missing, tick not an integer.
+    expectParseError(wrap(R"({"op":"split_clip","args":{"clipId":"c2"}})"),
+                     "split_clip missing tick");
+    expectParseError(wrap(R"({"op":"split_clip","args":{"clipId":"c2","tick":"100"}})"),
+                     "split_clip tick not integer");
+    // merge_clips: secondClipId missing, secondClipId not a string.
+    expectParseError(wrap(R"({"op":"merge_clips","args":{"firstClipId":"c2"}})"),
+                     "merge_clips missing secondClipId");
+    expectParseError(wrap(R"({"op":"merge_clips","args":{"firstClipId":"c2","secondClipId":5}})"),
+                     "merge_clips secondClipId not string");
+}

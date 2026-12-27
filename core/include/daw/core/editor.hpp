@@ -31,6 +31,11 @@ public:
     std::size_t undoDepth() const { return undo_.size(); }
     std::size_t redoDepth() const { return redo_.size(); }
 
+    // Lowers the cap as well as raising it: when the undo stack is deeper than limit, the
+    // oldest snapshots are dropped until it fits (limit 0 empties it). redo_, project_ and
+    // version_ are left untouched, and this never throws (docs/data-models.md 13.6).
+    void setUndoLimit(std::size_t limit);
+
     // Runs commands as one transaction. baseVersion must equal version(), otherwise
     // CommandError is thrown before anything runs. Any command failure (CommandError or
     // another exception from a command, both propagate unchanged) leaves project, version

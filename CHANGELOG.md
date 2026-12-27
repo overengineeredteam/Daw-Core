@@ -20,7 +20,6 @@
 
 - `tests`：`tests/core/editing_commands_test.cpp` 追加 13 个量化用例（含 1000 音符计时），`tests/io/command_json_test.cpp` 追加 4 个、`tests/cli_test.cpp` 追加 2 个（`edit`/`session batch` 量化后 `notes` 断言）。
 
-
 ## v0.6.0 - 2026-12-27
 
 ### Added

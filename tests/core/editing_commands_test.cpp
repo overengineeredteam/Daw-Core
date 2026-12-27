@@ -690,6 +690,22 @@ TEST_CASE(editingCommandsQuantizeErrorsLeaveStateUntouched) {
     CHECK(!throwsCommandError([&] {
         execEditorCommand(editor, QuantizeNotesCommand{"c2", 240, std::nullopt});
     }));
+
+    // Two failing notes: the first in traversal order is reported (array order when noteIds
+    // is omitted, lexicographic set order when given).
+    const Project twoFits = makeQuantizeProject(100, 480, {
+        Note{"n4", 60, 100, 0, 0, 0},
+        Note{"n3", 62, 100, 0, 0, 0},
+    });
+    Editor twoFitsEditor(twoFits);
+    const std::string firstAll = markerErrorMessage(
+        twoFitsEditor, QuantizeNotesCommand{"c2", 240, std::nullopt});
+    CHECK(firstAll == "note 'n4' would fall outside clip tick range after quantize");
+    const std::string firstLex = markerErrorMessage(
+        twoFitsEditor, QuantizeNotesCommand{"c2", 240, std::vector<std::string>{"n4", "n3"}});
+    CHECK(firstLex == "note 'n3' would fall outside clip tick range after quantize");
+    CHECK(twoFitsEditor.project() == twoFits);
+    CHECK(twoFitsEditor.version() == 0U);
 }
 
 TEST_CASE(editingCommandsQuantizeThousandNotePerformance) {

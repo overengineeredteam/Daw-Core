@@ -633,7 +633,7 @@ std::string commandJsonErrorMessage(std::string_view json) {
     return {};
 }
 
-// A marker command that parses fine but fails core validation rejects the batch with
+// A command that parses fine but fails core validation rejects the batch with
 // the core message and leaves the editor untouched.
 void expectCoreRejects(const Project& base, std::string_view json, const std::string& expected) {
     const CommandBatch batch = CommandJson::parse(json);
@@ -762,7 +762,6 @@ Project makeQuantizeJsonProject() {
     Project project = makeProject();
     Clip& clip = project.tracks[0].clips[0];
     clip.notes = {Note{"n3", 60, 100, 0, 119, 60}, Note{"n4", 64, 90, 0, 360, 60}};
-    project.nextId = 7;
     return project;
 }
 

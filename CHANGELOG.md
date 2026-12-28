@@ -18,7 +18,7 @@
 
 - `engine`：`RenderSnapshot` 音频模型与 MIDI clip 循环（`render_snapshot.hpp/.cpp`）：`AudioSourceBuffer`、`AudioSourceTable`（`std::map<std::string, AudioSourceBuffer>`）、`RenderAudioSource { id, sampleRate, frameCount, interleaved }`、`RenderAudioClip`（9 个字段）、`RenderTrack.samplerSourceIndex = -1`、`RenderSnapshot.audioSources`/`audioClips`；`buildRenderSnapshot(project, audio)` 重载（无表重载对无音频工程与 v0.7.0 相同、对含 audio clip 或 `builtin.sampler` 轨道的工程抛 `render snapshot: audio data is required for '<sourceId>'`；带表重载按 tracks → 每轨 instrument 再 clips 校验被引用源，报 `render snapshot: audio clip source '<id>' does not exist`/`audio data is missing for '<id>'`/`audio source '<id>' has invalid sample rate`/`channels must be 2`/`audio data for '<id>' does not match the project`/`audio clip gain must be finite`/`must not be negative`；`audioSources` 只含被引用源按 ID 字典序）；`validateTrack`/`makeRenderTrack` 对 `builtin.sampler` 不查 `findBuiltinPreset`（`RenderTrack.preset` 取默认）；MIDI clip 循环展开（只展开 `rel < loopTicks`；副本终点 `min(rel + k × loopTicks + durationTicks, (k+1) × loopTicks, lengthTicks)`；`noteInstance` 按 k 升序 → 规范顺序；未校验工程循环字段按非循环防御不抛错）；`endTick` 取进入 `events` 的事件与 `lengthTicks > 0` 的 audio clip 末端最大值。
 
-- `tests`：新增 `tests/engine/render_snapshot_audio_test.cpp`（26 个用例：MIDI 循环 FR-3 验收、无表/带表重载、校验消息、`audioSources`/`audioClips` 排序与下标、`endTick`、采样器轨道与未知 instrument）。
+- `tests`：新增 `tests/engine/render_snapshot_audio_test.cpp`（30 个用例：MIDI 循环 FR-3 验收、无表/带表重载、校验消息、`audioSources`/`audioClips` 排序与下标、`endTick`、采样器轨道与未知 instrument）。
 
 ## v0.7.0 - 2026-12-27
 

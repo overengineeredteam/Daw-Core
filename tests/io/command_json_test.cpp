@@ -586,7 +586,8 @@ TEST_CASE(queryJsonShowLineAndStructuredResults) {
           R"("instrument":{"id":"builtin.synth","preset":"default"},)"
           R"("clips":[{"id":"c2","startTick":0,"lengthTicks":480,)"
           R"("notes":[{"id":"n3","pitch":60,"velocity":100,"channel":0,"startTick":0,"durationTicks":240}],)"
-          R"("controlEvents":[{"id":"e4","tick":0,"type":"control_change","channel":0,"number":7,"value":100}]}],)"
+          R"("controlEvents":[{"id":"e4","tick":0,"type":"control_change","channel":0,"number":7,"value":100}],)"
+          R"("kind":"midi","sourceId":"","sourceOffsetTicks":0,"gain":1.0,"fadeInTicks":0,"fadeOutTicks":0,"loopEnabled":false,"loopTicks":0}],)"
           R"("automation":[]})");
 
     const auto clip = findClip(project, "c2");
@@ -594,7 +595,8 @@ TEST_CASE(queryJsonShowLineAndStructuredResults) {
     CHECK(QueryJson::clip(*clip) ==
           R"({"id":"c2","startTick":0,"lengthTicks":480,)"
           R"("notes":[{"id":"n3","pitch":60,"velocity":100,"channel":0,"startTick":0,"durationTicks":240}],)"
-          R"("controlEvents":[{"id":"e4","tick":0,"type":"control_change","channel":0,"number":7,"value":100}]})");
+          R"("controlEvents":[{"id":"e4","tick":0,"type":"control_change","channel":0,"number":7,"value":100}],)"
+          R"("kind":"midi","sourceId":"","sourceOffsetTicks":0,"gain":1.0,"fadeInTicks":0,"fadeOutTicks":0,"loopEnabled":false,"loopTicks":0})");
 
     const TimelineView timeline = timelineOf(project);
     CHECK(QueryJson::timeline(timeline) ==

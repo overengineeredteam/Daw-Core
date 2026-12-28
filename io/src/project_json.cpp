@@ -157,6 +157,23 @@ void writeMarkers(std::ostringstream& out, const std::vector<core::Marker>& mark
     out << "\n  ],\n";
 }
 
+void writeAudioSource(std::ostringstream& out, const core::AudioSource& source) {
+    out << "{ \"id\": " << quoteString(source.id)
+        << ", \"path\": " << quoteString(source.path)
+        << ", \"sampleRate\": " << source.sampleRate
+        << ", \"channels\": " << source.channels
+        << ", \"frameCount\": " << source.frameCount << " }";
+}
+
+void writeAudioSources(std::ostringstream& out, const std::vector<core::AudioSource>& sources) {
+    out << "  \"audioSources\": [";
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        out << (i == 0 ? "\n" : ",\n") << "    ";
+        writeAudioSource(out, sources[i]);
+    }
+    out << "\n  ],\n";
+}
+
 void writeClip(std::ostringstream& out, const core::Clip& clip) {
     out << "        {\n";
     out << "          \"id\": " << quoteString(clip.id) << ",\n";
@@ -173,15 +190,23 @@ void writeClip(std::ostringstream& out, const core::Clip& clip) {
         out << "\n          ],\n";
     }
     if (clip.controlEvents.empty()) {
-        out << "          \"controlEvents\": []\n";
+        out << "          \"controlEvents\": [],\n";
     } else {
         out << "          \"controlEvents\": [";
         for (std::size_t ei = 0; ei < clip.controlEvents.size(); ++ei) {
             out << (ei == 0 ? "\n" : ",\n") << "            ";
             writeControlEvent(out, clip.controlEvents[ei]);
         }
-        out << "\n          ]\n";
+        out << "\n          ],\n";
     }
+    out << "          \"kind\": " << quoteString(core::clipKindName(clip.kind)) << ",\n";
+    out << "          \"sourceId\": " << quoteString(clip.sourceId) << ",\n";
+    out << "          \"sourceOffsetTicks\": " << clip.sourceOffsetTicks << ",\n";
+    out << "          \"gain\": " << formatNumber(clip.gain) << ",\n";
+    out << "          \"fadeInTicks\": " << clip.fadeInTicks << ",\n";
+    out << "          \"fadeOutTicks\": " << clip.fadeOutTicks << ",\n";
+    out << "          \"loopEnabled\": " << (clip.loopEnabled ? "true" : "false") << ",\n";
+    out << "          \"loopTicks\": " << clip.loopTicks << "\n";
     out << "        }";
 }
 
@@ -247,6 +272,7 @@ std::string formatProject(const core::Project& project) {
     out << "  \"nextId\": " << project.nextId << ",\n";
     writeTimeline(out, project);
     writeMarkers(out, project.markers);
+    writeAudioSources(out, project.audioSources);
 
     if (project.tracks.empty()) {
         out << "  \"tracks\": []\n";
@@ -436,7 +462,9 @@ core::ControlEvent parseV2ControlEvent(const ordered_json& json, const std::stri
     return event;
 }
 
-core::Clip parseV2Clip(const ordered_json& json, const std::string& context) {
+// v2/v3 rules read only the five original keys; v4 additionally reads the audio fields
+// (docs/data-models.md 14.2). New fields are optional and default to the midi clip defaults.
+core::Clip parseClip(const ordered_json& json, const std::string& context, bool v4Fields) {
     if (!json.is_object()) fail(context + " must be an object");
     core::Clip clip;
     clip.id = requireString(json, "id", context);
@@ -451,6 +479,25 @@ core::Clip parseV2Clip(const ordered_json& json, const std::string& context) {
         clip.controlEvents.push_back(
             parseV2ControlEvent(controls[i], context + ".controlEvents[" + std::to_string(i) + "]"));
     }
+    if (!v4Fields) return clip;
+
+    const auto kindIt = json.find("kind");
+    if (kindIt != json.end()) {
+        const auto parsedKind = kindIt->is_string()
+                                    ? core::parseClipKind(kindIt->get<std::string>())
+                                    : std::nullopt;
+        if (!parsedKind) fail(context + ".kind must be \"midi\" or \"audio\"");
+        clip.kind = *parsedKind;
+    }
+    if (json.contains("sourceId")) clip.sourceId = requireString(json, "sourceId", context);
+    if (json.contains("sourceOffsetTicks")) {
+        clip.sourceOffsetTicks = requireTick(json, "sourceOffsetTicks", context);
+    }
+    if (json.contains("gain")) clip.gain = requireFiniteNumber(json, "gain", context);
+    if (json.contains("fadeInTicks")) clip.fadeInTicks = requireTick(json, "fadeInTicks", context);
+    if (json.contains("fadeOutTicks")) clip.fadeOutTicks = requireTick(json, "fadeOutTicks", context);
+    if (json.contains("loopEnabled")) clip.loopEnabled = requireBool(json, "loopEnabled", context);
+    if (json.contains("loopTicks")) clip.loopTicks = requireTick(json, "loopTicks", context);
     return clip;
 }
 
@@ -471,7 +518,7 @@ core::AutomationLane parseV2AutomationLane(const ordered_json& json, const std::
     return lane;
 }
 
-core::Track parseV2Track(const ordered_json& json, const std::string& context) {
+core::Track parseV2Track(const ordered_json& json, const std::string& context, bool v4Fields) {
     if (!json.is_object()) fail(context + " must be an object");
     core::Track track;
     track.id = requireString(json, "id", context);
@@ -491,7 +538,8 @@ core::Track parseV2Track(const ordered_json& json, const std::string& context) {
 
     const auto& clips = requireArray(json, "clips", context);
     for (std::size_t i = 0; i < clips.size(); ++i) {
-        track.clips.push_back(parseV2Clip(clips[i], context + ".clips[" + std::to_string(i) + "]"));
+        track.clips.push_back(
+            parseClip(clips[i], context + ".clips[" + std::to_string(i) + "]", v4Fields));
     }
     const auto& automation = requireArray(json, "automation", context);
     for (std::size_t i = 0; i < automation.size(); ++i) {
@@ -503,7 +551,8 @@ core::Track parseV2Track(const ordered_json& json, const std::string& context) {
 
 // v2 rules only (docs/data-models.md 8.4): `markers` is not a v2 field, so when present it
 // is ignored like any other unknown field and the returned project has no markers.
-core::Project parseCurrentV2(const ordered_json& root) {
+// Validation is deferred to the caller so v4 can read `audioSources` before validating.
+core::Project parseCurrentV2(const ordered_json& root, bool v4Fields) {
     const std::string context = "project";
     core::Project project;
     const int ppq = requireInt(root, "ppq", context);
@@ -518,20 +567,16 @@ core::Project parseCurrentV2(const ordered_json& root) {
 
     const auto& tracks = requireArray(root, "tracks", context);
     for (std::size_t i = 0; i < tracks.size(); ++i) {
-        project.tracks.push_back(parseV2Track(tracks[i], "tracks[" + std::to_string(i) + "]"));
+        project.tracks.push_back(
+            parseV2Track(tracks[i], "tracks[" + std::to_string(i) + "]", v4Fields));
     }
-
-    const auto issues = core::validateProject(project);
-    if (!issues.empty()) fail(issues.front());
     return project;
 }
 
-// v3 is v2 plus the optional `markers` array (docs/data-models.md 13.2). Markers are parsed
-// after tracks so track errors are reported first, matching the v2 parse order.
-core::Project parseV3(const ordered_json& root) {
-    core::Project project = parseCurrentV2(root);
+// Markers are parsed after tracks so track errors are reported first.
+void parseMarkers(const ordered_json& root, core::Project& project) {
     const auto markersIt = root.find("markers");
-    if (markersIt == root.end()) return project;
+    if (markersIt == root.end()) return;
     if (!markersIt->is_array()) fail("project.markers must be an array");
     for (std::size_t i = 0; i < markersIt->size(); ++i) {
         const std::string itemContext = "markers[" + std::to_string(i) + "]";
@@ -543,8 +588,53 @@ core::Project parseV3(const ordered_json& root) {
         marker.name = requireString(item, "name", itemContext);
         project.markers.push_back(std::move(marker));
     }
+}
+
+void parseAudioSources(const ordered_json& root, core::Project& project) {
+    const auto sourcesIt = root.find("audioSources");
+    if (sourcesIt == root.end()) return;
+    if (!sourcesIt->is_array()) fail("project.audioSources must be an array");
+    for (std::size_t i = 0; i < sourcesIt->size(); ++i) {
+        const std::string itemContext = "audioSources[" + std::to_string(i) + "]";
+        const auto& item = (*sourcesIt)[i];
+        if (!item.is_object()) fail(itemContext + " must be an object");
+        core::AudioSource source;
+        source.id = requireString(item, "id", itemContext);
+        source.path = requireString(item, "path", itemContext);
+        source.sampleRate = requireInt(item, "sampleRate", itemContext);
+        source.channels = requireInt(item, "channels", itemContext);
+        source.frameCount = requireUnsigned(item, "frameCount", itemContext);
+        project.audioSources.push_back(std::move(source));
+    }
+}
+
+void validateOrFail(const core::Project& project) {
     const auto issues = core::validateProject(project);
     if (!issues.empty()) fail(issues.front());
+}
+
+core::Project parseV2(const ordered_json& root) {
+    core::Project project = parseCurrentV2(root, false);
+    validateOrFail(project);
+    return project;
+}
+
+// v3 is v2 plus the optional `markers` array (docs/data-models.md 13.2).
+core::Project parseV3(const ordered_json& root) {
+    core::Project project = parseCurrentV2(root, false);
+    parseMarkers(root, project);
+    validateOrFail(project);
+    return project;
+}
+
+// v4 is v3 plus the optional `audioSources` array and the clip audio fields
+// (docs/data-models.md 14.2). Everything is parsed before the single validation, so an audio
+// clip's source reference is resolved against the fully read source table.
+core::Project parseV4(const ordered_json& root) {
+    core::Project project = parseCurrentV2(root, true);
+    parseMarkers(root, project);
+    parseAudioSources(root, project);
+    validateOrFail(project);
     return project;
 }
 
@@ -675,8 +765,7 @@ core::Project migrateV1(const ordered_json& root) {
     }
 
     core::sortProject(project);
-    const auto issues = core::validateProject(project);
-    if (!issues.empty()) fail(issues.front());
+    validateOrFail(project);
     return project;
 }
 
@@ -707,13 +796,19 @@ LoadResult ProjectJson::read(std::string_view json) {
     }
     if (version == 2) {
         LoadResult result;
-        result.project = parseCurrentV2(root);
+        result.project = parseV2(root);
         result.sourceVersion = 2;
         return result;
     }
     if (version == 3) {
         LoadResult result;
         result.project = parseV3(root);
+        result.sourceVersion = 3;
+        return result;
+    }
+    if (version == 4) {
+        LoadResult result;
+        result.project = parseV4(root);
         result.sourceVersion = kVersion;
         return result;
     }

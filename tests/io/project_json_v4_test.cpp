@@ -307,7 +307,10 @@ TEST_CASE(projectV3InputMigratesToV4) {
         "\"mute\":false,\"solo\":false,\"route\":\"master\","
         "\"instrument\":{\"id\":\"builtin.synth\",\"preset\":\"default\"},"
         "\"clips\":[{\"id\":\"c2\",\"startTick\":0,\"lengthTicks\":960,\"notes\":[],"
-        "\"controlEvents\":[]}],\"automation\":[]}]}";
+        "\"controlEvents\":[],\"kind\":\"audio\",\"sourceId\":\"s9\",\"gain\":0.5,"
+        "\"loopEnabled\":true,\"loopTicks\":10}],\"automation\":[]}],"
+        "\"audioSources\":[{\"id\":\"s9\",\"path\":\"x.wav\",\"sampleRate\":48000,"
+        "\"channels\":2,\"frameCount\":4}]}";
     const LoadResult loaded = ProjectJson::read(json);
     CHECK(loaded.sourceVersion == 3);
     CHECK(loaded.project.markers.size() == 1U);

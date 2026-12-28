@@ -383,7 +383,6 @@ TEST_CASE(validateNextIdCoversAudioSourceSequences) {
 
 TEST_CASE(audioClipThousandValidatePerformance) {
     Project project = projectWithSource();
-    project.nextId = 4;
     Track track;
     track.id = "t4";
     track.name = "Audio";

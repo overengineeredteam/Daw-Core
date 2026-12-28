@@ -34,6 +34,8 @@
 
 - `tests`：`tests/cli_test.cpp` 追加 7 个用例（相对路径源 `render` 与样本、`builtin.sampler` 渲染、忽略未引用源且与无音频基线逐字节一致、缺源与元数据不匹配退出 1 不写输出、`play` 缺源/不匹配在建音频设备之前报错、`session` 的 `play`/`batch` 刷新读源与删源后 `refreshSnapshot` 失败保持 active、`session play` 缺源保持 inactive）。
 
+- `tests`：独立黑盒验收套件 `tests/acceptance/acceptance_test.cpp` 更新到 v0.8.0：既有夹具与断言按 FR-6 第 8 条更新（`kCanonicalV2`/`kEmptyV2`/`kBaseV2`/`kMigrationV3`/`kMarkersV3` 与 `v2Project`/`v2Clip` 改 v4、空 `audioSources`、clip 8 个新字段与 `controlEvents` 逗号、`topKeys` 10 项、clip 键列表 13 项、`value("version", -1), 3` 改 4、迁移提示 `to version 4`、未知版本改 5、`testV07ListMarkersQueryOp` 9-op 输出），新增 6 个 v0.8.0 用例（`edit` 音频命令与错误、`list_audio_sources` 查询、v3→v4 迁移提示、MIDI 循环渲染 `frames=14400` 与隐藏音符波形相等、含 audio clip 与 `builtin.sampler` 的 `render` 样本、采样器源校验）；运行 `checks=2789 failures=0`。
+
 ## v0.7.0 - 2026-12-27
 
 ### Added

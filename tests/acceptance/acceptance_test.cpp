@@ -1004,13 +1004,14 @@ void testJsonShape() {
     CHECK_TRUE("FR-3 shape", "shape project parsed", project.is_object());
     if (!project.is_object()) return;
     CHECK_EQ("FR-3 shape", "format field", project.value("format", ""), std::string("daw.project"));
-    CHECK_EQ("FR-3 shape", "version field", project.value("version", -1), 3);
+    CHECK_EQ("FR-3 shape", "version field", project.value("version", -1), 4);
     CHECK_EQ("FR-3 shape", "ppq field", project.value("ppq", -1), 960);
     CHECK_EQ("FR-3 shape", "nextId field", project.value("nextId", -1), 6);
 
     const std::string text = readTextFile(jsonPath);
     const std::vector<std::string> topKeys = {
-        "format", "version", "ppq", "nextId", "tempoMap", "timeSignatures", "keySignatures", "markers", "tracks"};
+        "format", "version", "ppq", "nextId", "tempoMap", "timeSignatures", "keySignatures", "markers", "audioSources",
+        "tracks"};
     CHECK_EQ("FR-3 shape", "top-level key order", topLevelKeys(text), topKeys);
     CHECK_EQ("FR-3 shape", "tempo key order", objectKeys(text, "tempoMap/0"),
              (std::vector<std::string>{"tick", "microsecondsPerQuarter"}));
@@ -1023,7 +1024,9 @@ void testJsonShape() {
     CHECK_EQ("FR-3 shape", "instrument key order", objectKeys(text, "tracks/0/instrument"),
              (std::vector<std::string>{"id", "preset"}));
     CHECK_EQ("FR-3 shape", "clip key order", objectKeys(text, "tracks/0/clips/0"),
-             (std::vector<std::string>{"id", "startTick", "lengthTicks", "notes", "controlEvents"}));
+             (std::vector<std::string>{"id", "startTick", "lengthTicks", "notes", "controlEvents", "kind", "sourceId",
+                                       "sourceOffsetTicks", "gain", "fadeInTicks", "fadeOutTicks", "loopEnabled",
+                                       "loopTicks"}));
 
     const json* tr = findTrack(project, "Shape");
     CHECK_TRUE("FR-3 shape", "track present", tr != nullptr);
@@ -1050,7 +1053,7 @@ void testJsonShape() {
     CHECK_EQ("FR-3 shape", "clip id", clip->value("id", ""), std::string("c2"));
     CHECK_EQ("FR-3 shape", "clip startTick", clip->value("startTick", -1), 0);
     CHECK_EQ("FR-3 shape", "clip lengthTicks", clip->value("lengthTicks", -1), 960);
-    CHECK_EQ("FR-3 shape", "clip key count", clip->size(), 5U);
+    CHECK_EQ("FR-3 shape", "clip key count", clip->size(), 13U);
 
     const json* note = clip->contains("notes") && (*clip)["notes"].size() == 1 ? &(*clip)["notes"][0] : nullptr;
     CHECK_TRUE("FR-3 shape", "one note", note != nullptr);
@@ -1240,7 +1243,7 @@ void testRoundTripMidiJsonMidiJson() {
     const std::string text2 = readTextFile(json2);
     CHECK_EQ("FR-6 roundtrip", "MIDI->JSON->MIDI->JSON JSON text identical", text2, text1);
     const json parsed1 = parseJsonOrNull(text1);
-    CHECK_EQ("FR-6 roundtrip", "output version 3", parsed1.value("version", -1), 3);
+    CHECK_EQ("FR-6 roundtrip", "output version 4", parsed1.value("version", -1), 4);
     CHECK_EQ("FR-6 roundtrip", "two tracks (empty conductor dropped)", parsed1["tracks"].size(), 2U);
 
     // Determinism: running the same conversion on the same inputs yields byte-identical output.
@@ -1271,13 +1274,13 @@ void testRoundTripMidiJsonMidiJson() {
     }
 }
 
-// Canonical v3 project used for round-trip and query tests. Field order matches the
-// documented JSON v3 field order, arrays are in canonical order, and IDs are globally
+// Canonical v4 project used for round-trip and query tests. Field order matches the
+// documented JSON v4 field order, arrays are in canonical order, and IDs are globally
 // unique with nextId greater than the largest sequence.
 const std::string kCanonicalV2 =
     "{\n"
     "  \"format\": \"daw.project\",\n"
-    "  \"version\": 3,\n"
+    "  \"version\": 4,\n"
     "  \"ppq\": 960,\n"
     "  \"nextId\": 14,\n"
     "  \"tempoMap\": [\n"
@@ -1293,6 +1296,8 @@ const std::string kCanonicalV2 =
     "    { \"tick\": 7680, \"sharpsFlats\": 3, \"minor\": true }\n"
     "  ],\n"
     "  \"markers\": [\n"
+    "  ],\n"
+    "  \"audioSources\": [\n"
     "  ],\n"
     "  \"tracks\": [\n"
     "    {\n"
@@ -1321,7 +1326,15 @@ const std::string kCanonicalV2 =
     "            { \"id\": \"e8\", \"tick\": 720, \"type\": \"pitch_bend\", \"channel\": 2, \"value\": 8192 },\n"
     "            { \"id\": \"e9\", \"tick\": 840, \"type\": \"poly_pressure\", \"channel\": 2, \"number\": 60, \"value\": 40 },\n"
     "            { \"id\": \"e10\", \"tick\": 900, \"type\": \"channel_pressure\", \"channel\": 2, \"value\": 50 }\n"
-    "          ]\n"
+    "          ],\n"
+    "          \"kind\": \"midi\",\n"
+    "          \"sourceId\": \"\",\n"
+    "          \"sourceOffsetTicks\": 0,\n"
+    "          \"gain\": 1.0,\n"
+    "          \"fadeInTicks\": 0,\n"
+    "          \"fadeOutTicks\": 0,\n"
+    "          \"loopEnabled\": false,\n"
+    "          \"loopTicks\": 0\n"
     "        }\n"
     "      ],\n"
     "      \"automation\": []\n"
@@ -1344,7 +1357,15 @@ const std::string kCanonicalV2 =
     "          \"notes\": [\n"
     "            { \"id\": \"n13\", \"pitch\": 36, \"velocity\": 90, \"channel\": 2, \"startTick\": 0, \"durationTicks\": 960 }\n"
     "          ],\n"
-    "          \"controlEvents\": []\n"
+    "          \"controlEvents\": [],\n"
+    "          \"kind\": \"midi\",\n"
+    "          \"sourceId\": \"\",\n"
+    "          \"sourceOffsetTicks\": 0,\n"
+    "          \"gain\": 1.0,\n"
+    "          \"fadeInTicks\": 0,\n"
+    "          \"fadeOutTicks\": 0,\n"
+    "          \"loopEnabled\": false,\n"
+    "          \"loopTicks\": 0\n"
     "        }\n"
     "      ],\n"
     "      \"automation\": []\n"
@@ -1355,7 +1376,7 @@ const std::string kCanonicalV2 =
 const std::string kEmptyV2 =
     "{\n"
     "  \"format\": \"daw.project\",\n"
-    "  \"version\": 3,\n"
+    "  \"version\": 4,\n"
     "  \"ppq\": 960,\n"
     "  \"nextId\": 1,\n"
     "  \"tempoMap\": [\n"
@@ -1367,6 +1388,8 @@ const std::string kEmptyV2 =
     "  \"keySignatures\": [\n"
     "  ],\n"
     "  \"markers\": [\n"
+    "  ],\n"
+    "  \"audioSources\": [\n"
     "  ],\n"
     "  \"tracks\": []\n"
     "}\n";
@@ -1479,7 +1502,7 @@ const std::string kMigrationV1 =
 const std::string kMigrationV3 =
     "{\n"
     "  \"format\": \"daw.project\",\n"
-    "  \"version\": 3,\n"
+    "  \"version\": 4,\n"
     "  \"ppq\": 960,\n"
     "  \"nextId\": 10,\n"
     "  \"tempoMap\": [\n"
@@ -1495,6 +1518,8 @@ const std::string kMigrationV3 =
     "    { \"tick\": 7680, \"sharpsFlats\": 3, \"minor\": true }\n"
     "  ],\n"
     "  \"markers\": [\n"
+    "  ],\n"
+    "  \"audioSources\": [\n"
     "  ],\n"
     "  \"tracks\": [\n"
     "    {\n"
@@ -1519,7 +1544,15 @@ const std::string kMigrationV3 =
     "          \"controlEvents\": [\n"
     "            { \"id\": \"e5\", \"tick\": 0, \"type\": \"program_change\", \"channel\": 2, \"program\": 5 },\n"
     "            { \"id\": \"e6\", \"tick\": 240, \"type\": \"control_change\", \"channel\": 2, \"number\": 7, \"value\": 100 }\n"
-    "          ]\n"
+    "          ],\n"
+    "          \"kind\": \"midi\",\n"
+    "          \"sourceId\": \"\",\n"
+    "          \"sourceOffsetTicks\": 0,\n"
+    "          \"gain\": 1.0,\n"
+    "          \"fadeInTicks\": 0,\n"
+    "          \"fadeOutTicks\": 0,\n"
+    "          \"loopEnabled\": false,\n"
+    "          \"loopTicks\": 0\n"
     "        }\n"
     "      ],\n"
     "      \"automation\": []\n"
@@ -1542,7 +1575,15 @@ const std::string kMigrationV3 =
     "          \"notes\": [\n"
     "            { \"id\": \"n9\", \"pitch\": 36, \"velocity\": 90, \"channel\": 2, \"startTick\": 0, \"durationTicks\": 960 }\n"
     "          ],\n"
-    "          \"controlEvents\": []\n"
+    "          \"controlEvents\": [],\n"
+    "          \"kind\": \"midi\",\n"
+    "          \"sourceId\": \"\",\n"
+    "          \"sourceOffsetTicks\": 0,\n"
+    "          \"gain\": 1.0,\n"
+    "          \"fadeInTicks\": 0,\n"
+    "          \"fadeOutTicks\": 0,\n"
+    "          \"loopEnabled\": false,\n"
+    "          \"loopTicks\": 0\n"
     "        }\n"
     "      ],\n"
     "      \"automation\": []\n"
@@ -1560,7 +1601,7 @@ void testV1MigrationViaCli() {
     const RunResult run = runEdit("mig_empty", inJson, json::array(), outJson);
     CHECK_EQ("FR-7 migration", "edit v1 file exit 0", run.exitCode, 0);
     CHECK_TRUE("FR-7 migration", "edit v1 file prints migration notice to stderr",
-               run.err.find("migrated project from version 1 to version 3") != std::string::npos);
+               run.err.find("migrated project from version 1 to version 4") != std::string::npos);
     CHECK_EQ("FR-7 migration", "edit v1 stdout summary", run.out,
              std::string("tracks=2 notes=3 controlEvents=2 created=\n"));
     CHECK_TRUE("FR-7 migration", "migrated output written", fs::exists(outJson));
@@ -1569,7 +1610,7 @@ void testV1MigrationViaCli() {
     CHECK_EQ("FR-7 migration", "migrated v2 text matches expected", migrated, kMigrationV3);
 
     const json parsed = parseJsonOrNull(migrated);
-    CHECK_EQ("FR-7 migration", "migrated version 3", parsed.value("version", -1), 3);
+    CHECK_EQ("FR-7 migration", "migrated version 4", parsed.value("version", -1), 4);
     CHECK_EQ("FR-7 migration", "migrated nextId 10", parsed.value("nextId", -1), 10);
     CHECK_EQ("FR-7 migration", "migratedFromV1 is not written to JSON", parsed.contains("migratedFromV1"), false);
     CHECK_EQ("FR-7 migration", "timeline tempo preserved", parsed["tempoMap"].size(), 2U);
@@ -1617,12 +1658,12 @@ void testV1MigrationViaCli() {
     CHECK_EQ("FR-7 migration", "show v1 summary", showRun.out,
              std::string("ppq=960 tracks=2 clips=2 notes=3 controlEvents=2\n"));
     CHECK_TRUE("FR-7 migration", "show v1 prints migration notice",
-               showRun.err.find("migrated project from version 1 to version 3") != std::string::npos);
+               showRun.err.find("migrated project from version 1 to version 4") != std::string::npos);
 
     const RunResult notesRun = runCli({"notes", inJson.string(), "c2"});
     CHECK_EQ("FR-7 migration", "notes v1 exit 0", notesRun.exitCode, 0);
     CHECK_TRUE("FR-7 migration", "notes v1 prints migration notice",
-               notesRun.err.find("migrated project from version 1 to version 3") != std::string::npos);
+               notesRun.err.find("migrated project from version 1 to version 4") != std::string::npos);
     CHECK_EQ("FR-7 migration", "notes v1 uses migrated relative ticks and ids", notesRun.out,
              std::string("[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":480},"
                          "{\"id\":\"n4\",\"pitch\":62,\"velocity\":90,\"channel\":1,\"startTick\":480,\"durationTicks\":480}]\n"));
@@ -1630,7 +1671,7 @@ void testV1MigrationViaCli() {
     const RunResult controlsRun = runCli({"controls", inJson.string(), "c2"});
     CHECK_EQ("FR-7 migration", "controls v1 exit 0", controlsRun.exitCode, 0);
     CHECK_TRUE("FR-7 migration", "controls v1 prints migration notice",
-               controlsRun.err.find("migrated project from version 1 to version 3") != std::string::npos);
+               controlsRun.err.find("migrated project from version 1 to version 4") != std::string::npos);
     CHECK_EQ("FR-7 migration", "controls v1 uses migrated events", controlsRun.out,
              std::string("[{\"id\":\"e5\",\"tick\":0,\"type\":\"program_change\",\"channel\":2,\"program\":5},"
                          "{\"id\":\"e6\",\"tick\":240,\"type\":\"control_change\",\"channel\":2,\"number\":7,\"value\":100}]\n"));
@@ -1654,7 +1695,7 @@ void testV1MigrationViaCli() {
     const RunResult direct = runCli({"json2midi", inJson.string(), midDirect.string()});
     CHECK_EQ("FR-7 migration", "json2midi v1 exit 0", direct.exitCode, 0);
     CHECK_TRUE("FR-7 migration", "json2midi v1 prints migration notice",
-               direct.err.find("migrated project from version 1 to version 3") != std::string::npos);
+               direct.err.find("migrated project from version 1 to version 4") != std::string::npos);
     CHECK_EQ("FR-7 migration", "json2midi on v1 produces same bytes as migrated export",
              fs::exists(midDirect) ? readTextFile(midDirect) : std::string("<missing>"),
              fs::exists(mid1) ? readTextFile(mid1) : std::string("<missing>"));
@@ -1767,7 +1808,7 @@ void testV1MigrationEdgeCases() {
 const std::string kBaseV2 =
     "{\n"
     "  \"format\": \"daw.project\",\n"
-    "  \"version\": 3,\n"
+    "  \"version\": 4,\n"
     "  \"ppq\": 960,\n"
     "  \"nextId\": 10,\n"
     "  \"tempoMap\": [\n"
@@ -1781,6 +1822,8 @@ const std::string kBaseV2 =
     "    { \"tick\": 0, \"sharpsFlats\": 0, \"minor\": false }\n"
     "  ],\n"
     "  \"markers\": [\n"
+    "  ],\n"
+    "  \"audioSources\": [\n"
     "  ],\n"
     "  \"tracks\": [\n"
     "    {\n"
@@ -1805,7 +1848,15 @@ const std::string kBaseV2 =
     "          \"controlEvents\": [\n"
     "            { \"id\": \"e5\", \"tick\": 0, \"type\": \"control_change\", \"channel\": 0, \"number\": 7, \"value\": 100 },\n"
     "            { \"id\": \"e6\", \"tick\": 100, \"type\": \"program_change\", \"channel\": 0, \"program\": 3 }\n"
-    "          ]\n"
+    "          ],\n"
+    "          \"kind\": \"midi\",\n"
+    "          \"sourceId\": \"\",\n"
+    "          \"sourceOffsetTicks\": 0,\n"
+    "          \"gain\": 1.0,\n"
+    "          \"fadeInTicks\": 0,\n"
+    "          \"fadeOutTicks\": 0,\n"
+    "          \"loopEnabled\": false,\n"
+    "          \"loopTicks\": 0\n"
     "        }\n"
     "      ],\n"
     "      \"automation\": []\n"
@@ -1828,7 +1879,15 @@ const std::string kBaseV2 =
     "          \"notes\": [\n"
     "            { \"id\": \"n9\", \"pitch\": 36, \"velocity\": 80, \"channel\": 2, \"startTick\": 0, \"durationTicks\": 500 }\n"
     "          ],\n"
-    "          \"controlEvents\": []\n"
+    "          \"controlEvents\": [],\n"
+    "          \"kind\": \"midi\",\n"
+    "          \"sourceId\": \"\",\n"
+    "          \"sourceOffsetTicks\": 0,\n"
+    "          \"gain\": 1.0,\n"
+    "          \"fadeInTicks\": 0,\n"
+    "          \"fadeOutTicks\": 0,\n"
+    "          \"loopEnabled\": false,\n"
+    "          \"loopTicks\": 0\n"
     "        }\n"
     "      ],\n"
     "      \"automation\": []\n"
@@ -1853,8 +1912,8 @@ void testV1JsonValidationErrors() {
          "{\"format\":\"other\",\"version\":1,\"ppq\":960,"
          "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
          "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
-        {"unsupported version 4",
-         "{\"format\":\"daw.project\",\"version\":4,\"ppq\":960,"
+        {"unsupported version 5",
+         "{\"format\":\"daw.project\",\"version\":5,\"ppq\":960,"
          "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
          "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
         {"unsupported version 0",
@@ -2050,7 +2109,7 @@ void testV2JsonValidationErrors() {
         Mutator mutate;
     };
     const std::vector<Case> invalid = {
-        {"unknown version 4", [](json& o) { o["version"] = 4; }},
+        {"unknown version 5", [](json& o) { o["version"] = 5; }},
         {"version non-integer", [](json& o) { o["version"] = "2"; }},
         {"missing version", [](json& o) { o.erase("version"); }},
         {"wrong format", [](json& o) { o["format"] = "other"; }},
@@ -2485,7 +2544,7 @@ void testCliEditEmptyBatchAndSummary() {
     if (!fs::exists(outPath)) return;
     const json out = parseJsonOrNull(readTextFile(outPath));
     CHECK_EQ("FR-5 edit", "output track renamed", out["tracks"][0].value("name", ""), std::string("Keys"));
-    CHECK_EQ("FR-5 edit", "output version 3", out.value("version", -1), 3);
+    CHECK_EQ("FR-5 edit", "output version 4", out.value("version", -1), 4);
     CHECK_EQ("FR-5 edit", "nextId unchanged when no created ids", out.value("nextId", -1), 10);
     const RunResult showRun = runCli({"show", outPath.string()});
     CHECK_EQ("FR-5 show", "show edited output", showRun.out,
@@ -3233,7 +3292,7 @@ void testRealMidiFileRoundTrip() {
     if (!fs::exists(json1)) return;
     const std::string text1 = readTextFile(json1);
     const json parsed1 = parseJsonOrNull(text1);
-    CHECK_EQ("FR-8 real file", "real file JSON version 3", parsed1.value("version", -1), 3);
+    CHECK_EQ("FR-8 real file", "real file JSON version 4", parsed1.value("version", -1), 4);
     CHECK_EQ("FR-8 real file", "real file three tracks", parsed1["tracks"].size(), 3U);
     CHECK_EQ("FR-8 real file", "real file three clips (one per track)", [&]() {
                  size_t n = 0;
@@ -3607,7 +3666,7 @@ void testMidiImportExportRoundTripStability() {
     CHECK_EQ("FR-8 stability", "midi2json #1 counts", r1.out.substr(0, r1.out.find('\n')),
              std::string("tracks=2 notes=3 controlEvents=3"));
     const json parsed = parseJsonOrNull(fs::exists(j1) ? readTextFile(j1) : "");
-    CHECK_EQ("FR-8 stability", "project version 3", parsed.value("version", -1), 3);
+    CHECK_EQ("FR-8 stability", "project version 4", parsed.value("version", -1), 4);
     CHECK_EQ("FR-8 stability", "nextId = 11", parsed.value("nextId", -1), 11);
     if (parsed.is_object() && parsed["tracks"].size() == 2U) {
         const json* leadClip = firstClipOfTrack(parsed, "Lead");
@@ -3656,6 +3715,46 @@ std::uint32_t readLe32(const WavBytes& data, std::size_t offset) {
 std::string tagAt(const WavBytes& data, std::size_t offset) {
     return std::string(data.begin() + static_cast<std::ptrdiff_t>(offset),
                        data.begin() + static_cast<std::ptrdiff_t>(offset + 4));
+}
+
+void appendLe16(WavBytes& out, std::uint16_t value) {
+    out.push_back(static_cast<std::uint8_t>(value & 0xFF));
+    out.push_back(static_cast<std::uint8_t>((value >> 8) & 0xFF));
+}
+
+void appendLe32(WavBytes& out, std::uint32_t value) {
+    out.push_back(static_cast<std::uint8_t>(value & 0xFF));
+    out.push_back(static_cast<std::uint8_t>((value >> 8) & 0xFF));
+    out.push_back(static_cast<std::uint8_t>((value >> 16) & 0xFF));
+    out.push_back(static_cast<std::uint8_t>((value >> 24) & 0xFF));
+}
+
+// Writes a minimal 16-bit PCM stereo 48 kHz WAV (44-byte RIFF/fmt/data header) for audio source
+// fixtures; frames are interleaved (left, right) pairs of int16 sample values.
+void writePcmWav(const fs::path& path, const std::vector<std::pair<std::int16_t, std::int16_t>>& frames) {
+    WavBytes out;
+    const auto tag = [&out](const char* text) {
+        for (const char* p = text; *p != '\0'; ++p) out.push_back(static_cast<std::uint8_t>(*p));
+    };
+    const std::uint32_t dataBytes = static_cast<std::uint32_t>(frames.size() * 4);
+    tag("RIFF");
+    appendLe32(out, 36 + dataBytes);
+    tag("WAVE");
+    tag("fmt ");
+    appendLe32(out, 16);
+    appendLe16(out, 1);
+    appendLe16(out, 2);
+    appendLe32(out, 48000);
+    appendLe32(out, 48000 * 4);
+    appendLe16(out, 4);
+    appendLe16(out, 16);
+    tag("data");
+    appendLe32(out, dataBytes);
+    for (const auto& [left, right] : frames) {
+        appendLe16(out, static_cast<std::uint16_t>(left));
+        appendLe16(out, static_cast<std::uint16_t>(right));
+    }
+    writeBytesFile(path, out);
 }
 
 struct WavInfo {
@@ -3768,12 +3867,12 @@ std::int64_t expectedSampleForTick(std::int64_t tick, int ppq, int sampleRate,
     return static_cast<std::int64_t>(frames >= 0 ? frames + 0.5L : frames - 0.5L);
 }
 
-// A minimal v3 project JSON with one or more tracks supplied by the caller.
+// A minimal v4 project JSON with one or more tracks supplied by the caller.
 json v2Project(const json& tracks, const json& tempoMap = json::array(),
                const json& timeSignatures = json::array()) {
     json project;
     project["format"] = "daw.project";
-    project["version"] = 3;
+    project["version"] = 4;
     project["ppq"] = 960;
     project["nextId"] = 1000;
     project["tempoMap"] = tempoMap.empty()
@@ -3784,6 +3883,7 @@ json v2Project(const json& tracks, const json& tempoMap = json::array(),
         : timeSignatures;
     project["keySignatures"] = json::array();
     project["markers"] = json::array();
+    project["audioSources"] = json::array();
     project["tracks"] = tracks;
     return project;
 }
@@ -3806,7 +3906,10 @@ json v2Track(const std::string& id, const json& clips, double gain = 1.0, double
 json v2Clip(const std::string& id, std::int64_t startTick, std::int64_t lengthTicks,
             const json& notes) {
     return json{{"id", id}, {"startTick", startTick}, {"lengthTicks", lengthTicks},
-                {"notes", notes}, {"controlEvents", json::array()}};
+                {"notes", notes}, {"controlEvents", json::array()},
+                {"kind", "midi"}, {"sourceId", ""}, {"sourceOffsetTicks", 0},
+                {"gain", 1.0}, {"fadeInTicks", 0}, {"fadeOutTicks", 0},
+                {"loopEnabled", false}, {"loopTicks", 0}};
 }
 
 json v2Lane(const std::string& id, const std::string& parameter,
@@ -3993,7 +4096,7 @@ void testRenderV1Migration() {
     const RenderFile rendered = renderProjectText("v3_mig_v1", kMigrationV1);
     CHECK_EQ("v0.3 v1 migration", "render v1 exit 0", rendered.run.exitCode, 0);
     CHECK_TRUE("v0.3 v1 migration", "render v1 prints migration notice to stderr",
-               rendered.run.err.find("note: migrated project from version 1 to version 3") != std::string::npos);
+               rendered.run.err.find("note: migrated project from version 1 to version 4") != std::string::npos);
     CHECK_TRUE("v0.3 v1 migration", "stdout summary printed",
                rendered.run.out.rfind("rendered: ", 0) == 0);
     CHECK_TRUE("v0.3 v1 migration", "WAV file written", fs::exists(rendered.wavPath));
@@ -4461,7 +4564,7 @@ void testRenderErrorHandling() {
     // Unknown project version.
     {
         json project = dataModelExampleProject();
-        project["version"] = 4;
+        project["version"] = 5;
         expectNoWav("v3_err_version", project, 1, "unsupported version");
     }
     // Missing input file.
@@ -4590,11 +4693,11 @@ void testRenderPerformance60s() {
 
 // ---------- v0.7.0: schema v3, markers, list_markers, quantize/split/merge (editing enhancements) ----------
 
-// Canonical v3 project with two markers (m5@0 Intro, m6@960 Verse), one track t1/c2/n3/e4, nextId 7.
+// Canonical v4 project with two markers (m5@0 Intro, m6@960 Verse), one track t1/c2/n3/e4, nextId 7.
 const std::string kMarkersV3 =
     "{\n"
     "  \"format\": \"daw.project\",\n"
-    "  \"version\": 3,\n"
+    "  \"version\": 4,\n"
     "  \"ppq\": 960,\n"
     "  \"nextId\": 7,\n"
     "  \"tempoMap\": [\n"
@@ -4608,6 +4711,8 @@ const std::string kMarkersV3 =
     "  \"markers\": [\n"
     "    { \"id\": \"m5\", \"tick\": 0, \"name\": \"Intro\" },\n"
     "    { \"id\": \"m6\", \"tick\": 960, \"name\": \"Verse\" }\n"
+    "  ],\n"
+    "  \"audioSources\": [\n"
     "  ],\n"
     "  \"tracks\": [\n"
     "    {\n"
@@ -4630,7 +4735,15 @@ const std::string kMarkersV3 =
     "          ],\n"
     "          \"controlEvents\": [\n"
     "            { \"id\": \"e4\", \"tick\": 0, \"type\": \"control_change\", \"channel\": 0, \"number\": 7, \"value\": 100 }\n"
-    "          ]\n"
+    "          ],\n"
+    "          \"kind\": \"midi\",\n"
+    "          \"sourceId\": \"\",\n"
+    "          \"sourceOffsetTicks\": 0,\n"
+    "          \"gain\": 1.0,\n"
+    "          \"fadeInTicks\": 0,\n"
+    "          \"fadeOutTicks\": 0,\n"
+    "          \"loopEnabled\": false,\n"
+    "          \"loopTicks\": 0\n"
     "        }\n"
     "      ],\n"
     "      \"automation\": []\n"
@@ -4648,41 +4761,43 @@ void testV07V3RoundTripAndSourceVersionHidden() {
     RunResult importRun;
     const json imported = midiToJson("v07_roundtrip", smf(0, 480, {track}), &importRun);
     CHECK_EQ("v0.7.0 roundtrip", "midi2json exit 0", importRun.exitCode, 0);
-    CHECK_EQ("v0.7.0 roundtrip", "midi2json output version 3", imported.value("version", -1), 3);
+    CHECK_EQ("v0.7.0 roundtrip", "midi2json output version 4", imported.value("version", -1), 4);
     if (fs::exists(gTmpDir / "v07_roundtrip.json")) {
         const std::string importedText = readTextFile(gTmpDir / "v07_roundtrip.json");
-        CHECK_TRUE("v0.7.0 roundtrip", "midi2json text has version 3 marker",
-                   importedText.find("\"version\": 3,") != std::string::npos);
+        CHECK_TRUE("v0.7.0 roundtrip", "midi2json text has version 4 marker",
+                   importedText.find("\"version\": 4,") != std::string::npos);
+        CHECK_TRUE("v0.7.0 roundtrip", "midi2json text has empty audioSources array",
+                   importedText.find("\"audioSources\": [\n  ],\n") != std::string::npos);
         CHECK_TRUE("v0.7.0 roundtrip", "midi2json text has empty markers array",
                    importedText.find("\"markers\": [\n  ],\n") != std::string::npos);
         CHECK_TRUE("v0.7.0 roundtrip", "midi2json text has no sourceVersion",
                    importedText.find("sourceVersion") == std::string::npos);
     }
 
-    // A canonical v3 project containing markers reads through show/notes/edit with no stderr.
+    // A canonical v4 project containing markers reads through show/notes/edit with no stderr.
     const fs::path markersPath = gTmpDir / "v07_markers_in.json";
     const fs::path editOut = gTmpDir / "v07_markers_edit_out.json";
     writeTextFile(markersPath, kMarkersV3);
     const RunResult showRun = runCli({"show", markersPath.string()});
-    CHECK_EQ("v0.7.0 roundtrip", "show v3 markers exit 0", showRun.exitCode, 0);
-    CHECK_EQ("v0.7.0 roundtrip", "show v3 markers no stderr", showRun.err, std::string());
-    CHECK_EQ("v0.7.0 roundtrip", "show v3 markers summary", showRun.out,
+    CHECK_EQ("v0.7.0 roundtrip", "show v4 markers exit 0", showRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 roundtrip", "show v4 markers no stderr", showRun.err, std::string());
+    CHECK_EQ("v0.7.0 roundtrip", "show v4 markers summary", showRun.out,
              std::string("ppq=960 tracks=1 clips=1 notes=1 controlEvents=1\n"));
     const RunResult notesRun = runCli({"notes", markersPath.string(), "c2"});
-    CHECK_EQ("v0.7.0 roundtrip", "notes v3 markers exit 0", notesRun.exitCode, 0);
-    CHECK_EQ("v0.7.0 roundtrip", "notes v3 markers no stderr", notesRun.err, std::string());
-    CHECK_EQ("v0.7.0 roundtrip", "notes v3 markers output", notesRun.out,
+    CHECK_EQ("v0.7.0 roundtrip", "notes v4 markers exit 0", notesRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 roundtrip", "notes v4 markers no stderr", notesRun.err, std::string());
+    CHECK_EQ("v0.7.0 roundtrip", "notes v4 markers output", notesRun.out,
              std::string("[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":480}]\n"));
     fs::remove(editOut);
     const RunResult editRun = runEdit("v07_markers_empty", markersPath, json::array(), editOut);
-    CHECK_EQ("v0.7.0 roundtrip", "edit v3 markers empty batch exit 0", editRun.exitCode, 0);
-    CHECK_EQ("v0.7.0 roundtrip", "edit v3 markers empty batch no stderr", editRun.err, std::string());
-    CHECK_EQ("v0.7.0 roundtrip", "edit v3 markers empty batch summary", editRun.out,
+    CHECK_EQ("v0.7.0 roundtrip", "edit v4 markers empty batch exit 0", editRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 roundtrip", "edit v4 markers empty batch no stderr", editRun.err, std::string());
+    CHECK_EQ("v0.7.0 roundtrip", "edit v4 markers empty batch summary", editRun.out,
              std::string("tracks=1 notes=1 controlEvents=1 created=\n"));
-    CHECK_EQ("v0.7.0 roundtrip", "edit v3 markers empty batch text equals canonical input",
+    CHECK_EQ("v0.7.0 roundtrip", "edit v4 markers empty batch text equals canonical input",
              fs::exists(editOut) ? readTextFile(editOut) : std::string("<missing>"), kMarkersV3);
 
-    // v1, v2 and v3 inputs: edit output never contains sourceVersion or migratedFromV1.
+    // v1, v2 and v4 inputs: edit output never contains sourceVersion or migratedFromV1.
     const fs::path v1Path = gTmpDir / "v07_rt_v1.json";
     const fs::path v2Path = gTmpDir / "v07_rt_v2.json";
     const fs::path v3Path = gTmpDir / "v07_rt_v3.json";
@@ -4701,8 +4816,8 @@ void testV07V3RoundTripAndSourceVersionHidden() {
     const RunResult v3Edit = runEdit("v07_rt_v3", v3Path, json::array(), v3Out);
     CHECK_EQ("v0.7.0 roundtrip", "edit v1 input exit 0", v1Edit.exitCode, 0);
     CHECK_EQ("v0.7.0 roundtrip", "edit v2 input exit 0", v2Edit.exitCode, 0);
-    CHECK_EQ("v0.7.0 roundtrip", "edit v3 input exit 0", v3Edit.exitCode, 0);
-    CHECK_EQ("v0.7.0 roundtrip", "edit v3 input no stderr", v3Edit.err, std::string());
+    CHECK_EQ("v0.7.0 roundtrip", "edit v4 input exit 0", v3Edit.exitCode, 0);
+    CHECK_EQ("v0.7.0 roundtrip", "edit v4 input no stderr", v3Edit.err, std::string());
     for (const auto& [label, outPath] : {std::pair<const char*, fs::path>{"v1", v1Out},
                                          {"v2", v2Out}, {"v3", v3Out}}) {
         const std::string text = fs::exists(outPath) ? readTextFile(outPath) : std::string("<missing>");
@@ -4710,13 +4825,13 @@ void testV07V3RoundTripAndSourceVersionHidden() {
                    fs::exists(outPath) && text.find("sourceVersion") == std::string::npos);
         CHECK_TRUE("v0.7.0 roundtrip", std::string(label) + " edit output has no migratedFromV1",
                    fs::exists(outPath) && text.find("migratedFromV1") == std::string::npos);
-        CHECK_TRUE("v0.7.0 roundtrip", std::string(label) + " edit output is version 3",
-                   fs::exists(outPath) && parseJsonOrNull(text).value("version", -1) == 3);
+        CHECK_TRUE("v0.7.0 roundtrip", std::string(label) + " edit output is version 4",
+                   fs::exists(outPath) && parseJsonOrNull(text).value("version", -1) == 4);
     }
 }
 
 void testV07V2ToV3Migration() {
-    const std::string notice = "note: migrated project from version 2 to version 3\n";
+    const std::string notice = "note: migrated project from version 2 to version 4\n";
     const fs::path v2Path = gTmpDir / "v07_v2_mig.json";
     const fs::path v2Out = gTmpDir / "v07_v2_mig_out.json";
     const fs::path queryPath = gTmpDir / "v07_v2_mig_query.json";
@@ -4727,7 +4842,7 @@ void testV07V2ToV3Migration() {
     writeTextFile(queryPath, R"({"schema":1,"queries":[{"op":"list_markers"}]})");
     fs::remove(v2Out);
 
-    // show / edit / query all migrate v2 -> v3 and print the exact notice on stderr.
+    // show / edit / query all migrate v2 -> v4 and print the exact notice on stderr.
     const RunResult showRun = runCli({"show", v2Path.string()});
     CHECK_EQ("FR-7 migration", "show v2 exit 0", showRun.exitCode, 0);
     CHECK_EQ("FR-7 migration", "show v2 exact migration notice", showRun.err, notice);
@@ -4741,16 +4856,16 @@ void testV07V2ToV3Migration() {
              std::string("tracks=2 notes=3 controlEvents=2 created=\n"));
     const std::string saved = fs::exists(v2Out) ? readTextFile(v2Out) : std::string("<missing>");
     const json parsed = parseJsonOrNull(saved);
-    CHECK_EQ("FR-7 migration", "v2 migrated output version 3", parsed.value("version", -1), 3);
+    CHECK_EQ("FR-7 migration", "v2 migrated output version 4", parsed.value("version", -1), 4);
     CHECK_EQ("FR-7 migration", "v2 migrated output empty markers", parsed.contains("markers") ? parsed["markers"].size() : 99U, 0U);
     CHECK_TRUE("FR-7 migration", "v2 migrated output has empty markers text",
                saved.find("\"markers\": [\n  ],\n") != std::string::npos);
-    CHECK_EQ("FR-7 migration", "v2 migrated output collapses to canonical v3 text", saved, kBaseV2);
+    CHECK_EQ("FR-7 migration", "v2 migrated output collapses to canonical v4 text", saved, kBaseV2);
 
     if (fs::exists(v2Out)) {
         const RunResult reread = runCli({"show", v2Out.string()});
-        CHECK_EQ("FR-7 migration", "re-read migrated v3 exit 0", reread.exitCode, 0);
-        CHECK_EQ("FR-7 migration", "re-read migrated v3 no notice", reread.err, std::string());
+        CHECK_EQ("FR-7 migration", "re-read migrated v4 exit 0", reread.exitCode, 0);
+        CHECK_EQ("FR-7 migration", "re-read migrated v4 no notice", reread.err, std::string());
     } else {
         CHECK_TRUE("FR-7 migration", "v2 migrated output written", false);
     }
@@ -4777,7 +4892,7 @@ void testV07V2ToV3Migration() {
     CHECK_EQ("FR-7 migration", "v2 with markers edit exit 0", markersEdit.exitCode, 0);
     CHECK_EQ("FR-7 migration", "v2 with markers edit exact migration notice", markersEdit.err, notice);
     const std::string markersSaved = fs::exists(v2MarkersOut) ? readTextFile(v2MarkersOut) : std::string("<missing>");
-    CHECK_EQ("FR-7 migration", "v2 markers discarded (saved text equals canonical v3 without markers)",
+    CHECK_EQ("FR-7 migration", "v2 markers discarded (saved text equals canonical v4 without markers)",
              markersSaved, kBaseV2);
     const RunResult markersQuery = runCli({"query", v2MarkersPath.string(), queryPath.string()});
     CHECK_EQ("FR-7 migration", "v2 with markers query exit 0", markersQuery.exitCode, 0);
@@ -4790,17 +4905,17 @@ void testV07V1ToV3Migration() {
     writeTextFile(v1Path, kMigrationV1);
     fs::remove(v1Out);
     const RunResult editRun = runEdit("v07_v1_mig", v1Path, json::array(), v1Out);
-    CHECK_EQ("FR-7 migration", "v1->v3 edit exit 0", editRun.exitCode, 0);
-    CHECK_EQ("FR-7 migration", "v1->v3 edit exact migration notice", editRun.err,
-             std::string("note: migrated project from version 1 to version 3\n"));
-    CHECK_EQ("FR-7 migration", "v1->v3 edit summary", editRun.out,
+    CHECK_EQ("FR-7 migration", "v1->v4 edit exit 0", editRun.exitCode, 0);
+    CHECK_EQ("FR-7 migration", "v1->v4 edit exact migration notice", editRun.err,
+             std::string("note: migrated project from version 1 to version 4\n"));
+    CHECK_EQ("FR-7 migration", "v1->v4 edit summary", editRun.out,
              std::string("tracks=2 notes=3 controlEvents=2 created=\n"));
-    CHECK_EQ("FR-7 migration", "v1->v3 saved text matches canonical v3 fixture",
+    CHECK_EQ("FR-7 migration", "v1->v4 saved text matches canonical v4 fixture",
              fs::exists(v1Out) ? readTextFile(v1Out) : std::string("<missing>"), kMigrationV3);
     if (fs::exists(v1Out)) {
         const RunResult reread = runCli({"show", v1Out.string()});
-        CHECK_EQ("FR-7 migration", "v1->v3 re-read exit 0", reread.exitCode, 0);
-        CHECK_EQ("FR-7 migration", "v1->v3 re-read no notice", reread.err, std::string());
+        CHECK_EQ("FR-7 migration", "v1->v4 re-read exit 0", reread.exitCode, 0);
+        CHECK_EQ("FR-7 migration", "v1->v4 re-read no notice", reread.err, std::string());
     }
 }
 
@@ -5003,15 +5118,15 @@ void testV07ListMarkersQueryOp() {
              "\"route\":\"master\",\"instrument\":{\"id\":\"builtin.synth\",\"preset\":\"default\"},\"clips\":[{\"id\":\"c2\","
              "\"startTick\":0,\"lengthTicks\":960,\"notes\":[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,"
              "\"startTick\":0,\"durationTicks\":480}],\"controlEvents\":[{\"id\":\"e4\",\"tick\":0,\"type\":\"control_change\","
-             "\"channel\":0,\"number\":7,\"value\":100}]}],\"automation\":[]}],"
+             "\"channel\":0,\"number\":7,\"value\":100}],\"kind\":\"midi\",\"sourceId\":\"\",\"sourceOffsetTicks\":0,\"gain\":1.0,\"fadeInTicks\":0,\"fadeOutTicks\":0,\"loopEnabled\":false,\"loopTicks\":0}],\"automation\":[]}],"
              "{\"id\":\"t1\",\"name\":\"Piano\",\"channel\":0,\"gain\":1.0,\"pan\":0.0,\"mute\":false,\"solo\":false,"
              "\"route\":\"master\",\"instrument\":{\"id\":\"builtin.synth\",\"preset\":\"default\"},\"clips\":[{\"id\":\"c2\","
              "\"startTick\":0,\"lengthTicks\":960,\"notes\":[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,"
              "\"startTick\":0,\"durationTicks\":480}],\"controlEvents\":[{\"id\":\"e4\",\"tick\":0,\"type\":\"control_change\","
-             "\"channel\":0,\"number\":7,\"value\":100}]}],\"automation\":[]},"
+             "\"channel\":0,\"number\":7,\"value\":100}],\"kind\":\"midi\",\"sourceId\":\"\",\"sourceOffsetTicks\":0,\"gain\":1.0,\"fadeInTicks\":0,\"fadeOutTicks\":0,\"loopEnabled\":false,\"loopTicks\":0}],\"automation\":[]},"
              "{\"id\":\"c2\",\"startTick\":0,\"lengthTicks\":960,\"notes\":[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,"
              "\"channel\":0,\"startTick\":0,\"durationTicks\":480}],\"controlEvents\":[{\"id\":\"e4\",\"tick\":0,"
-             "\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":100}]},"
+             "\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":100}],\"kind\":\"midi\",\"sourceId\":\"\",\"sourceOffsetTicks\":0,\"gain\":1.0,\"fadeInTicks\":0,\"fadeOutTicks\":0,\"loopEnabled\":false,\"loopTicks\":0},"
              "[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":480}],"
              "[{\"id\":\"e4\",\"tick\":0,\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":100}],"
              "[],{\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],\"timeSignatures\":[{\"tick\":0,"
@@ -5279,31 +5394,689 @@ void testV07SplitAndMergeClips() {
     CHECK_TRUE("v0.7.0 split/merge", "merge non-adjacent: no output written", !fs::exists(errOut));
 }
 
-void testV07UnsupportedVersion4() {
-    const fs::path inPath = gTmpDir / "v07_version4.json";
-    const fs::path outJson = gTmpDir / "v07_version4_edit_out.json";
-    const fs::path outMid = gTmpDir / "v07_version4.mid";
+void testV07UnsupportedVersion5() {
+    const fs::path inPath = gTmpDir / "v07_version5.json";
+    const fs::path outJson = gTmpDir / "v07_version5_edit_out.json";
+    const fs::path outMid = gTmpDir / "v07_version5.mid";
     json doc = parseJsonOrNull(kBaseV2);
-    doc["version"] = 4;
+    doc["version"] = 5;
     writeTextFile(inPath, doc.dump());
-    const std::string exactError = "error: Project JSON: unsupported version 4\n";
+    const std::string exactError = "error: Project JSON: unsupported version 5\n";
 
     const RunResult showRun = runCli({"show", inPath.string()});
-    CHECK_TRUE("v0.7.0 version 4", "show version 4 non-zero", showRun.exitCode != 0);
-    CHECK_EQ("v0.7.0 version 4", "show version 4 exact stderr", showRun.err, exactError);
-    CHECK_EQ("v0.7.0 version 4", "show version 4 stdout empty", showRun.out, std::string());
+    CHECK_TRUE("v0.7.0 version 5", "show version 5 non-zero", showRun.exitCode != 0);
+    CHECK_EQ("v0.7.0 version 5", "show version 5 exact stderr", showRun.err, exactError);
+    CHECK_EQ("v0.7.0 version 5", "show version 5 stdout empty", showRun.out, std::string());
 
     fs::remove(outJson);
-    const RunResult editRun = runEdit("v07_version4", inPath, json::array(), outJson);
-    CHECK_TRUE("v0.7.0 version 4", "edit version 4 non-zero", editRun.exitCode != 0);
-    CHECK_EQ("v0.7.0 version 4", "edit version 4 exact stderr", editRun.err, exactError);
-    CHECK_TRUE("v0.7.0 version 4", "edit version 4 no output written", !fs::exists(outJson));
+    const RunResult editRun = runEdit("v07_version5", inPath, json::array(), outJson);
+    CHECK_TRUE("v0.7.0 version 5", "edit version 5 non-zero", editRun.exitCode != 0);
+    CHECK_EQ("v0.7.0 version 5", "edit version 5 exact stderr", editRun.err, exactError);
+    CHECK_TRUE("v0.7.0 version 5", "edit version 5 no output written", !fs::exists(outJson));
 
     fs::remove(outMid);
     const RunResult exportRun = runCli({"json2midi", inPath.string(), outMid.string()});
-    CHECK_TRUE("v0.7.0 version 4", "json2midi version 4 non-zero", exportRun.exitCode != 0);
-    CHECK_EQ("v0.7.0 version 4", "json2midi version 4 exact stderr", exportRun.err, exactError);
-    CHECK_TRUE("v0.7.0 version 4", "json2midi version 4 no output written", !fs::exists(outMid));
+    CHECK_TRUE("v0.7.0 version 5", "json2midi version 5 non-zero", exportRun.exitCode != 0);
+    CHECK_EQ("v0.7.0 version 5", "json2midi version 5 exact stderr", exportRun.err, exactError);
+    CHECK_TRUE("v0.7.0 version 5", "json2midi version 5 no output written", !fs::exists(outMid));
+}
+
+// ---------- v0.8.0: audio sources/clips, clip loops, sampler, WAV audio render ----------
+// Builds a v4 project with the given audio sources and tracks.
+json v4AudioProject(const json& audioSources, const json& tracks) {
+    json project;
+    project["format"] = "daw.project";
+    project["version"] = 4;
+    project["ppq"] = 960;
+    project["nextId"] = 1000;
+    project["tempoMap"] = json::array({{{"tick", 0}, {"microsecondsPerQuarter", 500000}}});
+    project["timeSignatures"] = json::array({{{"tick", 0}, {"numerator", 4}, {"denominator", 4}}});
+    project["keySignatures"] = json::array();
+    project["markers"] = json::array();
+    project["audioSources"] = audioSources;
+    project["tracks"] = tracks;
+    return project;
+}
+
+json v4AudioClip(const std::string& id, std::int64_t startTick, std::int64_t lengthTicks,
+                 const std::string& sourceId) {
+    return json{{"id", id}, {"startTick", startTick}, {"lengthTicks", lengthTicks},
+                {"notes", json::array()}, {"controlEvents", json::array()},
+                {"kind", "audio"}, {"sourceId", sourceId}, {"sourceOffsetTicks", 0},
+                {"gain", 1.0}, {"fadeInTicks", 0}, {"fadeOutTicks", 0},
+                {"loopEnabled", false}, {"loopTicks", 0}};
+}
+
+void testV08AudioCommandsViaEdit() {
+    // Base project with two tracks (t1/c2 Piano, t7/c8 Bass), no audio sources.
+    const fs::path basePath = gTmpDir / "v08_base.json";
+    writeTextFile(basePath, kBaseV2);
+    const fs::path outPath = gTmpDir / "v08_audio_edit_out.json";
+
+    // add_audio_source creates s-prefixed IDs; add_audio_clip creates a clip with defaults.
+    fs::remove(outPath);
+    const json batch = listOf(
+        cmd("add_audio_source", json{{"path", "kick.wav"}, {"sampleRate", 48000}, {"channels", 2}, {"frameCount", 4800}}),
+        cmd("add_audio_source", json{{"path", "snare.wav"}, {"sampleRate", 44100}, {"channels", 2}, {"frameCount", 22050}}),
+        cmd("add_audio_clip", json{{"trackId", "t1"}, {"startTick", 480}, {"lengthTicks", 480}, {"sourceId", "s10"}}),
+        cmd("add_audio_clip", json{{"trackId", "t1"}, {"startTick", 0}, {"lengthTicks", 240}, {"sourceId", "s11"},
+                                   {"gain", 0.5}, {"fadeInTicks", 120}, {"fadeOutTicks", 60},
+                                   {"loopEnabled", true}, {"loopTicks", 120}}));
+    const RunResult run = runEdit("v08_audio_add", basePath, batch, outPath);
+    CHECK_EQ("v0.8.0 audio", "audio add batch exit 0", run.exitCode, 0);
+    CHECK_EQ("v0.8.0 audio", "audio add batch stderr empty", run.err, std::string());
+    CHECK_EQ("v0.8.0 audio", "audio add batch summary tracks/notes/controlEvents/created", run.out,
+             std::string("tracks=2 notes=3 controlEvents=2 created=s10,s11,c12,c13\n"));
+    CHECK_TRUE("v0.8.0 audio", "audio add batch output written", fs::exists(outPath));
+    if (!fs::exists(outPath)) return;
+    const json saved = parseJsonOrNull(readTextFile(outPath));
+    CHECK_EQ("v0.8.0 audio", "saved version 4", saved.value("version", -1), 4);
+    CHECK_EQ("v0.8.0 audio", "saved nextId 14", saved.value("nextId", -1), 14);
+    CHECK_EQ("v0.8.0 audio", "saved audioSources count 2", saved["audioSources"].size(), 2U);
+    if (saved["audioSources"].size() == 2U) {
+        CHECK_EQ("v0.8.0 audio", "source 0 id", saved["audioSources"][0].value("id", ""), std::string("s10"));
+        CHECK_EQ("v0.8.0 audio", "source 0 path", saved["audioSources"][0].value("path", ""), std::string("kick.wav"));
+        CHECK_EQ("v0.8.0 audio", "source 0 sampleRate", saved["audioSources"][0].value("sampleRate", -1), 48000);
+        CHECK_EQ("v0.8.0 audio", "source 0 channels", saved["audioSources"][0].value("channels", -1), 2);
+        CHECK_EQ("v0.8.0 audio", "source 0 frameCount", saved["audioSources"][0].value("frameCount", -1), 4800);
+        CHECK_EQ("v0.8.0 audio", "source 1 id", saved["audioSources"][1].value("id", ""), std::string("s11"));
+        CHECK_EQ("v0.8.0 audio", "source 1 path", saved["audioSources"][1].value("path", ""), std::string("snare.wav"));
+        CHECK_EQ("v0.8.0 audio", "source 1 sampleRate", saved["audioSources"][1].value("sampleRate", -1), 44100);
+        CHECK_EQ("v0.8.0 audio", "source 1 frameCount", saved["audioSources"][1].value("frameCount", -1), 22050);
+    }
+    const json* clipDefault = findClip(saved, "c12");
+    CHECK_TRUE("v0.8.0 audio", "default audio clip c12 exists", clipDefault != nullptr);
+    if (clipDefault) {
+        CHECK_EQ("v0.8.0 audio", "c12 kind audio", clipDefault->value("kind", ""), std::string("audio"));
+        CHECK_EQ("v0.8.0 audio", "c12 sourceId", clipDefault->value("sourceId", ""), std::string("s10"));
+        CHECK_EQ("v0.8.0 audio", "c12 startTick", clipDefault->value("startTick", -1), 480);
+        CHECK_EQ("v0.8.0 audio", "c12 lengthTicks", clipDefault->value("lengthTicks", -1), 480);
+        CHECK_EQ("v0.8.0 audio", "c12 sourceOffsetTicks default", clipDefault->value("sourceOffsetTicks", -1), 0);
+        CHECK_EQ("v0.8.0 audio", "c12 gain default", clipDefault->value("gain", -1.0), 1.0);
+        CHECK_EQ("v0.8.0 audio", "c12 fadeInTicks default", clipDefault->value("fadeInTicks", -1), 0);
+        CHECK_EQ("v0.8.0 audio", "c12 fadeOutTicks default", clipDefault->value("fadeOutTicks", -1), 0);
+        CHECK_EQ("v0.8.0 audio", "c12 loopEnabled default", clipDefault->value("loopEnabled", true), false);
+        CHECK_EQ("v0.8.0 audio", "c12 loopTicks default", clipDefault->value("loopTicks", -1), 0);
+        CHECK_EQ("v0.8.0 audio", "c12 notes empty", (*clipDefault)["notes"].size(), 0U);
+        CHECK_EQ("v0.8.0 audio", "c12 controlEvents empty", (*clipDefault)["controlEvents"].size(), 0U);
+    }
+    const json* clipFull = findClip(saved, "c13");
+    CHECK_TRUE("v0.8.0 audio", "full audio clip c13 exists", clipFull != nullptr);
+    if (clipFull) {
+        CHECK_EQ("v0.8.0 audio", "c13 sourceId", clipFull->value("sourceId", ""), std::string("s11"));
+        CHECK_EQ("v0.8.0 audio", "c13 gain", clipFull->value("gain", -1.0), 0.5);
+        CHECK_EQ("v0.8.0 audio", "c13 fadeInTicks", clipFull->value("fadeInTicks", -1), 120);
+        CHECK_EQ("v0.8.0 audio", "c13 fadeOutTicks", clipFull->value("fadeOutTicks", -1), 60);
+        CHECK_EQ("v0.8.0 audio", "c13 loopEnabled", clipFull->value("loopEnabled", false), true);
+        CHECK_EQ("v0.8.0 audio", "c13 loopTicks", clipFull->value("loopTicks", -1), 120);
+    }
+    // Clips are sorted by startTick then id: c13 (0) before c2 (100) before c12 (480).
+    if (saved["tracks"][0]["clips"].size() == 3U) {
+        CHECK_EQ("v0.8.0 audio", "track t1 clip order 0", saved["tracks"][0]["clips"][0].value("id", ""), std::string("c13"));
+        CHECK_EQ("v0.8.0 audio", "track t1 clip order 1", saved["tracks"][0]["clips"][1].value("id", ""), std::string("c2"));
+        CHECK_EQ("v0.8.0 audio", "track t1 clip order 2", saved["tracks"][0]["clips"][2].value("id", ""), std::string("c12"));
+    } else {
+        CHECK_TRUE("v0.8.0 audio", "track t1 has 3 clips", false);
+    }
+    {
+        const std::string savedText = readTextFile(outPath);
+        CHECK_TRUE("v0.8.0 audio", "saved text has non-empty audioSources block",
+                   savedText.find("  \"audioSources\": [\n    { \"id\": \"s10\"") != std::string::npos);
+        CHECK_TRUE("v0.8.0 audio", "saved text audioSources before tracks",
+                   savedText.find("\"audioSources\"") < savedText.find("\"tracks\""));
+    }
+
+    // get_clip query returns the 8 new fields; list_audio_sources returns the sources.
+    const fs::path queryPath = gTmpDir / "v08_audio_query.json";
+    writeTextFile(queryPath,
+                  R"({"schema":1,"queries":[{"op":"list_audio_sources"},{"op":"get_clip","args":{"clipId":"c13"}}]})");
+    const RunResult queryRun = runCli({"query", outPath.string(), queryPath.string()});
+    CHECK_EQ("v0.8.0 audio", "query audio clip exit 0", queryRun.exitCode, 0);
+    CHECK_EQ("v0.8.0 audio", "query audio clip stderr empty", queryRun.err, std::string());
+    CHECK_EQ("v0.8.0 audio", "query audio clip exact output", queryRun.out,
+             std::string("[[{\"id\":\"s10\",\"path\":\"kick.wav\",\"sampleRate\":48000,\"channels\":2,\"frameCount\":4800},"
+                         "{\"id\":\"s11\",\"path\":\"snare.wav\",\"sampleRate\":44100,\"channels\":2,\"frameCount\":22050}],"
+                         "{\"id\":\"c13\",\"startTick\":0,\"lengthTicks\":240,\"notes\":[],\"controlEvents\":[],"
+                         "\"kind\":\"audio\",\"sourceId\":\"s11\",\"sourceOffsetTicks\":0,\"gain\":0.5,"
+                         "\"fadeInTicks\":120,\"fadeOutTicks\":60,\"loopEnabled\":true,\"loopTicks\":120}]\n"));
+
+    const RunResult showAudioRun = runCli({"show", outPath.string()});
+    CHECK_EQ("v0.8.0 audio", "show after audio add exit 0", showAudioRun.exitCode, 0);
+    CHECK_EQ("v0.8.0 audio", "show line unchanged by audio (no source count)", showAudioRun.out,
+             std::string("ppq=960 tracks=2 clips=4 notes=3 controlEvents=2\n"));
+    writeTextFile(queryPath, R"({"schema":1,"queries":[{"op":"get_project_summary"}]})");
+    const RunResult summaryRun = runCli({"query", outPath.string(), queryPath.string()});
+    CHECK_EQ("v0.8.0 audio", "summary query exit 0", summaryRun.exitCode, 0);
+    CHECK_EQ("v0.8.0 audio", "summary shape unchanged (no audioSources count)", summaryRun.out,
+             std::string("[{\"ppq\":960,\"tracks\":2,\"clips\":4,\"notes\":3,\"controlEvents\":2}]\n"));
+
+    // set_audio_clip changes only given fields; set_clip_loop works for audio and midi clips.
+    const fs::path out2 = gTmpDir / "v08_audio_edit_out2.json";
+    fs::remove(out2);
+    const json batch2 = listOf(
+        cmd("set_audio_clip", json{{"clipId", "c13"}, {"sourceId", "s10"}, {"sourceOffsetTicks", 60},
+                                   {"gain", 0.25}, {"fadeInTicks", 30}, {"fadeOutTicks", 10}}),
+        cmd("set_clip_loop", json{{"clipId", "c13"}, {"loopEnabled", false}, {"loopTicks", 0}}),
+        cmd("set_clip_loop", json{{"clipId", "c2"}, {"loopEnabled", true}, {"loopTicks", 240}}),
+        cmd("move_clip", json{{"clipId", "c13"}, {"startTick", 960}}),
+        cmd("resize_clip", json{{"clipId", "c13"}, {"lengthTicks", 120}}));
+    const RunResult run2 = runEdit("v08_audio_set", outPath, batch2, out2);
+    CHECK_EQ("v0.8.0 audio", "audio set batch exit 0", run2.exitCode, 0);
+    CHECK_EQ("v0.8.0 audio", "audio set batch stderr empty", run2.err, std::string());
+    CHECK_EQ("v0.8.0 audio", "audio set batch summary", run2.out,
+             std::string("tracks=2 notes=3 controlEvents=2 created=\n"));
+    if (fs::exists(out2)) {
+        const json saved2 = parseJsonOrNull(readTextFile(out2));
+        const json* updated = findClip(saved2, "c13");
+        CHECK_TRUE("v0.8.0 audio", "updated audio clip c13 exists", updated != nullptr);
+        if (updated) {
+            CHECK_EQ("v0.8.0 audio", "c13 updated sourceId", updated->value("sourceId", ""), std::string("s10"));
+            CHECK_EQ("v0.8.0 audio", "c13 updated sourceOffsetTicks", updated->value("sourceOffsetTicks", -1), 60);
+            CHECK_EQ("v0.8.0 audio", "c13 updated gain", updated->value("gain", -1.0), 0.25);
+            CHECK_EQ("v0.8.0 audio", "c13 updated fadeInTicks", updated->value("fadeInTicks", -1), 30);
+            CHECK_EQ("v0.8.0 audio", "c13 updated fadeOutTicks", updated->value("fadeOutTicks", -1), 10);
+            CHECK_EQ("v0.8.0 audio", "c13 loop disabled", updated->value("loopEnabled", true), false);
+            CHECK_EQ("v0.8.0 audio", "c13 loopTicks 0", updated->value("loopTicks", -1), 0);
+            CHECK_EQ("v0.8.0 audio", "c13 moved startTick", updated->value("startTick", -1), 960);
+            CHECK_EQ("v0.8.0 audio", "c13 resized lengthTicks", updated->value("lengthTicks", -1), 120);
+            CHECK_EQ("v0.8.0 audio", "c13 notes still empty", (*updated)["notes"].size(), 0U);
+        }
+        const json* midiLoop = findClip(saved2, "c2");
+        CHECK_TRUE("v0.8.0 audio", "midi clip c2 exists", midiLoop != nullptr);
+        if (midiLoop) {
+            CHECK_EQ("v0.8.0 audio", "c2 loopEnabled true", midiLoop->value("loopEnabled", false), true);
+            CHECK_EQ("v0.8.0 audio", "c2 loopTicks 240", midiLoop->value("loopTicks", -1), 240);
+            CHECK_EQ("v0.8.0 audio", "c2 midi fields unchanged", midiLoop->value("kind", ""), std::string("midi"));
+        }
+        // set_audio_clip with no optional fields succeeds and leaves content unchanged.
+        const fs::path out3 = gTmpDir / "v08_audio_noop_out.json";
+        fs::remove(out3);
+        const RunResult noop = runEdit("v08_audio_noop", out2,
+            listOf(cmd("set_audio_clip", json{{"clipId", "c13"}})), out3);
+        CHECK_EQ("v0.8.0 audio", "set_audio_clip no fields exit 0", noop.exitCode, 0);
+        CHECK_EQ("v0.8.0 audio", "set_audio_clip no fields stderr empty", noop.err, std::string());
+        if (fs::exists(out3)) {
+            CHECK_EQ("v0.8.0 audio", "set_audio_clip no fields content unchanged",
+                     parseJsonOrNull(readTextFile(out3)), saved2);
+        } else {
+            CHECK_TRUE("v0.8.0 audio", "set_audio_clip no fields output written", false);
+        }
+    } else {
+        CHECK_TRUE("v0.8.0 audio", "audio set batch output written", false);
+    }
+
+    // remove_clip on an audio clip then remove_audio_source succeeds; nextId not reused.
+    if (fs::exists(out2)) {
+        const fs::path out4 = gTmpDir / "v08_audio_remove_out.json";
+        fs::remove(out4);
+        const RunResult rmRun = runEdit("v08_audio_remove", out2,
+            listOf(cmd("remove_clip", json{{"clipId", "c12"}}),
+                   cmd("remove_clip", json{{"clipId", "c13"}}),
+                   cmd("remove_audio_source", json{{"sourceId", "s10"}})), out4);
+        CHECK_EQ("v0.8.0 audio", "remove unreferenced source exit 0", rmRun.exitCode, 0);
+        CHECK_EQ("v0.8.0 audio", "remove unreferenced source stderr empty", rmRun.err, std::string());
+        if (fs::exists(out4)) {
+            const json rem = parseJsonOrNull(readTextFile(out4));
+            CHECK_EQ("v0.8.0 audio", "one source remains", rem["audioSources"].size(), 1U);
+            if (rem["audioSources"].size() == 1U) {
+                CHECK_EQ("v0.8.0 audio", "remaining source s11", rem["audioSources"][0].value("id", ""), std::string("s11"));
+            }
+            CHECK_EQ("v0.8.0 audio", "removed source not in use by clip", findClip(rem, "c13") == nullptr, true);
+        }
+    }
+}
+
+void testV08AudioCommandErrorsViaEdit() {
+    // A v4 project with source s10 referenced by audio clip c11 on track t1.
+    const fs::path projectPath = gTmpDir / "v08_err_project.json";
+    const json source = json{{"id", "s10"}, {"path", "kick.wav"}, {"sampleRate", 48000},
+                             {"channels", 2}, {"frameCount", 4800}};
+    const json clip = v4AudioClip("c11", 480, 480, "s10");
+    json midiClip = v2Clip("c2", 0, 480, json::array({v2Note("n3", 60, 100, 0, 240)}));
+    const json project = v4AudioProject(
+        json::array({source}),
+        json::array({v2Track("t1", json::array({midiClip, clip}))}));
+    writeTextFile(projectPath, project.dump());
+    // Sanity: the fixture itself is accepted with no stderr.
+    const RunResult showRun = runCli({"show", projectPath.string()});
+    CHECK_EQ("v0.8.0 audio errors", "fixture show exit 0", showRun.exitCode, 0);
+    CHECK_EQ("v0.8.0 audio errors", "fixture show stderr empty", showRun.err, std::string());
+    CHECK_EQ("v0.8.0 audio errors", "fixture show line", showRun.out,
+             std::string("ppq=960 tracks=1 clips=2 notes=1 controlEvents=0\n"));
+
+    const fs::path errOut = gTmpDir / "v08_err_out.json";
+    struct ErrCase {
+        const char* name;
+        json commands;
+        const char* stderrText;
+    };
+    const std::vector<ErrCase> cases = {
+        {"remove source in use by audio clip",
+         listOf(cmd("remove_audio_source", json{{"sourceId", "s10"}})),
+         "error: audio source 's10' is in use\n"},
+        {"remove unknown source",
+         listOf(cmd("remove_audio_source", json{{"sourceId", "s99"}})),
+         "error: audio source 's99' does not exist\n"},
+        {"add audio clip unknown source",
+         listOf(cmd("add_audio_clip", json{{"trackId", "t1"}, {"startTick", 0}, {"lengthTicks", 480}, {"sourceId", "s99"}})),
+         "error: audio clip source 's99' does not exist\n"},
+        {"add audio clip empty source",
+         listOf(cmd("add_audio_clip", json{{"trackId", "t1"}, {"startTick", 0}, {"lengthTicks", 480}, {"sourceId", ""}})),
+         "error: audio clip source '' does not exist\n"},
+        {"add audio clip unknown track",
+         listOf(cmd("add_audio_clip", json{{"trackId", "t99"}, {"startTick", 0}, {"lengthTicks", 480}, {"sourceId", "s10"}})),
+         "error: track 't99' does not exist\n"},
+        {"add audio clip loop enabled zero loopTicks",
+         listOf(cmd("add_audio_clip", json{{"trackId", "t1"}, {"startTick", 0}, {"lengthTicks", 480},
+                                           {"sourceId", "s10"}, {"loopEnabled", true}, {"loopTicks", 0}})),
+         "error: clip loopTicks must be positive when loop is enabled\n"},
+        {"add audio clip loop disabled nonzero loopTicks",
+         listOf(cmd("add_audio_clip", json{{"trackId", "t1"}, {"startTick", 0}, {"lengthTicks", 480},
+                                           {"sourceId", "s10"}, {"loopEnabled", false}, {"loopTicks", 10}})),
+         "error: clip loopTicks must be 0 when loop is disabled\n"},
+        {"add audio clip negative gain",
+         listOf(cmd("add_audio_clip", json{{"trackId", "t1"}, {"startTick", 0}, {"lengthTicks", 480},
+                                           {"sourceId", "s10"}, {"gain", -0.5}})),
+         "error: audio clip gain must not be negative\n"},
+        {"add audio clip negative offset",
+         listOf(cmd("add_audio_clip", json{{"trackId", "t1"}, {"startTick", 0}, {"lengthTicks", 480},
+                                           {"sourceId", "s10"}, {"sourceOffsetTicks", -1}})),
+         "error: sourceOffsetTicks out of range 0..0x0FFFFFFF\n"},
+        {"add audio clip exceeding kMaxTick",
+         listOf(cmd("add_audio_clip", json{{"trackId", "t1"}, {"startTick", 100}, {"lengthTicks", 268435400},
+                                           {"sourceId", "s10"}})),
+         "error: clip startTick + lengthTicks exceeds 0x0FFFFFFF\n"},
+        {"set audio clip on midi clip",
+         listOf(cmd("set_audio_clip", json{{"clipId", "c2"}, {"gain", 0.5}})),
+         "error: clip 'c2' is not an audio clip\n"},
+        {"set audio clip unknown source",
+         listOf(cmd("set_audio_clip", json{{"clipId", "c11"}, {"sourceId", "s99"}})),
+         "error: audio clip source 's99' does not exist\n"},
+        {"set audio clip empty source",
+         listOf(cmd("set_audio_clip", json{{"clipId", "c11"}, {"sourceId", ""}})),
+         "error: audio clip source '' does not exist\n"},
+        {"set clip loop enabled zero loopTicks",
+         listOf(cmd("set_clip_loop", json{{"clipId", "c2"}, {"loopEnabled", true}, {"loopTicks", 0}})),
+         "error: clip loopTicks must be positive when loop is enabled\n"},
+        {"set clip loop disabled nonzero loopTicks",
+         listOf(cmd("set_clip_loop", json{{"clipId", "c2"}, {"loopEnabled", false}, {"loopTicks", 10}})),
+         "error: clip loopTicks must be 0 when loop is disabled\n"},
+        {"set clip loop ticks out of range",
+         listOf(cmd("set_clip_loop", json{{"clipId", "c11"}, {"loopEnabled", false}, {"loopTicks", 268435456}})),
+         "error: clip loopTicks out of range 0..0x0FFFFFFF\n"},
+        {"split audio clip rejected",
+         listOf(cmd("split_clip", json{{"clipId", "c11"}, {"tick", 240}})),
+         "error: clip 'c11' is not a midi clip\n"},
+        {"add notes to audio clip rejected",
+         listOf(cmd("add_notes", json{{"clipId", "c11"},
+                                      {"notes", json::array({json{{"pitch", 60}, {"velocity", 100},
+                                                                  {"startTick", 0}, {"durationTicks", 10}}})}})),
+         "error: clip 'c11' is not a midi clip\n"},
+        {"sampler instrument unknown source via set_track_instrument",
+         listOf(cmd("set_track_instrument", json{{"trackId", "t1"},
+                                                 {"instrument", json{{"id", "builtin.sampler"}, {"preset", "s9"}}}})),
+         "error: sampler source 's9' does not exist\n"},
+        {"sampler instrument unknown source via add_track",
+         listOf(cmd("add_track", json{{"name", "Sampler"},
+                                      {"instrument", json{{"id", "builtin.sampler"}, {"preset", "s9"}}}})),
+         "error: sampler source 's9' does not exist\n"},
+    };
+    for (const auto& c : cases) {
+        fs::remove(errOut);
+        const RunResult errRun = runEdit("v08_audio_err", projectPath, c.commands, errOut);
+        CHECK_TRUE("v0.8.0 audio errors", std::string(c.name) + ": non-zero exit", errRun.exitCode != 0);
+        CHECK_EQ("v0.8.0 audio errors", std::string(c.name) + ": exact stderr", errRun.err, std::string(c.stderrText));
+        CHECK_EQ("v0.8.0 audio errors", std::string(c.name) + ": stdout empty", errRun.out, std::string());
+        CHECK_TRUE("v0.8.0 audio errors", std::string(c.name) + ": no output written", !fs::exists(errOut));
+    }
+
+    // A batch whose later command fails leaves no side effects: the first source add must not persist.
+    fs::remove(errOut);
+    const RunResult rollback = runEdit("v08_audio_rollback", projectPath,
+        listOf(cmd("add_audio_source", json{{"path", "extra.wav"}, {"sampleRate", 48000}, {"channels", 2}, {"frameCount", 10}}),
+               cmd("remove_audio_source", json{{"sourceId", "s10"}})), errOut);
+    CHECK_EQ("v0.8.0 audio errors", "failed batch exits 1", rollback.exitCode, 1);
+    CHECK_EQ("v0.8.0 audio errors", "failed batch stderr", rollback.err,
+             std::string("error: audio source 's10' is in use\n"));
+    CHECK_TRUE("v0.8.0 audio errors", "failed batch writes nothing", !fs::exists(errOut));
+
+    // A source referenced only by a builtin.sampler track cannot be removed.
+    const fs::path samplerPath = gTmpDir / "v08_err_sampler_ref.json";
+    writeTextFile(samplerPath, v4AudioProject(
+        json::array({source}),
+        json::array({v2Track("t1", json::array(), 1.0, 0.0, false, false, "builtin.sampler", "s10")})).dump());
+    fs::remove(errOut);
+    const RunResult samplerRm = runEdit("v08_audio_err_sampler", samplerPath,
+        listOf(cmd("remove_audio_source", json{{"sourceId", "s10"}})), errOut);
+    CHECK_EQ("v0.8.0 audio errors", "remove source used by sampler exits 1", samplerRm.exitCode, 1);
+    CHECK_EQ("v0.8.0 audio errors", "remove source used by sampler stderr", samplerRm.err,
+             std::string("error: audio source 's10' is in use\n"));
+    CHECK_TRUE("v0.8.0 audio errors", "remove source used by sampler writes nothing", !fs::exists(errOut));
+}
+
+void testV08ListAudioSourcesQuery() {
+    const fs::path emptyPath = gTmpDir / "v08_list_sources_empty.json";
+    const fs::path projectPath = gTmpDir / "v08_list_sources.json";
+    const fs::path queryPath = gTmpDir / "v08_list_sources_query.json";
+    writeTextFile(emptyPath, kEmptyV2);
+
+    const json sources = json::array({
+        json{{"id", "s5"}, {"path", "tone.wav"}, {"sampleRate", 48000}, {"channels", 2}, {"frameCount", 4}},
+        json{{"id", "s10"}, {"path", "dir/kick sweep.wav"}, {"sampleRate", 44100}, {"channels", 2}, {"frameCount", 22050}},
+    });
+    const json clip = v4AudioClip("c6", 0, 4, "s5");
+    writeTextFile(projectPath, v4AudioProject(sources, json::array({v2Track("t1", json::array({clip}))})).dump());
+
+    // Empty project -> [[]].
+    writeTextFile(queryPath, R"({"schema":1,"queries":[{"op":"list_audio_sources"}]})");
+    const RunResult emptyRun = runCli({"query", emptyPath.string(), queryPath.string()});
+    CHECK_EQ("v0.8.0 list_audio_sources", "empty project exit 0", emptyRun.exitCode, 0);
+    CHECK_EQ("v0.8.0 list_audio_sources", "empty project stderr empty", emptyRun.err, std::string());
+    CHECK_EQ("v0.8.0 list_audio_sources", "empty project output", emptyRun.out, std::string("[[]]\n"));
+
+    // Source array in project order with fixed key order id/path/sampleRate/channels/frameCount.
+    const std::string expected =
+        "[{\"id\":\"s5\",\"path\":\"tone.wav\",\"sampleRate\":48000,\"channels\":2,\"frameCount\":4},"
+        "{\"id\":\"s10\",\"path\":\"dir/kick sweep.wav\",\"sampleRate\":44100,\"channels\":2,\"frameCount\":22050}]";
+    const RunResult listRun = runCli({"query", projectPath.string(), queryPath.string()});
+    CHECK_EQ("v0.8.0 list_audio_sources", "list_audio_sources exit 0", listRun.exitCode, 0);
+    CHECK_EQ("v0.8.0 list_audio_sources", "list_audio_sources stderr empty", listRun.err, std::string());
+    CHECK_EQ("v0.8.0 list_audio_sources", "list_audio_sources exact output", listRun.out, "[" + expected + "]\n");
+    CHECK_EQ("v0.8.0 list_audio_sources", "list_audio_sources source key order",
+             objectKeys(listRun.out, "0/0"),
+             (std::vector<std::string>{"id", "path", "sampleRate", "channels", "frameCount"}));
+    CHECK_EQ("v0.8.0 list_audio_sources", "list_audio_sources preserves project order",
+             objectKeys(listRun.out, "0/1"),
+             (std::vector<std::string>{"id", "path", "sampleRate", "channels", "frameCount"}));
+    CHECK_TRUE("v0.8.0 list_audio_sources", "second source is s10",
+               listRun.out.find("\"id\":\"s10\"") != std::string::npos);
+
+    // args {} and unknown args fields are equivalent.
+    writeTextFile(queryPath, R"({"schema":1,"queries":[{"op":"list_audio_sources","args":{}}]})");
+    const RunResult argsObjRun = runCli({"query", projectPath.string(), queryPath.string()});
+    CHECK_EQ("v0.8.0 list_audio_sources", "args {} exit 0", argsObjRun.exitCode, 0);
+    CHECK_EQ("v0.8.0 list_audio_sources", "args {} output", argsObjRun.out, "[" + expected + "]\n");
+
+    writeTextFile(queryPath, R"({"schema":1,"queries":[{"op":"list_audio_sources","args":{"futureArg":42}}]})");
+    const RunResult unknownArgRun = runCli({"query", projectPath.string(), queryPath.string()});
+    CHECK_EQ("v0.8.0 list_audio_sources", "unknown arg ignored exit 0", unknownArgRun.exitCode, 0);
+    CHECK_EQ("v0.8.0 list_audio_sources", "unknown arg ignored output", unknownArgRun.out, "[" + expected + "]\n");
+
+    // Mixed with get_clip: each clip carries the 8 audio fields; source array follows in order.
+    writeTextFile(queryPath,
+                  R"({"schema":1,"queries":[{"op":"get_clip","args":{"clipId":"c6"}},{"op":"list_audio_sources"}]})");
+    const RunResult mixedRun = runCli({"query", projectPath.string(), queryPath.string()});
+    CHECK_EQ("v0.8.0 list_audio_sources", "mixed query exit 0", mixedRun.exitCode, 0);
+    CHECK_EQ("v0.8.0 list_audio_sources", "mixed query stderr empty", mixedRun.err, std::string());
+    CHECK_EQ("v0.8.0 list_audio_sources", "mixed query exact output", mixedRun.out,
+             std::string("[{\"id\":\"c6\",\"startTick\":0,\"lengthTicks\":4,\"notes\":[],\"controlEvents\":[],"
+                         "\"kind\":\"audio\",\"sourceId\":\"s5\",\"sourceOffsetTicks\":0,\"gain\":1.0,"
+                         "\"fadeInTicks\":0,\"fadeOutTicks\":0,\"loopEnabled\":false,\"loopTicks\":0}," +
+                         expected + "]\n"));
+    // Non-object args (array, null, string, number) fail with the documented error and no stdout.
+    for (const char* badArgs : {"[]", "null", "\"x\"", "1"}) {
+        writeTextFile(queryPath, std::string(R"({"schema":1,"queries":[{"op":"list_audio_sources","args":)") + badArgs + "}]}");
+        const RunResult badRun = runCli({"query", projectPath.string(), queryPath.string()});
+        CHECK_TRUE("v0.8.0 list_audio_sources", std::string("args ") + badArgs + ": non-zero exit", badRun.exitCode != 0);
+        CHECK_EQ("v0.8.0 list_audio_sources", std::string("args ") + badArgs + ": exact stderr", badRun.err,
+                 std::string("error: Query JSON: queries[0].args must be an object\n"));
+        CHECK_EQ("v0.8.0 list_audio_sources", std::string("args ") + badArgs + ": stdout empty", badRun.out, std::string());
+    }
+}
+
+void testV08V3ToV4MigrationNotice() {
+    // A v3 document (no audioSources, clips with the 5 original keys) migrates to the canonical v4 fixture.
+    json v3Doc = parseJsonOrNull(kBaseV2);
+    v3Doc["version"] = 3;
+    v3Doc.erase("audioSources");
+    for (auto& track : v3Doc["tracks"]) {
+        for (auto& clip : track["clips"]) {
+            for (const char* key : {"kind", "sourceId", "sourceOffsetTicks", "gain",
+                                    "fadeInTicks", "fadeOutTicks", "loopEnabled", "loopTicks"}) {
+                clip.erase(key);
+            }
+        }
+    }
+    const fs::path v3Path = gTmpDir / "v08_v3_in.json";
+    const fs::path editOut = gTmpDir / "v08_v3_edit_out.json";
+    writeTextFile(v3Path, v3Doc.dump());
+
+    const std::string notice = "note: migrated project from version 3 to version 4\n";
+    const RunResult showRun = runCli({"show", v3Path.string()});
+    CHECK_EQ("v0.8.0 migration", "show v3 exit 0", showRun.exitCode, 0);
+    CHECK_EQ("v0.8.0 migration", "show v3 exact migration notice", showRun.err, notice);
+    CHECK_EQ("v0.8.0 migration", "show v3 summary", showRun.out,
+             std::string("ppq=960 tracks=2 clips=2 notes=3 controlEvents=2\n"));
+
+    fs::remove(editOut);
+    const RunResult editRun = runEdit("v08_v3_mig", v3Path, json::array(), editOut);
+    CHECK_EQ("v0.8.0 migration", "edit v3 exit 0", editRun.exitCode, 0);
+    CHECK_EQ("v0.8.0 migration", "edit v3 exact migration notice", editRun.err, notice);
+    CHECK_EQ("v0.8.0 migration", "edit v3 summary", editRun.out,
+             std::string("tracks=2 notes=3 controlEvents=2 created=\n"));
+    CHECK_TRUE("v0.8.0 migration", "edit v3 output written", fs::exists(editOut));
+    if (fs::exists(editOut)) {
+        const std::string saved = readTextFile(editOut);
+        CHECK_EQ("v0.8.0 migration", "v3 migrated output equals canonical v4 fixture", saved, kBaseV2);
+        CHECK_TRUE("v0.8.0 migration", "v3 migrated output version 4 text",
+                   saved.find("\"version\": 4,") != std::string::npos);
+        CHECK_TRUE("v0.8.0 migration", "v3 migrated output empty audioSources text",
+                   saved.find("\"audioSources\": [\n  ],\n") != std::string::npos);
+        const json parsed = parseJsonOrNull(saved);
+        CHECK_EQ("v0.8.0 migration", "v3 migrated output version 4", parsed.value("version", -1), 4);
+        CHECK_EQ("v0.8.0 migration", "v3 migrated output audioSources empty",
+                 parsed.contains("audioSources") ? parsed["audioSources"].size() : 99U, 0U);
+        const json* clip = findClip(parsed, "c2");
+        CHECK_TRUE("v0.8.0 migration", "migrated clip c2 present", clip != nullptr);
+        if (clip) {
+            CHECK_EQ("v0.8.0 migration", "migrated clip kind midi", clip->value("kind", ""), std::string("midi"));
+            CHECK_EQ("v0.8.0 migration", "migrated clip sourceId empty", clip->value("sourceId", "x"), std::string(""));
+            CHECK_EQ("v0.8.0 migration", "migrated clip sourceOffsetTicks 0", clip->value("sourceOffsetTicks", -1), 0);
+            CHECK_EQ("v0.8.0 migration", "migrated clip gain 1.0", clip->value("gain", -1.0), 1.0);
+            CHECK_EQ("v0.8.0 migration", "migrated clip fadeInTicks 0", clip->value("fadeInTicks", -1), 0);
+            CHECK_EQ("v0.8.0 migration", "migrated clip fadeOutTicks 0", clip->value("fadeOutTicks", -1), 0);
+            CHECK_EQ("v0.8.0 migration", "migrated clip loopEnabled false", clip->value("loopEnabled", true), false);
+            CHECK_EQ("v0.8.0 migration", "migrated clip loopTicks 0", clip->value("loopTicks", -1), 0);
+        }
+        // Re-reading the saved v4 file produces no migration notice.
+        const RunResult reread = runCli({"show", editOut.string()});
+        CHECK_EQ("v0.8.0 migration", "re-read saved v4 exit 0", reread.exitCode, 0);
+        CHECK_EQ("v0.8.0 migration", "re-read saved v4 no notice", reread.err, std::string());
+    }
+    // notes on a v3 file also prints the v3 -> v4 notice.
+    const RunResult notesRun = runCli({"notes", v3Path.string(), "c2"});
+    CHECK_EQ("v0.8.0 migration", "notes v3 exit 0", notesRun.exitCode, 0);
+    CHECK_EQ("v0.8.0 migration", "notes v3 exact migration notice", notesRun.err, notice);
+}
+
+void testV08MidiLoopRender() {
+    // clip [0, 480), loop 240: note n3 (rel 0, dur 240) repeats at ticks 0 and 240;
+    // note n4 (rel 300 >= loopTicks) is hidden and must not affect the output.
+    const json notesWithHidden = json::array({
+        v2Note("n3", 60, 100, 0, 240, 0),
+        v2Note("n4", 64, 100, 300, 100, 0),
+    });
+    json loopClip = v2Clip("c2", 0, 480, notesWithHidden);
+    loopClip["loopEnabled"] = true;
+    loopClip["loopTicks"] = 240;
+    const json loopProject = v2Project(json::array({v2Track("t1", json::array({loopClip}))}));
+
+    json noHiddenClip = v2Clip("c2", 0, 480, json::array({v2Note("n3", 60, 100, 0, 240, 0)}));
+    noHiddenClip["loopEnabled"] = true;
+    noHiddenClip["loopTicks"] = 240;
+    const json noHiddenProject = v2Project(json::array({v2Track("t1", json::array({noHiddenClip}))}));
+
+    const RenderFile withHidden = renderProject("v08_loop_hidden", loopProject);
+    const RenderFile withoutHidden = renderProject("v08_loop_nohidden", noHiddenProject);
+    CHECK_EQ("v0.8.0 loop", "loop render exit 0", withHidden.run.exitCode, 0);
+    CHECK_EQ("v0.8.0 loop", "loop render stderr empty", withHidden.run.err, std::string());
+    CHECK_EQ("v0.8.0 loop", "loop render exact summary line", withHidden.run.out,
+             std::string("rendered: sampleRate=48000 channels=2 frames=14400 duration=0.300s\n"));
+    CHECK_EQ("v0.8.0 loop", "loop WAV length 44 + 14400 * 4", withHidden.bytes.size(), static_cast<std::size_t>(57644));
+    CHECK_TRUE("v0.8.0 loop", "loop WAV parses as 16-bit stereo RIFF", withHidden.wav.valid);
+    if (withHidden.wav.valid) {
+        CHECK_EQ("v0.8.0 loop", "loop WAV frame count 14400", withHidden.wav.frameCount, 14400U);
+        CHECK_EQ("v0.8.0 loop", "loop WAV data length 57600", readLe32(withHidden.bytes, 40), 57600U);
+    }
+    CHECK_EQ("v0.8.0 loop", "hidden-note render exit 0", withoutHidden.run.exitCode, 0);
+    CHECK_EQ("v0.8.0 loop", "hidden note does not change summary", withoutHidden.run.out, withHidden.run.out);
+    CHECK_TRUE("v0.8.0 loop", "hidden note (rel >= loopTicks) produces byte-identical WAV",
+               !withoutHidden.bytes.empty() && withoutHidden.bytes == withHidden.bytes);
+
+    // The loop output equals a plain clip containing the two repeated notes explicitly at ticks 0 and 240.
+    const json explicitClip = v2Clip("c2", 0, 480, json::array({
+        v2Note("n3", 60, 100, 0, 240, 0),
+        v2Note("n5", 60, 100, 240, 240, 0),
+    }));
+    const RenderFile explicitRender = renderProject(
+        "v08_loop_explicit", v2Project(json::array({v2Track("t1", json::array({explicitClip}))})));
+    CHECK_EQ("v0.8.0 loop", "explicit render exit 0", explicitRender.run.exitCode, 0);
+    CHECK_TRUE("v0.8.0 loop", "loop render equals explicit repeated-notes render",
+               !explicitRender.bytes.empty() && explicitRender.bytes == withHidden.bytes);
+}
+
+void testV08AudioClipAndSamplerRender() {
+    // Four-frame source at 48 kHz: frames (16384, 16384) each (0.5 after int16 decode).
+    const fs::path wavPath = gTmpDir / "v08_tone.wav";
+    writePcmWav(wavPath, {{16384, 16384}, {16384, 16384}, {16384, 16384}, {16384, 16384}});
+    const json source = json{{"id", "s5"}, {"path", "v08_tone.wav"}, {"sampleRate", 48000},
+                             {"channels", 2}, {"frameCount", 4}};
+
+    // Audio clip: startTick 0, lengthTicks 4 (100 frames), gain 1.0.
+    const json audioClip = v4AudioClip("c6", 0, 4, "s5");
+    const RenderFile clipRender = renderProject(
+        "v08_audio_clip", v4AudioProject(json::array({source}),
+                                         json::array({v2Track("t1", json::array({audioClip}))})));
+    CHECK_EQ("v0.8.0 audio render", "audio clip render exit 0", clipRender.run.exitCode, 0);
+    CHECK_EQ("v0.8.0 audio render", "audio clip render stderr empty", clipRender.run.err, std::string());
+    CHECK_EQ("v0.8.0 audio render", "audio clip render exact summary line", clipRender.run.out,
+             std::string("rendered: sampleRate=48000 channels=2 frames=100 duration=0.002s\n"));
+    CHECK_EQ("v0.8.0 audio render", "audio clip WAV length 44 + 100 * 4", clipRender.bytes.size(),
+             static_cast<std::size_t>(44 + 100 * 4));
+    CHECK_TRUE("v0.8.0 audio render", "audio clip WAV parses as 16-bit stereo RIFF", clipRender.wav.valid);
+    if (clipRender.wav.valid) {
+        CHECK_EQ("v0.8.0 audio render", "audio clip WAV frame count 100", clipRender.wav.frameCount, 100U);
+        CHECK_EQ("v0.8.0 audio render", "audio clip WAV data length 400", readLe32(clipRender.bytes, 40), 400U);
+        for (std::size_t i = 0; i < 4 && i < clipRender.wav.left.size(); ++i) {
+            CHECK_EQ("v0.8.0 audio render", "audio clip frame " + std::to_string(i) + " left 16384",
+                     clipRender.wav.left[i], static_cast<std::int16_t>(16384));
+            CHECK_EQ("v0.8.0 audio render", "audio clip frame " + std::to_string(i) + " right 16384",
+                     clipRender.wav.right[i], static_cast<std::int16_t>(16384));
+        }
+        bool restSilent = true;
+        for (std::size_t i = 4; i < clipRender.wav.left.size(); ++i) {
+            if (clipRender.wav.left[i] != 0 || clipRender.wav.right[i] != 0) restSilent = false;
+        }
+        CHECK_TRUE("v0.8.0 audio render", "audio clip frames 4..99 are silent", restSilent);
+    }
+
+    // Audio clip gain 0.5 halves the sample.
+    json halfClip = v4AudioClip("c6", 0, 4, "s5");
+    halfClip["gain"] = 0.5;
+    const RenderFile halfRender = renderProject(
+        "v08_audio_clip_half", v4AudioProject(json::array({source}),
+                                              json::array({v2Track("t1", json::array({halfClip}))})));
+    CHECK_EQ("v0.8.0 audio render", "half gain render exit 0", halfRender.run.exitCode, 0);
+    CHECK_EQ("v0.8.0 audio render", "half gain render summary", halfRender.run.out,
+             std::string("rendered: sampleRate=48000 channels=2 frames=100 duration=0.002s\n"));
+    CHECK_TRUE("v0.8.0 audio render", "half gain WAV parses", halfRender.wav.valid);
+    if (halfRender.wav.valid) {
+        bool firstFour = halfRender.wav.left.size() >= 4;
+        for (std::size_t i = 0; firstFour && i < 4; ++i) {
+            if (halfRender.wav.left[i] != 8192 || halfRender.wav.right[i] != 8192) firstFour = false;
+        }
+        CHECK_TRUE("v0.8.0 audio render", "half gain frames 0..3 are 8192", firstFour);
+        bool restSilent = true;
+        for (std::size_t i = 4; i < halfRender.wav.left.size(); ++i) {
+            if (halfRender.wav.left[i] != 0 || halfRender.wav.right[i] != 0) restSilent = false;
+        }
+        CHECK_TRUE("v0.8.0 audio render", "half gain frames 4..99 are silent", restSilent);
+    }
+
+    // Sampler: builtin.sampler preset s5, note pitch 60 velocity 127 duration 4 ticks (100 frames).
+    // Root pitch 60 plays 1:1; amplitude 127/127 * 0.1 = 0.1; 16384/32767 * 0.1 -> 1638 in int16.
+    const json samplerNote = v2Note("n3", 60, 127, 0, 4, 0);
+    const json samplerClip = v2Clip("c6", 0, 4, json::array({samplerNote}));
+    const json samplerTrack = v2Track("t1", json::array({samplerClip}), 1.0, 0.0, false, false,
+                                      "builtin.sampler", "s5");
+    const RenderFile samplerRender = renderProject(
+        "v08_sampler", v4AudioProject(json::array({source}), json::array({samplerTrack})));
+    CHECK_EQ("v0.8.0 sampler render", "sampler render exit 0", samplerRender.run.exitCode, 0);
+    CHECK_EQ("v0.8.0 sampler render", "sampler render stderr empty", samplerRender.run.err, std::string());
+    CHECK_EQ("v0.8.0 sampler render", "sampler render exact summary line", samplerRender.run.out,
+             std::string("rendered: sampleRate=48000 channels=2 frames=100 duration=0.002s\n"));
+    CHECK_EQ("v0.8.0 sampler render", "sampler WAV length 44 + 100 * 4", samplerRender.bytes.size(),
+             static_cast<std::size_t>(44 + 100 * 4));
+    CHECK_TRUE("v0.8.0 sampler render", "sampler WAV parses as 16-bit stereo RIFF", samplerRender.wav.valid);
+    if (samplerRender.wav.valid) {
+        CHECK_EQ("v0.8.0 sampler render", "sampler WAV frame count 100", samplerRender.wav.frameCount, 100U);
+        for (std::size_t i = 0; i < 4 && i < samplerRender.wav.left.size(); ++i) {
+            CHECK_EQ("v0.8.0 sampler render", "sampler frame " + std::to_string(i) + " left 1638",
+                     samplerRender.wav.left[i], static_cast<std::int16_t>(1638));
+            CHECK_EQ("v0.8.0 sampler render", "sampler frame " + std::to_string(i) + " right 1638",
+                     samplerRender.wav.right[i], static_cast<std::int16_t>(1638));
+        }
+        bool restSilent = true;
+        for (std::size_t i = 4; i < samplerRender.wav.left.size(); ++i) {
+            if (samplerRender.wav.left[i] != 0 || samplerRender.wav.right[i] != 0) restSilent = false;
+        }
+        CHECK_TRUE("v0.8.0 sampler render", "sampler frames 4..99 are silent (source exhausted)", restSilent);
+    }
+
+    // Ramp source [32767, 16384, -16384, -32767] at pitch 60 velocity 127 maps to
+    // [3277, 1638, -1638, -3277] in int16 (sample / 32767 * 0.1 * 32767).
+    const fs::path rampPath = gTmpDir / "v08_ramp.wav";
+    writePcmWav(rampPath, {{32767, 32767}, {16384, 16384}, {-16384, -16384}, {-32767, -32767}});
+    const json rampSource = json{{"id", "s5"}, {"path", "v08_ramp.wav"}, {"sampleRate", 48000},
+                                 {"channels", 2}, {"frameCount", 4}};
+    const RenderFile rampRender = renderProject(
+        "v08_sampler_ramp", v4AudioProject(json::array({rampSource}), json::array({samplerTrack})));
+    CHECK_EQ("v0.8.0 sampler render", "ramp render exit 0", rampRender.run.exitCode, 0);
+    CHECK_EQ("v0.8.0 sampler render", "ramp render summary", rampRender.run.out,
+             std::string("rendered: sampleRate=48000 channels=2 frames=100 duration=0.002s\n"));
+    CHECK_TRUE("v0.8.0 sampler render", "ramp WAV parses", rampRender.wav.valid);
+    if (rampRender.wav.valid && rampRender.wav.left.size() >= 4) {
+        const std::int16_t expected[4] = {3277, 1638, -1638, -3277};
+        for (std::size_t i = 0; i < 4; ++i) {
+            CHECK_EQ("v0.8.0 sampler render", "ramp frame " + std::to_string(i) + " left",
+                     rampRender.wav.left[i], expected[i]);
+            CHECK_EQ("v0.8.0 sampler render", "ramp frame " + std::to_string(i) + " right",
+                     rampRender.wav.right[i], expected[i]);
+        }
+    } else {
+        CHECK_TRUE("v0.8.0 sampler render", "ramp WAV has at least 4 frames", false);
+    }
+
+    // Missing source file: exit 1, stderr names the resolved path, no WAV written.
+    const fs::path missingProjectPath = gTmpDir / "v08_missing_source.json";
+    const json missingSource = json{{"id", "s5"}, {"path", "v08_does_not_exist.wav"}, {"sampleRate", 48000},
+                                    {"channels", 2}, {"frameCount", 4}};
+    writeTextFile(missingProjectPath, v4AudioProject(json::array({missingSource}),
+                                                     json::array({v2Track("t1", json::array({audioClip}))})).dump());
+    const fs::path missingWav = gTmpDir / "v08_missing_source.wav";
+    fs::remove(missingWav);
+    const RunResult missingRun = runCli({"render", missingProjectPath.string(), missingWav.string()});
+    CHECK_EQ("v0.8.0 audio render", "missing source exit 1", missingRun.exitCode, 1);
+    CHECK_EQ("v0.8.0 audio render", "missing source stdout empty", missingRun.out, std::string());
+    CHECK_TRUE("v0.8.0 audio render", "missing source stderr starts with error: WAV: cannot open file:",
+               missingRun.err.rfind("error: WAV: cannot open file:", 0) == 0);
+    CHECK_TRUE("v0.8.0 audio render", "missing source stderr names the resolved file",
+               missingRun.err.find("v08_does_not_exist.wav") != std::string::npos);
+    CHECK_TRUE("v0.8.0 audio render", "missing source writes no WAV", !fs::exists(missingWav));
+
+    // Source metadata mismatch (frameCount 5 vs 4 in the WAV): exit 1, buildRenderSnapshot error.
+    const fs::path mismatchProjectPath = gTmpDir / "v08_mismatch_source.json";
+    const json mismatchSource = json{{"id", "s5"}, {"path", "v08_tone.wav"}, {"sampleRate", 48000},
+                                     {"channels", 2}, {"frameCount", 5}};
+    writeTextFile(mismatchProjectPath, v4AudioProject(json::array({mismatchSource}),
+                                                      json::array({v2Track("t1", json::array({audioClip}))})).dump());
+    const fs::path mismatchWav = gTmpDir / "v08_mismatch_source.wav";
+    fs::remove(mismatchWav);
+    const RunResult mismatchRun = runCli({"render", mismatchProjectPath.string(), mismatchWav.string()});
+    CHECK_EQ("v0.8.0 audio render", "metadata mismatch exit 1", mismatchRun.exitCode, 1);
+    CHECK_EQ("v0.8.0 audio render", "metadata mismatch stderr", mismatchRun.err,
+             std::string("error: render snapshot: audio data for 's5' does not match the project\n"));
+    CHECK_TRUE("v0.8.0 audio render", "metadata mismatch writes no WAV", !fs::exists(mismatchWav));
 }
 
 }  // namespace
@@ -5382,7 +6155,13 @@ int main(int argc, char** argv) {
     testV07ListMarkersQueryOp();
     testV07QuantizeNotes();
     testV07SplitAndMergeClips();
-    testV07UnsupportedVersion4();
+    testV07UnsupportedVersion5();
+    testV08AudioCommandsViaEdit();
+    testV08AudioCommandErrorsViaEdit();
+    testV08ListAudioSourcesQuery();
+    testV08V3ToV4MigrationNotice();
+    testV08MidiLoopRender();
+    testV08AudioClipAndSamplerRender();
 
     std::cout << "\nchecks=" << gChecks << " failures=" << gFailures << "\n";
     return gFailures == 0 ? 0 : 1;

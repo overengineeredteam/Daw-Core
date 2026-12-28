@@ -16,6 +16,10 @@
 
 - `tests`：新增 `tests/core/audio_clip_test.cpp`（15 个用例：模型、`s` ID、`validateProject` 全部新错误与路径/顺序、采样器源引用、1000 audio clip 校验与序列化计时）与 `tests/io/project_json_v4_test.cpp`（21 个用例：v4 文本与键序、往返、省略/未知字段、v3/v2/v1→v4、拒绝、版本、计时）；更新 `project_json_test`/`project_json_v3_test`/`roundtrip_test`/`query_json_test`/`command_json_test`/`cli_test` 的 schema v4、迁移提示与 clip 文本断言。
 
+- `engine`：`RenderSnapshot` 音频模型与 MIDI clip 循环（`render_snapshot.hpp/.cpp`）：`AudioSourceBuffer`、`AudioSourceTable`（`std::map<std::string, AudioSourceBuffer>`）、`RenderAudioSource { id, sampleRate, frameCount, interleaved }`、`RenderAudioClip`（9 个字段）、`RenderTrack.samplerSourceIndex = -1`、`RenderSnapshot.audioSources`/`audioClips`；`buildRenderSnapshot(project, audio)` 重载（无表重载对无音频工程与 v0.7.0 相同、对含 audio clip 或 `builtin.sampler` 轨道的工程抛 `render snapshot: audio data is required for '<sourceId>'`；带表重载按 tracks → 每轨 instrument 再 clips 校验被引用源，报 `render snapshot: audio clip source '<id>' does not exist`/`audio data is missing for '<id>'`/`audio source '<id>' has invalid sample rate`/`channels must be 2`/`audio data for '<id>' does not match the project`/`audio clip gain must be finite`/`must not be negative`；`audioSources` 只含被引用源按 ID 字典序）；`validateTrack`/`makeRenderTrack` 对 `builtin.sampler` 不查 `findBuiltinPreset`（`RenderTrack.preset` 取默认）；MIDI clip 循环展开（只展开 `rel < loopTicks`；副本终点 `min(rel + k × loopTicks + durationTicks, (k+1) × loopTicks, lengthTicks)`；`noteInstance` 按 k 升序 → 规范顺序；未校验工程循环字段按非循环防御不抛错）；`endTick` 取进入 `events` 的事件与 `lengthTicks > 0` 的 audio clip 末端最大值。
+
+- `tests`：新增 `tests/engine/render_snapshot_audio_test.cpp`（26 个用例：MIDI 循环 FR-3 验收、无表/带表重载、校验消息、`audioSources`/`audioClips` 排序与下标、`endTick`、采样器轨道与未知 instrument）。
+
 ## v0.7.0 - 2026-12-27
 
 ### Added

@@ -10,6 +10,7 @@
 #include "daw/io/project_json.hpp"
 #include "daw/io/query_json.hpp"
 #include "daw/io/smf_reader.hpp"
+#include "daw/io/wav_writer.hpp"
 #include "daw/platform/audio_device.hpp"
 
 #include <cstddef>
@@ -2675,4 +2676,331 @@ TEST_CASE(cliSessionBatchAudioCommandsAndSave) {
           "[{\"id\":\"c6\",\"startTick\":960,\"lengthTicks\":480,\"notes\":[],\"controlEvents\":[],"
           "\"kind\":\"audio\",\"sourceId\":\"s5\",\"sourceOffsetTicks\":0,\"gain\":1.0,"
           "\"fadeInTicks\":0,\"fadeOutTicks\":0,\"loopEnabled\":false,\"loopTicks\":0}]\n");
+}
+// ---------------------------------------------------------------------------------------
+// v0.8.0 O-6: render/play/session read referenced audio sources through WavReader and
+// pass an AudioSourceTable to buildRenderSnapshot (docs/requirements.md FR-5).
+// ---------------------------------------------------------------------------------------
+
+namespace {
+
+// 4 frames of constant 0.5 (L=R) at 48000 Hz; WavWriter encodes 0.5f as 16384.
+void writeToneWav(const std::filesystem::path& path) {
+    const float samples[8] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+    daw::io::WavWriter::save(path, samples, 4, daw::io::WavFormat{48000, 2, 16});
+}
+
+std::int16_t leI16At(const std::vector<std::uint8_t>& bytes, std::size_t offset) {
+    const std::uint16_t raw = static_cast<std::uint16_t>(
+        static_cast<std::uint16_t>(bytes[offset]) |
+        static_cast<std::uint16_t>(static_cast<std::uint16_t>(bytes[offset + 1]) << 8));
+    return static_cast<std::int16_t>(raw);
+}
+
+// Checks a render of the 4-frame tone source: the first 4 frames carry expectedValue on
+// both channels and every later frame is silent.
+void checkToneRenderPcm(const std::filesystem::path& wavPath, std::size_t frameCount,
+                        std::int16_t expectedValue) {
+    const std::vector<std::uint8_t> bytes = readBytes(wavPath);
+    CHECK(bytes.size() == 44U + frameCount * 4U);
+    CHECK(leU32At(bytes, 40) == static_cast<std::uint32_t>(frameCount * 4U));
+    for (std::size_t frame = 0; frame < 4U; ++frame) {
+        CHECK(leI16At(bytes, 44U + frame * 4U) == expectedValue);
+        CHECK(leI16At(bytes, 46U + frame * 4U) == expectedValue);
+    }
+    for (std::size_t frame = 4U; frame < frameCount; ++frame) {
+        CHECK(leI16At(bytes, 44U + frame * 4U) == 0);
+        CHECK(leI16At(bytes, 46U + frame * 4U) == 0);
+    }
+}
+
+// 120 BPM, track t1 with audio clip c2 (start 0, length 4 ticks = 100 frames at 48 kHz)
+// referencing source s3 (audioSources entry s3, path sourcePath, 48000/2/sourceFrames).
+daw::core::Project makeAudioClipProject(const std::string& sourcePath,
+                                        std::uint64_t sourceFrames = 4,
+                                        double gain = 1.0) {
+    daw::core::Project project;
+    project.tempoMap = {daw::core::TempoEvent{0, 500000}};
+    project.timeSignatures = {daw::core::TimeSignatureEvent{0, 4, 4}};
+    project.audioSources = {
+        daw::core::AudioSource{"s3", sourcePath, 48000, 2, sourceFrames}};
+    daw::core::Track track;
+    track.id = "t1";
+    track.name = "Audio";
+    daw::core::Clip clip;
+    clip.id = "c2";
+    clip.startTick = 0;
+    clip.lengthTicks = 4;
+    clip.kind = daw::core::ClipKind::Audio;
+    clip.sourceId = "s3";
+    clip.gain = gain;
+    track.clips = {clip};
+    project.tracks = {track};
+    project.nextId = 4;
+    return project;
+}
+
+// 120 BPM, sampler track t1 ("builtin.sampler"/"s3") with MIDI clip c2 holding note n4
+// (pitch 60, velocity 127, tick 0, duration 4 ticks = 100 frames) and source s3.
+daw::core::Project makeSamplerAudioProject(const std::string& sourcePath) {
+    daw::core::Project project;
+    project.tempoMap = {daw::core::TempoEvent{0, 500000}};
+    project.timeSignatures = {daw::core::TimeSignatureEvent{0, 4, 4}};
+    project.audioSources = {
+        daw::core::AudioSource{"s3", sourcePath, 48000, 2, 4}};
+    daw::core::Track track;
+    track.id = "t1";
+    track.name = "Sampler";
+    track.instrument = daw::core::Instrument{"builtin.sampler", "s3"};
+    daw::core::Clip clip;
+    clip.id = "c2";
+    clip.startTick = 0;
+    clip.lengthTicks = 4;
+    clip.notes = {daw::core::Note{"n4", 60, 127, 0, 0, 4}};
+    track.clips = {clip};
+    project.tracks = {track};
+    project.nextId = 5;
+    return project;
+}
+
+}  // namespace
+
+TEST_CASE(cliRenderAudioClipReadsRelativeSource) {
+    const auto dir = tempDir() / "audio_cli_93_relative";
+    std::filesystem::create_directories(dir);
+    // The project lives in its own temp directory, distinct from the process CWD, so a
+    // relative AudioSource.path only resolves if it is anchored at the project directory.
+    CHECK(dir != std::filesystem::current_path());
+    const auto wavPath = dir / "tone.wav";
+    const auto projectPath = dir / "audio_clip.json";
+    const auto outPath = dir / "audio_clip.wav";
+    std::filesystem::remove(outPath);
+    writeToneWav(wavPath);
+    daw::io::ProjectJson::save(makeAudioClipProject("tone.wav"), projectPath);
+
+    const CapturedOutput run =
+        runCliCapturingBoth({"daw_cli", "render", projectPath.string(), outPath.string()});
+    CHECK(run.exitCode == 0);
+    CHECK(run.stderrText.empty());
+    CHECK(run.stdoutText ==
+          "rendered: sampleRate=48000 channels=2 frames=100 duration=0.002s\n");
+    checkWavHeader(outPath, 100);
+    checkToneRenderPcm(outPath, 100, 16384);
+
+    // Clip gain 0.5 halves the output samples: 0.5 (source) * 0.5 (gain) -> 8192.
+    const auto scaledProjectPath = dir / "audio_clip_half.json";
+    const auto scaledOutPath = dir / "audio_clip_half.wav";
+    std::filesystem::remove(scaledOutPath);
+    daw::io::ProjectJson::save(makeAudioClipProject("tone.wav", 4, 0.5), scaledProjectPath);
+    const CapturedOutput scaled = runCliCapturingBoth(
+        {"daw_cli", "render", scaledProjectPath.string(), scaledOutPath.string()});
+    CHECK(scaled.exitCode == 0);
+    CHECK(scaled.stderrText.empty());
+    CHECK(scaled.stdoutText ==
+          "rendered: sampleRate=48000 channels=2 frames=100 duration=0.002s\n");
+    checkToneRenderPcm(scaledOutPath, 100, 8192);
+}
+
+TEST_CASE(cliRenderSamplerTrackReadsAudioSource) {
+    const auto dir = tempDir() / "audio_cli_93_sampler";
+    std::filesystem::create_directories(dir);
+    const auto projectPath = dir / "sampler.json";
+    const auto outPath = dir / "sampler.wav";
+    std::filesystem::remove(outPath);
+    writeToneWav(dir / "tone.wav");
+    daw::io::ProjectJson::save(makeSamplerAudioProject("tone.wav"), projectPath);
+
+    const CapturedOutput run =
+        runCliCapturingBoth({"daw_cli", "render", projectPath.string(), outPath.string()});
+    CHECK(run.exitCode == 0);
+    CHECK(run.stderrText.empty());
+    CHECK(run.stdoutText ==
+          "rendered: sampleRate=48000 channels=2 frames=100 duration=0.002s\n");
+    checkWavHeader(outPath, 100);
+    // Sampler root pitch 60 -> step 1.0; velocity 127 -> amplitude 0.1:
+    // 16384/32767 * 0.1 -> 0.0500015f -> 1638 in 16-bit PCM.
+    checkToneRenderPcm(outPath, 100, 1638);
+}
+
+TEST_CASE(cliRenderIgnoresUnreferencedAudioSources) {
+    const auto dir = tempDir() / "audio_cli_93_unreferenced";
+    std::filesystem::create_directories(dir);
+    const auto missingPath = dir / "missing_unreferenced_93.wav";
+    std::filesystem::remove(missingPath);
+
+    // Baseline MIDI project without audio sources.
+    const auto baseProjectPath = dir / "baseline.json";
+    const auto baseOutPath = dir / "baseline.wav";
+    std::filesystem::remove(baseOutPath);
+    daw::io::ProjectJson::save(makeRenderExampleProject(), baseProjectPath);
+    const CapturedOutput base = runCliCapturingBoth(
+        {"daw_cli", "render", baseProjectPath.string(), baseOutPath.string()});
+    CHECK(base.exitCode == 0);
+    CHECK(base.stderrText.empty());
+
+    // Same project plus an unreferenced source whose file does not exist: never read,
+    // so the render succeeds and is byte-identical to the baseline.
+    daw::core::Project withUnreferenced = makeRenderExampleProject();
+    withUnreferenced.audioSources = {
+        daw::core::AudioSource{"s4", "missing_unreferenced_93.wav", 48000, 2, 4}};
+    withUnreferenced.nextId = 5;
+    const auto unrefProjectPath = dir / "unreferenced.json";
+    const auto unrefOutPath = dir / "unreferenced.wav";
+    std::filesystem::remove(unrefOutPath);
+    daw::io::ProjectJson::save(withUnreferenced, unrefProjectPath);
+    const CapturedOutput unref = runCliCapturingBoth(
+        {"daw_cli", "render", unrefProjectPath.string(), unrefOutPath.string()});
+    CHECK(unref.exitCode == 0);
+    CHECK(unref.stderrText.empty());
+    CHECK(unref.stdoutText == base.stdoutText);
+    CHECK(readBytes(unrefOutPath) == readBytes(baseOutPath));
+
+    // Referenced source loaded while a second, unreferenced source is missing: only the
+    // referenced source is read and the render still succeeds.
+    writeToneWav(dir / "tone.wav");
+    daw::core::Project clipProject = makeAudioClipProject("tone.wav");
+    clipProject.audioSources.push_back(
+        daw::core::AudioSource{"s4", "missing_unreferenced_93.wav", 48000, 2, 4});
+    clipProject.nextId = 5;
+    const auto clipProjectPath = dir / "clip_with_unreferenced.json";
+    const auto clipOutPath = dir / "clip_with_unreferenced.wav";
+    std::filesystem::remove(clipOutPath);
+    daw::io::ProjectJson::save(clipProject, clipProjectPath);
+    const CapturedOutput clip = runCliCapturingBoth(
+        {"daw_cli", "render", clipProjectPath.string(), clipOutPath.string()});
+    CHECK(clip.exitCode == 0);
+    CHECK(clip.stderrText.empty());
+    CHECK(clip.stdoutText ==
+          "rendered: sampleRate=48000 channels=2 frames=100 duration=0.002s\n");
+    checkToneRenderPcm(clipOutPath, 100, 16384);
+}
+
+TEST_CASE(cliRenderRejectsMissingOrMismatchedAudioSource) {
+    const auto dir = tempDir() / "audio_cli_93_errors";
+    std::filesystem::create_directories(dir);
+    writeToneWav(dir / "tone.wav");
+
+    // Missing source file: WAV error, exit 1, no output WAV written.
+    const auto missingProjectPath = dir / "missing_source.json";
+    const auto missingOutPath = dir / "missing_source.wav";
+    std::filesystem::remove(missingOutPath);
+    daw::io::ProjectJson::save(makeAudioClipProject("missing_93.wav"), missingProjectPath);
+    const CapturedOutput missing = runCliCapturingBoth(
+        {"daw_cli", "render", missingProjectPath.string(), missingOutPath.string()});
+    const std::filesystem::path resolvedMissing = dir / "missing_93.wav";
+    CHECK(missing.exitCode == 1);
+    CHECK(missing.stdoutText.empty());
+    CHECK(missing.stderrText ==
+          "error: WAV: cannot open file: " + resolvedMissing.string() + "\n");
+    CHECK(!std::filesystem::exists(missingOutPath));
+
+    // WAV has 4 frames but the AudioSource metadata says 5: owned by the snapshot layer.
+    const auto mismatchProjectPath = dir / "mismatch_source.json";
+    const auto mismatchOutPath = dir / "mismatch_source.wav";
+    std::filesystem::remove(mismatchOutPath);
+    daw::io::ProjectJson::save(makeAudioClipProject("tone.wav", 5), mismatchProjectPath);
+    const CapturedOutput mismatch = runCliCapturingBoth(
+        {"daw_cli", "render", mismatchProjectPath.string(), mismatchOutPath.string()});
+    CHECK(mismatch.exitCode == 1);
+    CHECK(mismatch.stdoutText.empty());
+    CHECK(mismatch.stderrText ==
+          "error: render snapshot: audio data for 's3' does not match the project\n");
+    CHECK(!std::filesystem::exists(mismatchOutPath));
+}
+
+TEST_CASE(cliPlayRejectsAudioSourceErrorsBeforeOpeningDevice) {
+    const auto dir = tempDir() / "audio_cli_93_play_errors";
+    std::filesystem::create_directories(dir);
+    writeToneWav(dir / "tone.wav");
+
+    // Missing relative source fails while loading sources, before createDefaultAudioDevice.
+    const auto missingProjectPath = dir / "play_missing_source.json";
+    daw::io::ProjectJson::save(makeAudioClipProject("missing_play_93.wav"), missingProjectPath);
+    const std::filesystem::path resolvedMissing = dir / "missing_play_93.wav";
+    const CapturedOutput missing =
+        runCliCapturingBoth({"daw_cli", "play", missingProjectPath.string()});
+    CHECK(missing.exitCode == 1);
+    CHECK(missing.stdoutText.empty());
+    CHECK(missing.stderrText ==
+          "error: WAV: cannot open file: " + resolvedMissing.string() + "\n");
+
+    // Metadata mismatch likewise fails before any device is opened.
+    const auto mismatchProjectPath = dir / "play_mismatch_source.json";
+    daw::io::ProjectJson::save(makeAudioClipProject("tone.wav", 5), mismatchProjectPath);
+    const CapturedOutput mismatch =
+        runCliCapturingBoth({"daw_cli", "play", mismatchProjectPath.string()});
+    CHECK(mismatch.exitCode == 1);
+    CHECK(mismatch.stdoutText.empty());
+    CHECK(mismatch.stderrText ==
+          "error: render snapshot: audio data for 's3' does not match the project\n");
+}
+
+TEST_CASE(cliSessionPlayAndRefreshReadAudioSources) {
+    const auto dir = tempDir() / "audio_cli_93_session";
+    std::filesystem::create_directories(dir);
+    const auto wavPath = dir / "session_tone.wav";
+    writeToneWav(wavPath);
+    CHECK(wavPath.is_absolute());
+
+    // Session paths are used as-is when absolute (runSession has no project path).
+    const daw::core::Project project = makeAudioClipProject(wavPath.string());
+    const auto firstBatch = writePlaybackBatch(
+        dir, "audio_93_batch1.json", 0,
+        R"({"op":"set_track_name","args":{"trackId":"t1","name":"Renamed"}})");
+    const auto secondBatch = writePlaybackBatch(
+        dir, "audio_93_batch2.json", 1,
+        R"({"op":"set_track_name","args":{"trackId":"t1","name":"RenamedAgain"}})");
+
+    PlaybackDeviceFactory factory;
+    // Before line 2 (second batch) the WAV is deleted, so refreshSnapshot fails.
+    const PlaybackRun run = runPlayback(
+        project,
+        "play\n"
+        "batch " + firstBatch.string() + "\n"
+        "batch " + secondBatch.string() + "\n"
+        "status\n"
+        "stop\n",
+        factory.make(),
+        [&](std::size_t index, std::string&, std::string&) {
+            if (index != 2) return;
+            std::error_code error;
+            std::filesystem::remove(wavPath, error);
+            CHECK(!std::filesystem::exists(wavPath));
+        });
+    CHECK(run.exitCode == 0);
+    CHECK(factory.calls == 1);
+    CHECK(factory.stats.size() == 1U);
+    CHECK(factory.latestStats().startCalls == 1);
+    CHECK(factory.latestStats().stopCalls == 1);
+    CHECK(run.outText ==
+          "playing: frames=100 sampleRate=48000\n"
+          "applied: tracks=1 notes=0 controlEvents=0 created=\n"
+          "snapshot: updated\n"
+          "applied: tracks=1 notes=0 controlEvents=0 created=\n"
+          "version=2 undoDepth=2 redoDepth=0 tracks=1 clips=1 notes=0 controlEvents=0\n"
+          "playback: active position=0/100 frames loop=off metronome=off\n"
+          "stopped\n");
+    CHECK(run.errText == "error: snapshot: WAV: cannot open file: " + wavPath.string() + "\n");
+}
+
+TEST_CASE(cliSessionPlayMissingAudioSourceStaysInactive) {
+    const auto dir = tempDir() / "audio_cli_93_session_missing";
+    std::filesystem::create_directories(dir);
+    const auto missingPath = dir / "missing_session_93.wav";
+    std::filesystem::remove(missingPath);
+    CHECK(missingPath.is_absolute());
+
+    const daw::core::Project project = makeAudioClipProject(missingPath.string());
+    PlaybackDeviceFactory factory;
+    const PlaybackRun run = runPlayback(project, "play\nstatus\n", factory.make());
+    CHECK(run.exitCode == 0);
+    CHECK(factory.calls == 1);
+    CHECK(factory.stats.size() == 1U);
+    CHECK(factory.latestStats().startCalls == 0);
+    CHECK(factory.latestStats().stopCalls == 1);
+    CHECK(run.outText ==
+          "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=0 controlEvents=0\n"
+          "playback: inactive loop=off metronome=off\n");
+    CHECK(run.errText ==
+          "error: WAV: cannot open file: " + missingPath.string() + "\n");
 }

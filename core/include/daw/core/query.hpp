@@ -37,6 +37,7 @@ struct ProjectSummary {
     std::size_t clips = 0;
     std::size_t notes = 0;
     std::size_t controlEvents = 0;
+    std::size_t audioSources = 0;
 };
 
 struct TimelineView {
@@ -50,6 +51,9 @@ ProjectSummary summarizeProject(const Project& project);
 std::vector<Track> listTracks(const Project& project);
 // Canonical order (markerLess: tick, then id string); never fails.
 std::vector<Marker> listMarkers(const Project& project);
+// Audio sources keep the project array order (docs/data-models.md 14.1); never fails.
+std::vector<AudioSource> listAudioSources(const Project& project);
+std::optional<AudioSource> findAudioSource(const Project& project, std::string_view sourceId);
 std::optional<Track> findTrack(const Project& project, std::string_view trackId);
 
 std::optional<Clip> findClip(const Project& project, std::string_view clipId);

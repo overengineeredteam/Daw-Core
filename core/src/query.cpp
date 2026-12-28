@@ -47,6 +47,7 @@ ProjectSummary summarizeProject(const Project& project) {
     ProjectSummary summary;
     summary.ppq = project.ppq;
     summary.tracks = project.tracks.size();
+    summary.audioSources = project.audioSources.size();
     for (const Track& track : project.tracks) {
         summary.clips += track.clips.size();
         for (const Clip& clip : track.clips) {
@@ -68,6 +69,17 @@ std::vector<Marker> listMarkers(const Project& project) {
     std::vector<Marker> markers = project.markers;
     sortMarkers(markers);
     return markers;
+}
+
+std::vector<AudioSource> listAudioSources(const Project& project) {
+    return project.audioSources;
+}
+
+std::optional<AudioSource> findAudioSource(const Project& project, std::string_view sourceId) {
+    for (const AudioSource& source : project.audioSources) {
+        if (source.id == sourceId) return source;
+    }
+    return std::nullopt;
 }
 
 std::optional<Track> findTrack(const Project& project, std::string_view trackId) {

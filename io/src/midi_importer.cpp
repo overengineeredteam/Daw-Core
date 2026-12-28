@@ -561,6 +561,11 @@ std::vector<std::uint8_t> exportSmf(const core::Project& project, ExportReport& 
         addTrackName(out, track.name);
 
         for (const auto& clip : track.clips) {
+            // SMF has no audio clips (docs/requirements.md v0.8.0 FR-2): skip them and count.
+            if (clip.kind == core::ClipKind::Audio) {
+                ++report.skippedAudioClips;
+                continue;
+            }
             // Clip events are stored relative to clip.startTick; SMF needs absolute ticks.
             for (const auto& control : clip.controlEvents) {
                 core::ControlEvent absolute = control;

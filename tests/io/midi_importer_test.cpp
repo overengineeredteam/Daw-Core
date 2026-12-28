@@ -467,3 +467,136 @@ TEST_CASE(importerKeepsZeroLengthClipForZeroDurationContent) {
     CHECK(result.project.tracks[0].clips.size() == 1U);
     CHECK(validateProject(result.project).empty());
 }
+
+namespace {
+
+// Project with one midi clip c2 and one note-bearing track; used for SMF export skip tests.
+// Track t1 "Piano" has clip c2 (start 0, length 480) with note n3 (60, 100, tick 0, 240)
+// and CC e4 (tick 0, number 7, value 100); nextId 5.
+Project exportProject() {
+    Project project;
+    project.tempoMap = {TempoEvent{0, 500000}};
+    project.timeSignatures = {TimeSignatureEvent{0, 4, 4}};
+    Track track;
+    track.id = "t1";
+    track.name = "Piano";
+    Clip clip;
+    clip.id = "c2";
+    clip.startTick = 0;
+    clip.lengthTicks = 480;
+    clip.notes = {Note{"n3", 60, 100, 0, 0, 240}};
+    clip.controlEvents = {ControlEvent{"e4", 0, ControlEventType::ControlChange, 0, 7, 100, 0}};
+    track.clips = {clip};
+    project.tracks = {track};
+    project.nextId = 5;
+    return project;
+}
+
+}  // namespace
+
+TEST_CASE(exporterSkipsAudioClipsAndCountsThem) {
+    const Project base = exportProject();
+
+    // Baseline: no audio clips, skippedAudioClips is 0 and bytes are unchanged.
+    ExportReport plainReport;
+    const std::vector<std::uint8_t> plainBytes = exportSmf(base, plainReport);
+    CHECK(plainReport.tracks == 1);
+    CHECK(plainReport.notes == 1);
+    CHECK(plainReport.controlEvents == 1);
+    CHECK(plainReport.skippedAudioClips == 0);
+
+    // Add a source and an audio clip on the same track (start 480) with no notes in the
+    // SMF, and an audio-only track with its own source and an audio clip.
+    Project withAudio = base;
+    withAudio.audioSources = {AudioSource{"s6", "kick.wav", 48000, 2, 4800},
+                              AudioSource{"s5", "pad.wav", 48000, 2, 9600}};
+    Clip audio;
+    audio.id = "c7";
+    audio.startTick = 480;
+    audio.lengthTicks = 480;
+    audio.kind = ClipKind::Audio;
+    audio.sourceId = "s6";
+    withAudio.tracks[0].clips.push_back(audio);
+    Track audioTrack;
+    audioTrack.id = "t8";
+    audioTrack.name = "Audio";
+    Clip audioOnly;
+    audioOnly.id = "c9";
+    audioOnly.startTick = 0;
+    audioOnly.lengthTicks = 960;
+    audioOnly.kind = ClipKind::Audio;
+    audioOnly.sourceId = "s5";
+    audioTrack.clips = {audioOnly};
+    withAudio.tracks.push_back(audioTrack);
+    withAudio.nextId = 10;
+    CHECK(validateProject(withAudio).empty());
+
+    ExportReport mixedReport;
+    const std::vector<std::uint8_t> mixedBytes = exportSmf(withAudio, mixedReport);
+    CHECK(mixedReport.tracks == 2);
+    CHECK(mixedReport.notes == 1);
+    CHECK(mixedReport.controlEvents == 1);
+    CHECK(mixedReport.skippedAudioClips == 2);
+
+    // The bytes differ only in the second track's name (it has no events); the first track
+    // keeps exactly the midi clip's events, so no audio content leaks into the SMF.
+    const SmfFile parsed = SmfReader::parse(mixedBytes);
+    CHECK(parsed.format == 1);
+    CHECK(parsed.tracks.size() == 2U);  // one SMF track per project track
+    int noteOns = 0;
+    int controlChanges = 0;
+    for (const auto& track : parsed.tracks) {
+        for (const auto& event : track.channelEvents) {
+            if (event.kind == ChannelEventKind::NoteOn && event.data2 > 0) ++noteOns;
+            if (event.kind == ChannelEventKind::ControlChange) ++controlChanges;
+        }
+    }
+    CHECK(noteOns == 1);
+    CHECK(controlChanges == 1);
+
+    // Re-importing the exported file yields only the midi clip's content, no audio source
+    // or audio clip.
+    const ImportResult reimported = importSmf(parsed);
+    CHECK(reimported.project.audioSources.empty());
+    CHECK(reimported.project.tracks.size() == 1U);
+    CHECK(reimported.project.tracks[0].clips.size() == 1U);
+    CHECK(reimported.project.tracks[0].clips[0].kind == ClipKind::Midi);
+    CHECK(reimported.project.tracks[0].clips[0].notes.size() == 1U);
+    CHECK(reimported.project.tracks[0].clips[0].controlEvents.size() == 1U);
+    CHECK(reimported.report.notes == 1);
+    CHECK(reimported.report.controlEvents == 1);
+    for (const auto& track : reimported.project.tracks) {
+        for (const auto& clip : track.clips) {
+            CHECK(clip.kind == ClipKind::Midi);
+            CHECK(clip.notes.size() == (clip.id == "c2" ? 1U : 0U));
+        }
+    }
+
+    // exportSmf resets the report on each call: a second export of a plain project reports 0.
+    ExportReport resetReport;
+    resetReport.skippedAudioClips = 7;
+    (void)exportSmf(base, resetReport);
+    CHECK(resetReport.skippedAudioClips == 0);
+    CHECK(resetReport.notes == 1);
+    CHECK(resetReport.controlEvents == 1);
+
+    // Project with only audio clips exports a valid SMF with no notes or control events.
+    Project audioOnlyProject = base;
+    audioOnlyProject.tracks[0].clips.clear();
+    audioOnlyProject.audioSources = {AudioSource{"s5", "kick.wav", 48000, 2, 4800}};
+    Clip audioClip;
+    audioClip.id = "c2";
+    audioClip.lengthTicks = 480;
+    audioClip.kind = ClipKind::Audio;
+    audioClip.sourceId = "s5";
+    audioOnlyProject.tracks[0].clips.push_back(audioClip);
+    ExportReport audioReport;
+    const std::vector<std::uint8_t> audioBytes = exportSmf(audioOnlyProject, audioReport);
+    CHECK(audioReport.tracks == 1);
+    CHECK(audioReport.notes == 0);
+    CHECK(audioReport.controlEvents == 0);
+    CHECK(audioReport.skippedAudioClips == 1);
+    const SmfFile audioSmf = SmfReader::parse(audioBytes);
+    CHECK(audioSmf.tracks.size() == 1U);
+    for (const auto& track : audioSmf.tracks) CHECK(track.channelEvents.empty());
+}

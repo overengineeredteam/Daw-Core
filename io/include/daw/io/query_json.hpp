@@ -32,6 +32,9 @@ public:
 //   automation: compact single-line array of AutomationLane objects (as in track)
 //   markers:    compact single-line array of
 //               { "id": ..., "tick": ..., "name": ... }  (same shape as daw.project markers)
+//   audioSources: compact single-line array of
+//               { "id": ..., "path": ..., "sampleRate": ..., "channels": ...,
+//                 "frameCount": ... }  (same shape as daw.project audioSources)
 //   run:        runs a daw.query file (docs/data-models.md 11.1-11.3) against a project
 //               and returns the compact single-line array of results in query order
 class QueryJson {
@@ -44,6 +47,7 @@ public:
     static std::string tracks(const std::vector<core::Track>& tracks);
     static std::string automation(const std::vector<core::AutomationLane>& lanes);
     static std::string markers(const std::vector<core::Marker>& items);
+    static std::string audioSources(const std::vector<core::AudioSource>& items);
     static std::string clip(const core::Clip& clip);
     static std::string timeline(const core::TimelineView& timeline);
     static std::string run(const core::Project& project, std::string_view queryJson);

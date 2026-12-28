@@ -20,6 +20,12 @@
 
 - `tests`：新增 `tests/engine/render_snapshot_audio_test.cpp`（30 个用例：MIDI 循环 FR-3 验收、无表/带表重载、校验消息、`audioSources`/`audioClips` 排序与下标、`endTick`、采样器轨道与未知 instrument）。
 
+- `core`：音频命令 `add_audio_source { path, sampleRate, channels, frameCount }`（校验 `path must not be empty`/`sampleRate out of range 1..0x7FFFFFFF`/`channels must be 2`，分配 `s` ID 进 `createdIds`）、`remove_audio_source { sourceId }`（不存在 `audio source '<id>' does not exist`；被 audio clip 或 `builtin.sampler` 轨道引用时报 `audio source '<id>' is in use`）、`add_audio_clip { trackId, startTick, lengthTicks, sourceId, sourceOffsetTicks?, gain?, fadeInTicks?, fadeOutTicks?, loopEnabled?, loopTicks? }`、`set_audio_clip { clipId, sourceId?, sourceOffsetTicks?, gain?, fadeInTicks?, fadeOutTicks? }`（非 audio clip 报 `clip '<id>' is not an audio clip`）、`set_clip_loop { clipId, loopEnabled, loopTicks }`（midi 与 audio 均可用）；`CommandResult::affectedAudioSources`；既有音符/控制事件/量化/切分命令与 `merge_clips`（先 first 再 second）对 audio clip 报 `clip '<id>' is not a midi clip`；`add_track`/`set_track_instrument` 对 `builtin.sampler` 的 `preset` 校验存在源（`sampler source '<preset>' does not exist`）；`move_clip`/`resize_clip`/`remove_clip`/`remove_track` 对 audio clip 保持可用。`core::query::listAudioSources`（工程数组顺序）、`findAudioSource`、`ProjectSummary.audioSources`。
+
+- `io`：命令 JSON 解析 5 个新 op（`isKnownOp` 共 42 个；`requireUnsignedInt64` 报 `args.frameCount must be an integer`/`must not be negative`）；`QueryJson::audioSources`（紧凑数组，键序 `id`/`path`/`sampleRate`/`channels`/`frameCount`）与 `daw.query` op `list_audio_sources`（共 10 个查询 op）；`ExportReport.skippedAudioClips`，`exportSmf` 跳过 `ClipKind::Audio` 的 clip 并计数。
+
+- `tests`：`tests/core/audio_clip_test.cpp` 追加 5 个新命令与既有命令拒绝/允许、`add_track`/`set_track_instrument` 采样器校验、`listAudioSources`/`findAudioSource` 用例；`tests/core/query_test.cpp` 追加 `listAudioSources`/`findAudioSource`/`summarizeProject`；`tests/io/command_json_test.cpp` 追加 5 个新 op 解析/执行一致性与缺字段/类型错、`commandJsonParsesAllFortyTwoOps`（原 37 op 用例保留）；`tests/io/query_json_test.cpp` 追加 `audioSources`/`list_audio_sources`；`tests/io/midi_importer_test.cpp` 追加 `exportSmf` 跳过 audio clip；`tests/cli_test.cpp` 追加 `edit`/`session batch` 的音频命令与 `query` 用例。
+
 ## v0.7.0 - 2026-12-27
 
 ### Added

@@ -34,6 +34,7 @@ struct ExportReport {
     int tracks = 0;
     int notes = 0;
     int controlEvents = 0;
+    int skippedAudioClips = 0;
 };
 
 ImportResult importSmf(const SmfFile& smf);

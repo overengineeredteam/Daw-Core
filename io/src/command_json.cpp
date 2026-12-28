@@ -93,6 +93,20 @@ int requireInt(const ordered_json& parent, const char* key, const std::string& c
     return static_cast<int>(raw);
 }
 
+// A missing or non-integer value reports "must be an integer" (as project_json's
+// requireUnsigned does); negative values report "must not be negative".
+std::uint64_t requireUnsignedInt64(const ordered_json& parent, const char* key,
+                                   const std::string& context) {
+    const auto it = parent.find(key);
+    if (it == parent.end() || !it->is_number_integer()) {
+        fail(context + "." + key + " must be an integer");
+    }
+    if (it->is_number_unsigned()) return it->get<std::uint64_t>();
+    const auto raw = it->get<std::int64_t>();
+    if (raw < 0) fail(context + "." + key + " must not be negative");
+    return static_cast<std::uint64_t>(raw);
+}
+
 double requireNumber(const ordered_json& parent, const char* key, const std::string& context) {
     hasKey(parent, key, context);
     const auto& value = parent.at(key);
@@ -274,6 +288,8 @@ bool isKnownOp(std::string_view op) {
         "remove_automation_points", "remove_automation_lane",
         "add_marker", "remove_marker", "set_marker", "quantize_notes",
         "split_clip", "merge_clips",
+        "add_audio_source", "remove_audio_source", "add_audio_clip", "set_audio_clip",
+        "set_clip_loop",
     };
     return std::find(std::begin(kOps), std::end(kOps), op) != std::end(kOps);
 }
@@ -513,6 +529,48 @@ core::EditCommand parseCommand(const ordered_json& json, const std::string& cont
         core::MergeClipsCommand command;
         command.firstClipId = requireString(args, "firstClipId", argContext);
         command.secondClipId = requireString(args, "secondClipId", argContext);
+        return command;
+    }
+    if (op == "add_audio_source") {
+        core::AddAudioSourceCommand command;
+        command.path = requireString(args, "path", argContext);
+        command.sampleRate = requireInt(args, "sampleRate", argContext);
+        command.channels = requireInt(args, "channels", argContext);
+        command.frameCount = requireUnsignedInt64(args, "frameCount", argContext);
+        return command;
+    }
+    if (op == "remove_audio_source") {
+        return core::RemoveAudioSourceCommand{requireString(args, "sourceId", argContext)};
+    }
+    if (op == "add_audio_clip") {
+        core::AddAudioClipCommand command;
+        command.trackId = requireString(args, "trackId", argContext);
+        command.startTick = requireInt64(args, "startTick", argContext);
+        command.lengthTicks = requireInt64(args, "lengthTicks", argContext);
+        command.sourceId = requireString(args, "sourceId", argContext);
+        command.sourceOffsetTicks = optionalInt64(args, "sourceOffsetTicks", argContext);
+        command.gain = optionalNumber(args, "gain", argContext);
+        command.fadeInTicks = optionalInt64(args, "fadeInTicks", argContext);
+        command.fadeOutTicks = optionalInt64(args, "fadeOutTicks", argContext);
+        command.loopEnabled = optionalBool(args, "loopEnabled", argContext);
+        command.loopTicks = optionalInt64(args, "loopTicks", argContext);
+        return command;
+    }
+    if (op == "set_audio_clip") {
+        core::SetAudioClipCommand command;
+        command.clipId = requireString(args, "clipId", argContext);
+        command.sourceId = optionalString(args, "sourceId", argContext);
+        command.sourceOffsetTicks = optionalInt64(args, "sourceOffsetTicks", argContext);
+        command.gain = optionalNumber(args, "gain", argContext);
+        command.fadeInTicks = optionalInt64(args, "fadeInTicks", argContext);
+        command.fadeOutTicks = optionalInt64(args, "fadeOutTicks", argContext);
+        return command;
+    }
+    if (op == "set_clip_loop") {
+        core::SetClipLoopCommand command;
+        command.clipId = requireString(args, "clipId", argContext);
+        command.loopEnabled = requireBool(args, "loopEnabled", argContext);
+        command.loopTicks = requireInt64(args, "loopTicks", argContext);
         return command;
     }
     // isKnownOp already rejected unknown ops, and every op except set_marker has returned

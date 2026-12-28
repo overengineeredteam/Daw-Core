@@ -123,6 +123,16 @@ ordered_json markerJson(const core::Marker& marker) {
     return json;
 }
 
+ordered_json audioSourceJson(const core::AudioSource& source) {
+    ordered_json json = ordered_json::object();
+    json["id"] = source.id;
+    json["path"] = source.path;
+    json["sampleRate"] = source.sampleRate;
+    json["channels"] = source.channels;
+    json["frameCount"] = source.frameCount;
+    return json;
+}
+
 ordered_json summaryJson(const core::ProjectSummary& summary) {
     ordered_json json = ordered_json::object();
     json["ppq"] = summary.ppq;
@@ -163,6 +173,12 @@ ordered_json markersJson(const std::vector<core::Marker>& items) {
     return json;
 }
 
+ordered_json audioSourcesJson(const std::vector<core::AudioSource>& items) {
+    ordered_json json = ordered_json::array();
+    for (const core::AudioSource& source : items) json.push_back(audioSourceJson(source));
+    return json;
+}
+
 ordered_json timelineJson(const core::TimelineView& timeline) {
     ordered_json json = ordered_json::object();
     ordered_json tempoMap = ordered_json::array();
@@ -200,7 +216,7 @@ bool isKnownQueryOp(std::string_view op) {
     static constexpr std::string_view kOps[] = {
         "get_project_summary", "list_tracks", "get_track",
         "get_clip", "get_clip_notes", "get_clip_control_events",
-        "get_track_automation", "get_timeline", "list_markers",
+        "get_track_automation", "get_timeline", "list_markers", "list_audio_sources",
     };
     for (const std::string_view known : kOps) {
         if (known == op) return true;
@@ -248,6 +264,9 @@ ordered_json runQuery(const core::Project& project, const ordered_json& query,
     }
     if (op == "list_markers") {
         return markersJson(core::listMarkers(project));
+    }
+    if (op == "list_audio_sources") {
+        return audioSourcesJson(core::listAudioSources(project));
     }
     if (op == "get_track") {
         const std::string trackId = requireString(args, "trackId", argContext);
@@ -321,6 +340,10 @@ std::string QueryJson::automation(const std::vector<core::AutomationLane>& lanes
 
 std::string QueryJson::markers(const std::vector<core::Marker>& items) {
     return markersJson(items).dump();
+}
+
+std::string QueryJson::audioSources(const std::vector<core::AudioSource>& items) {
+    return audioSourcesJson(items).dump();
 }
 
 std::string QueryJson::clip(const core::Clip& clip) {

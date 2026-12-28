@@ -417,3 +417,81 @@ TEST_CASE(queryListMarkersReturnsCopies) {
     markers.clear();
     CHECK(project.markers == (std::vector<Marker>{Marker{"m5", 0, "Intro"}}));
 }
+
+TEST_CASE(queryListAudioSourcesKeepsProjectOrder) {
+    // Empty project has no sources, not an error.
+    CHECK(listAudioSources(Project{}).empty());
+
+    Project project = makeProject();
+    project.audioSources = {
+        AudioSource{"s13", "hat.wav", 44100, 2, 10},
+        AudioSource{"s14", "kick.wav", 48000, 2, 4800},
+        AudioSource{"s15", "snare.wav", 48000, 2, 2400},
+    };
+    const Project stored = project;
+    const std::vector<AudioSource> sources = listAudioSources(project);
+    CHECK(sources.size() == 3U);
+    // Project array order is kept (not sorted by id like markers).
+    CHECK(sources[0].id == "s13");
+    CHECK(sources[1].id == "s14");
+    CHECK(sources[2].id == "s15");
+    CHECK(sources == project.audioSources);
+    CHECK(project == stored);
+}
+
+TEST_CASE(queryListAudioSourcesReturnsCopies) {
+    Project project = makeProject();
+    project.audioSources = {AudioSource{"s13", "hat.wav", 44100, 2, 10}};
+    std::vector<AudioSource> sources = listAudioSources(project);
+    CHECK(sources.size() == 1U);
+    sources[0].path = "Changed.wav";
+    sources[0].frameCount = 99;
+    sources.clear();
+    CHECK(project.audioSources ==
+          (std::vector<AudioSource>{AudioSource{"s13", "hat.wav", 44100, 2, 10}}));
+}
+
+TEST_CASE(queryFindAudioSourceReturnsCopies) {
+    Project project = makeProject();
+    project.audioSources = {
+        AudioSource{"s13", "hat.wav", 44100, 2, 10},
+        AudioSource{"s14", "kick.wav", 48000, 2, 4800},
+    };
+    const auto found = findAudioSource(project, "s14");
+    CHECK(found.has_value());
+    CHECK((*found == AudioSource{"s14", "kick.wav", 48000, 2, 4800}));
+
+    // Unknown IDs return std::nullopt, never throw.
+    CHECK(!findAudioSource(project, "s99").has_value());
+    CHECK(!findAudioSource(project, "t1").has_value());
+    CHECK(!findAudioSource(project, "").has_value());
+    CHECK(!findAudioSource(Project{}, "s14").has_value());
+
+    // Results are copies.
+    auto copy = findAudioSource(project, "s13");
+    copy->path = "Changed.wav";
+    CHECK(project.audioSources[0].path == "hat.wav");
+}
+
+TEST_CASE(querySummaryCountsAudioSources) {
+    Project project = makeProject();
+    project.audioSources = {
+        AudioSource{"s13", "hat.wav", 44100, 2, 10},
+        AudioSource{"s14", "kick.wav", 48000, 2, 4800},
+    };
+    const Project before = project;
+    const ProjectSummary summary = summarizeProject(project);
+    CHECK(summary.ppq == 960);
+    CHECK(summary.tracks == 2U);
+    CHECK(summary.clips == 3U);
+    CHECK(summary.notes == 3U);
+    CHECK(summary.controlEvents == 2U);
+    CHECK(summary.audioSources == 2U);
+    CHECK(project == before);
+
+    // No sources -> 0; positional init of the five original fields still compiles.
+    CHECK(summarizeProject(makeProject()).audioSources == 0U);
+    const ProjectSummary legacy{960, 1, 2, 3, 4};
+    CHECK(legacy.audioSources == 0U);
+    CHECK(legacy.controlEvents == 4U);
+}

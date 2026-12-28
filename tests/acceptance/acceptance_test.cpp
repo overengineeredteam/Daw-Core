@@ -1274,8 +1274,8 @@ void testRoundTripMidiJsonMidiJson() {
     }
 }
 
-// Canonical v3 project used for round-trip and query tests. Field order matches the
-// documented JSON v3 field order, arrays are in canonical order, and IDs are globally
+// Canonical v4 project used for round-trip and query tests. Field order matches the
+// documented JSON v4 field order, arrays are in canonical order, and IDs are globally
 // unique with nextId greater than the largest sequence.
 const std::string kCanonicalV2 =
     "{\n"
@@ -1913,7 +1913,7 @@ void testV1JsonValidationErrors() {
          "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
          "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
         {"unsupported version 5",
-         "{\"format\":\"daw.project\",\"version\":4,\"ppq\":960,"
+         "{\"format\":\"daw.project\",\"version\":5,\"ppq\":960,"
          "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
          "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
         {"unsupported version 0",
@@ -3867,7 +3867,7 @@ std::int64_t expectedSampleForTick(std::int64_t tick, int ppq, int sampleRate,
     return static_cast<std::int64_t>(frames >= 0 ? frames + 0.5L : frames - 0.5L);
 }
 
-// A minimal v3 project JSON with one or more tracks supplied by the caller.
+// A minimal v4 project JSON with one or more tracks supplied by the caller.
 json v2Project(const json& tracks, const json& tempoMap = json::array(),
                const json& timeSignatures = json::array()) {
     json project;
@@ -4693,7 +4693,7 @@ void testRenderPerformance60s() {
 
 // ---------- v0.7.0: schema v3, markers, list_markers, quantize/split/merge (editing enhancements) ----------
 
-// Canonical v3 project with two markers (m5@0 Intro, m6@960 Verse), one track t1/c2/n3/e4, nextId 7.
+// Canonical v4 project with two markers (m5@0 Intro, m6@960 Verse), one track t1/c2/n3/e4, nextId 7.
 const std::string kMarkersV3 =
     "{\n"
     "  \"format\": \"daw.project\",\n"
@@ -4774,30 +4774,30 @@ void testV07V3RoundTripAndSourceVersionHidden() {
                    importedText.find("sourceVersion") == std::string::npos);
     }
 
-    // A canonical v3 project containing markers reads through show/notes/edit with no stderr.
+    // A canonical v4 project containing markers reads through show/notes/edit with no stderr.
     const fs::path markersPath = gTmpDir / "v07_markers_in.json";
     const fs::path editOut = gTmpDir / "v07_markers_edit_out.json";
     writeTextFile(markersPath, kMarkersV3);
     const RunResult showRun = runCli({"show", markersPath.string()});
-    CHECK_EQ("v0.7.0 roundtrip", "show v3 markers exit 0", showRun.exitCode, 0);
-    CHECK_EQ("v0.7.0 roundtrip", "show v3 markers no stderr", showRun.err, std::string());
-    CHECK_EQ("v0.7.0 roundtrip", "show v3 markers summary", showRun.out,
+    CHECK_EQ("v0.7.0 roundtrip", "show v4 markers exit 0", showRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 roundtrip", "show v4 markers no stderr", showRun.err, std::string());
+    CHECK_EQ("v0.7.0 roundtrip", "show v4 markers summary", showRun.out,
              std::string("ppq=960 tracks=1 clips=1 notes=1 controlEvents=1\n"));
     const RunResult notesRun = runCli({"notes", markersPath.string(), "c2"});
-    CHECK_EQ("v0.7.0 roundtrip", "notes v3 markers exit 0", notesRun.exitCode, 0);
-    CHECK_EQ("v0.7.0 roundtrip", "notes v3 markers no stderr", notesRun.err, std::string());
-    CHECK_EQ("v0.7.0 roundtrip", "notes v3 markers output", notesRun.out,
+    CHECK_EQ("v0.7.0 roundtrip", "notes v4 markers exit 0", notesRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 roundtrip", "notes v4 markers no stderr", notesRun.err, std::string());
+    CHECK_EQ("v0.7.0 roundtrip", "notes v4 markers output", notesRun.out,
              std::string("[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":480}]\n"));
     fs::remove(editOut);
     const RunResult editRun = runEdit("v07_markers_empty", markersPath, json::array(), editOut);
-    CHECK_EQ("v0.7.0 roundtrip", "edit v3 markers empty batch exit 0", editRun.exitCode, 0);
-    CHECK_EQ("v0.7.0 roundtrip", "edit v3 markers empty batch no stderr", editRun.err, std::string());
-    CHECK_EQ("v0.7.0 roundtrip", "edit v3 markers empty batch summary", editRun.out,
+    CHECK_EQ("v0.7.0 roundtrip", "edit v4 markers empty batch exit 0", editRun.exitCode, 0);
+    CHECK_EQ("v0.7.0 roundtrip", "edit v4 markers empty batch no stderr", editRun.err, std::string());
+    CHECK_EQ("v0.7.0 roundtrip", "edit v4 markers empty batch summary", editRun.out,
              std::string("tracks=1 notes=1 controlEvents=1 created=\n"));
-    CHECK_EQ("v0.7.0 roundtrip", "edit v3 markers empty batch text equals canonical input",
+    CHECK_EQ("v0.7.0 roundtrip", "edit v4 markers empty batch text equals canonical input",
              fs::exists(editOut) ? readTextFile(editOut) : std::string("<missing>"), kMarkersV3);
 
-    // v1, v2 and v3 inputs: edit output never contains sourceVersion or migratedFromV1.
+    // v1, v2 and v4 inputs: edit output never contains sourceVersion or migratedFromV1.
     const fs::path v1Path = gTmpDir / "v07_rt_v1.json";
     const fs::path v2Path = gTmpDir / "v07_rt_v2.json";
     const fs::path v3Path = gTmpDir / "v07_rt_v3.json";
@@ -4816,8 +4816,8 @@ void testV07V3RoundTripAndSourceVersionHidden() {
     const RunResult v3Edit = runEdit("v07_rt_v3", v3Path, json::array(), v3Out);
     CHECK_EQ("v0.7.0 roundtrip", "edit v1 input exit 0", v1Edit.exitCode, 0);
     CHECK_EQ("v0.7.0 roundtrip", "edit v2 input exit 0", v2Edit.exitCode, 0);
-    CHECK_EQ("v0.7.0 roundtrip", "edit v3 input exit 0", v3Edit.exitCode, 0);
-    CHECK_EQ("v0.7.0 roundtrip", "edit v3 input no stderr", v3Edit.err, std::string());
+    CHECK_EQ("v0.7.0 roundtrip", "edit v4 input exit 0", v3Edit.exitCode, 0);
+    CHECK_EQ("v0.7.0 roundtrip", "edit v4 input no stderr", v3Edit.err, std::string());
     for (const auto& [label, outPath] : {std::pair<const char*, fs::path>{"v1", v1Out},
                                          {"v2", v2Out}, {"v3", v3Out}}) {
         const std::string text = fs::exists(outPath) ? readTextFile(outPath) : std::string("<missing>");
@@ -4842,7 +4842,7 @@ void testV07V2ToV3Migration() {
     writeTextFile(queryPath, R"({"schema":1,"queries":[{"op":"list_markers"}]})");
     fs::remove(v2Out);
 
-    // show / edit / query all migrate v2 -> v3 and print the exact notice on stderr.
+    // show / edit / query all migrate v2 -> v4 and print the exact notice on stderr.
     const RunResult showRun = runCli({"show", v2Path.string()});
     CHECK_EQ("FR-7 migration", "show v2 exit 0", showRun.exitCode, 0);
     CHECK_EQ("FR-7 migration", "show v2 exact migration notice", showRun.err, notice);
@@ -4864,8 +4864,8 @@ void testV07V2ToV3Migration() {
 
     if (fs::exists(v2Out)) {
         const RunResult reread = runCli({"show", v2Out.string()});
-        CHECK_EQ("FR-7 migration", "re-read migrated v3 exit 0", reread.exitCode, 0);
-        CHECK_EQ("FR-7 migration", "re-read migrated v3 no notice", reread.err, std::string());
+        CHECK_EQ("FR-7 migration", "re-read migrated v4 exit 0", reread.exitCode, 0);
+        CHECK_EQ("FR-7 migration", "re-read migrated v4 no notice", reread.err, std::string());
     } else {
         CHECK_TRUE("FR-7 migration", "v2 migrated output written", false);
     }
@@ -4892,7 +4892,7 @@ void testV07V2ToV3Migration() {
     CHECK_EQ("FR-7 migration", "v2 with markers edit exit 0", markersEdit.exitCode, 0);
     CHECK_EQ("FR-7 migration", "v2 with markers edit exact migration notice", markersEdit.err, notice);
     const std::string markersSaved = fs::exists(v2MarkersOut) ? readTextFile(v2MarkersOut) : std::string("<missing>");
-    CHECK_EQ("FR-7 migration", "v2 markers discarded (saved text equals canonical v3 without markers)",
+    CHECK_EQ("FR-7 migration", "v2 markers discarded (saved text equals canonical v4 without markers)",
              markersSaved, kBaseV2);
     const RunResult markersQuery = runCli({"query", v2MarkersPath.string(), queryPath.string()});
     CHECK_EQ("FR-7 migration", "v2 with markers query exit 0", markersQuery.exitCode, 0);
@@ -4905,17 +4905,17 @@ void testV07V1ToV3Migration() {
     writeTextFile(v1Path, kMigrationV1);
     fs::remove(v1Out);
     const RunResult editRun = runEdit("v07_v1_mig", v1Path, json::array(), v1Out);
-    CHECK_EQ("FR-7 migration", "v1->v3 edit exit 0", editRun.exitCode, 0);
-    CHECK_EQ("FR-7 migration", "v1->v3 edit exact migration notice", editRun.err,
+    CHECK_EQ("FR-7 migration", "v1->v4 edit exit 0", editRun.exitCode, 0);
+    CHECK_EQ("FR-7 migration", "v1->v4 edit exact migration notice", editRun.err,
              std::string("note: migrated project from version 1 to version 4\n"));
-    CHECK_EQ("FR-7 migration", "v1->v3 edit summary", editRun.out,
+    CHECK_EQ("FR-7 migration", "v1->v4 edit summary", editRun.out,
              std::string("tracks=2 notes=3 controlEvents=2 created=\n"));
-    CHECK_EQ("FR-7 migration", "v1->v3 saved text matches canonical v3 fixture",
+    CHECK_EQ("FR-7 migration", "v1->v4 saved text matches canonical v4 fixture",
              fs::exists(v1Out) ? readTextFile(v1Out) : std::string("<missing>"), kMigrationV3);
     if (fs::exists(v1Out)) {
         const RunResult reread = runCli({"show", v1Out.string()});
-        CHECK_EQ("FR-7 migration", "v1->v3 re-read exit 0", reread.exitCode, 0);
-        CHECK_EQ("FR-7 migration", "v1->v3 re-read no notice", reread.err, std::string());
+        CHECK_EQ("FR-7 migration", "v1->v4 re-read exit 0", reread.exitCode, 0);
+        CHECK_EQ("FR-7 migration", "v1->v4 re-read no notice", reread.err, std::string());
     }
 }
 
@@ -5540,7 +5540,6 @@ void testV08AudioCommandsViaEdit() {
                          "\"kind\":\"audio\",\"sourceId\":\"s11\",\"sourceOffsetTicks\":0,\"gain\":0.5,"
                          "\"fadeInTicks\":120,\"fadeOutTicks\":60,\"loopEnabled\":true,\"loopTicks\":120}]\n"));
 
-    // list_tracks (track query) also carries the new clip fields; the show line is unchanged.
     const RunResult showAudioRun = runCli({"show", outPath.string()});
     CHECK_EQ("v0.8.0 audio", "show after audio add exit 0", showAudioRun.exitCode, 0);
     CHECK_EQ("v0.8.0 audio", "show line unchanged by audio (no source count)", showAudioRun.out,

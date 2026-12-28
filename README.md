@@ -4,7 +4,7 @@
 
 ## 当前版本
 
-**v0.8.0：音频能力**（设计已冻结，2026-12-28：音频 clip 数据模型（`Clip.kind`、源引用、源偏移、增益、淡入淡出、循环）与 `Project.audioSources`、`daw.project` v4（v1/v2/v3 自动迁移，已实现）、音频命令与 `list_audio_sources`（已实现）、MIDI clip 循环（已实现）、`io::WavReader`（已实现）、基础采样器 `builtin.sampler`（已实现）、CLI 音频源接线（已实现）、验收套件更新到 v0.8.0（2789 检查）；流式磁盘读取与时间拉伸/变调推迟到后续版本；待实现）
+**v0.8.0：音频能力**（已发布，2026-12-28：音频 clip 数据模型（`Clip.kind`、源引用、源偏移、增益、淡入淡出、循环）与 `Project.audioSources`；`daw.project` v4（v1/v2/v3 自动迁移）；音频命令 `add/remove_audio_source`/`add/set_audio_clip`/`set_clip_loop` 与查询 `list_audio_sources`；MIDI clip 循环；`io::WavReader`；基础采样器 `builtin.sampler`；CLI 音频源接线；验收套件更新到 v0.8.0、2789 检查；流式磁盘读取与时间拉伸/变调推迟到后续版本）
 
 **v0.7.0：编辑增强**（已发布，2026-12-27：`Marker` 模型与 `daw.project` v3（v1/v2 自动迁移）；marker 命令 `add/remove/set_marker` 与查询 `list_markers`；量化命令 `quantize_notes`；clip 切分/合并 `split_clip`/`merge_clips`；`Editor::setUndoLimit`；验收套件更新到 v0.7.0、2505 检查）
 
@@ -22,7 +22,7 @@
 
 - SMF（`.mid`，format 0/1）解析为 SMF 原始模型
 - MIDI → `Project`（`ImportReport` 记录转换结果与告警）
-- `Project` ↔ `daw.project` JSON v3（读取 v1、v2 时自动迁移为 v3）；v3 含 Clip、稳定 ID、混音字段、instrument、automation lane、marker
+- `Project` ↔ `daw.project` JSON v4（读取 v1、v2、v3 时自动迁移为 v4）；v4 含 Clip（MIDI 与音频 clip）、稳定 ID、混音字段、instrument、automation lane、marker、音频源 `audioSources`
 - `Project` → SMF format 1 导出（`ExportReport`）
 - CLI：`daw_cli midi2json <in.mid> <out.json>`、`daw_cli json2midi <in.json> <out.mid>`；另有 `edit`/`show`/`notes`/`controls`/`automation`/`query`/`session`、离线渲染 `render <project.json> <out.wav>` 与实时播放 `play <project.json> [--seconds N]`
 - 往返一致性：`MIDI → JSON → MIDI → JSON`、`JSON → MIDI → JSON` 语义逐字段相等

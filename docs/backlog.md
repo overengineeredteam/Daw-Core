@@ -80,7 +80,7 @@
 | N-5 | `Editor::setUndoLimit(limit)`：裁剪最旧快照、`redo_`/`project_`/`version_` 不变；`editor_test` 追加；`command_json_test` 37 个 op 汇总用例（保留原 31 op 用例；6 个新 op 的解析/执行一致性与缺字段/类型错用例） | v0.7.0 FR-5, FR-2, FR-3, FR-4 | N-2, N-3, N-4 | 完成 |
 | N-6 | 独立黑盒验收套件更新到 v0.7.0：版本期望 3、`topKeys` 加 `markers`、迁移提示文本（6 处 `find` 断言）、`markers` 往返与 `list_markers`、marker 命令、`quantize_notes`、`split_clip`、`merge_clips`、`unsupported version 4`（`version: 0` 保持不变）；只改 `tests/acceptance/acceptance_test.cpp` | v0.7.0 FR-6, FR-2, FR-3, FR-4 | N-1, N-2, N-3, N-4, N-5 | 完成 |
 
-## v0.8.0：音频能力（已冻结，待实现）
+## v0.8.0：音频能力（已完成，已发布）
 
 | 编号 | 任务 | 需求 | 依赖 | 状态 |
 |---|---|---|---|---|

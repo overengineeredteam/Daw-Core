@@ -10,6 +10,7 @@
 #include "daw/io/project_json.hpp"
 #include "daw/io/query_json.hpp"
 #include "daw/io/smf_reader.hpp"
+#include "daw/io/wav_reader.hpp"
 #include "daw/io/wav_writer.hpp"
 #include "daw/platform/audio_device.hpp"
 
@@ -25,6 +26,7 @@
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string_view>
 #include <stdexcept>
@@ -264,11 +266,53 @@ int printAutomation(const std::filesystem::path& inPath, const std::string& trac
     return 0;
 }
 
+// Decodes WAV files at the CLI boundary so the engine keeps reading only snapshots
+// (docs/decisions/0007, decision 3). A stored path is either absolute (used as-is) or
+// resolved against the project file's directory; an empty projectPath (session, which
+// receives no project path) leaves relative paths for the process working directory.
+std::filesystem::path resolveAudioSourcePath(const std::filesystem::path& projectPath,
+                                             const std::string& stored) {
+    const std::filesystem::path storedPath = pathFromUtf8(stored);
+    if (storedPath.is_absolute() || projectPath.empty()) return storedPath;
+    return projectPath.parent_path() / storedPath;
+}
+
+// Reads only sources referenced by an audio clip or a builtin.sampler track; unreferenced
+// sources never touch the filesystem and the snapshot ignores them (data-models 14.6).
+// WAV metadata is not checked against AudioSource here so metadata mismatches stay owned
+// by buildRenderSnapshot(project, table).
+daw::engine::AudioSourceTable loadAudioSources(const daw::core::Project& project,
+                                                const std::filesystem::path& projectPath) {
+    daw::engine::AudioSourceTable table;
+    if (project.audioSources.empty()) return table;
+    std::set<std::string> referenced;
+    for (const daw::core::Track& track : project.tracks) {
+        if (track.instrument.id == "builtin.sampler") referenced.insert(track.instrument.preset);
+        for (const daw::core::Clip& clip : track.clips) {
+            if (clip.kind == daw::core::ClipKind::Audio) referenced.insert(clip.sourceId);
+        }
+    }
+    if (referenced.empty()) return table;
+    for (const daw::core::AudioSource& source : project.audioSources) {
+        if (referenced.find(source.id) == referenced.end()) continue;
+        daw::io::WavData wav =
+            daw::io::WavReader::readFile(resolveAudioSourcePath(projectPath, source.path));
+        daw::engine::AudioSourceBuffer buffer;
+        buffer.sampleRate = wav.sampleRate;
+        buffer.frameCount = wav.frameCount;
+        buffer.interleaved =
+            std::make_shared<const std::vector<float>>(std::move(wav.interleaved));
+        table.emplace(source.id, std::move(buffer));
+    }
+    return table;
+}
+
 // The engine only sees a RenderSnapshot, so rendering a project is a straight pipeline:
 // project -> snapshot -> offline render -> WAV writer (docs/decisions/0002 decision 4).
 int renderProject(const std::filesystem::path& inPath, const std::filesystem::path& outPath) {
     const daw::core::Project project = loadProject(inPath);
-    const daw::engine::RenderSnapshot snapshot = daw::engine::buildRenderSnapshot(project);
+    const daw::engine::AudioSourceTable table = loadAudioSources(project, inPath);
+    const daw::engine::RenderSnapshot snapshot = daw::engine::buildRenderSnapshot(project, table);
     const daw::engine::OfflineRenderResult result =
         daw::engine::renderOffline(snapshot, {48000, 512});
     daw::io::WavWriter::save(
@@ -299,7 +343,9 @@ struct DeviceStopGuard {
 int playProject(const PlayOptions& options) {
     gStopRequested = 0;
     const daw::core::Project project = loadProject(options.projectPath);
-    daw::engine::RenderSnapshot snapshot = daw::engine::buildRenderSnapshot(project);
+    // Sources are read before the device exists so a WAV failure never opens hardware.
+    const daw::engine::AudioSourceTable table = loadAudioSources(project, options.projectPath);
+    daw::engine::RenderSnapshot snapshot = daw::engine::buildRenderSnapshot(project, table);
     const auto device = daw::platform::createDefaultAudioDevice();
 
     // blockSize comes from the pre-start request value; the session only needs it for
@@ -513,7 +559,10 @@ void startPlayback(SessionPlayback& playback, daw::core::Editor& editor, std::os
             return;
         }
         const daw::platform::AudioDeviceInfo info = device->info();
-        daw::engine::RenderSnapshot snapshot = daw::engine::buildRenderSnapshot(editor.project());
+        const daw::engine::AudioSourceTable table =
+            loadAudioSources(editor.project(), std::filesystem::path{});
+        daw::engine::RenderSnapshot snapshot =
+            daw::engine::buildRenderSnapshot(editor.project(), table);
         // blockSize uses the pre-start request value, same as the top-level play command.
         const daw::engine::RenderConfig config{info.sampleRate, info.bufferFrames};
         session = std::make_unique<daw::engine::PlaybackSession>(std::move(snapshot), config);
@@ -543,7 +592,10 @@ void refreshSnapshot(SessionPlayback& playback, daw::core::Editor& editor, std::
                      std::ostream& err) {
     if (!playback.isActive()) return;
     try {
-        playback.session->updateSnapshot(daw::engine::buildRenderSnapshot(editor.project()));
+        const daw::engine::AudioSourceTable table =
+            loadAudioSources(editor.project(), std::filesystem::path{});
+        playback.session->updateSnapshot(
+            daw::engine::buildRenderSnapshot(editor.project(), table));
     } catch (const std::exception& error) {
         writeError(err, "snapshot: " + std::string(error.what()));
         return;

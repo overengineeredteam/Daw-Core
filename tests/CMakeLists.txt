@@ -13,6 +13,7 @@ add_executable(daw_tests
     engine/playback_loop_switch_test.cpp
     engine/playback_session_test.cpp
     engine/renderer_control_test.cpp
+    engine/renderer_audio_test.cpp
     engine/renderer_test.cpp
     engine/renderer_mix_test.cpp
     engine/renderer_locate_test.cpp

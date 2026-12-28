@@ -81,6 +81,14 @@ ordered_json clipJson(const core::Clip& clip) {
     ordered_json controls = ordered_json::array();
     for (const core::ControlEvent& event : clip.controlEvents) controls.push_back(controlEventJson(event));
     json["controlEvents"] = std::move(controls);
+    json["kind"] = core::clipKindName(clip.kind);
+    json["sourceId"] = clip.sourceId;
+    json["sourceOffsetTicks"] = clip.sourceOffsetTicks;
+    json["gain"] = clip.gain;
+    json["fadeInTicks"] = clip.fadeInTicks;
+    json["fadeOutTicks"] = clip.fadeOutTicks;
+    json["loopEnabled"] = clip.loopEnabled;
+    json["loopTicks"] = clip.loopTicks;
     return json;
 }
 

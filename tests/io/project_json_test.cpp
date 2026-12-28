@@ -102,7 +102,7 @@ std::string v2Header(
     const std::string& nextId = "20",
     const std::string& tracks = "[]",
     const std::string& keySignatures = "") {
-    return "{\"format\":\"daw.project\",\"version\":3,\"ppq\":960,\"nextId\":" + nextId + ","
+    return "{\"format\":\"daw.project\",\"version\":4,\"ppq\":960,\"nextId\":" + nextId + ","
            "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
            "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}]," +
            keySignatures + "\"tracks\":" + tracks + "}";
@@ -785,7 +785,7 @@ TEST_CASE(v2JsonFieldOrderIsFixed) {
     const std::string prefix =
         "{\n"
         "  \"format\": \"daw.project\",\n"
-        "  \"version\": 3,\n"
+        "  \"version\": 4,\n"
         "  \"ppq\": 960,\n"
         "  \"nextId\": 16,\n"
         "  \"tempoMap\": [\n"
@@ -802,6 +802,8 @@ TEST_CASE(v2JsonFieldOrderIsFixed) {
         "  ],\n"
         "  \"markers\": [\n"
         "  ],\n"
+        "  \"audioSources\": [\n"
+        "  ],\n"
         "  \"tracks\": [\n";
     CHECK(text.rfind(prefix, 0) == 0);
 
@@ -813,7 +815,8 @@ TEST_CASE(v2JsonFieldOrderIsFixed) {
     CHECK(pos("\"tempoMap\"") < pos("\"timeSignatures\""));
     CHECK(pos("\"timeSignatures\"") < pos("\"keySignatures\""));
     CHECK(pos("\"keySignatures\"") < pos("\"markers\""));
-    CHECK(pos("\"markers\"") < pos("\"tracks\""));
+    CHECK(pos("\"markers\"") < pos("\"audioSources\""));
+    CHECK(pos("\"audioSources\"") < pos("\"tracks\""));
 
     const auto trackPos = text.find("\"id\": \"t1\"");
     CHECK(trackPos != std::string::npos);
@@ -835,6 +838,20 @@ TEST_CASE(v2JsonFieldOrderIsFixed) {
     CHECK(text.find("\"startTick\": 0", clipPos) < text.find("\"lengthTicks\": 4096", clipPos));
     CHECK(text.find("\"lengthTicks\": 4096", clipPos) < text.find("\"notes\": [", clipPos));
     CHECK(text.find("\"notes\": [", clipPos) < text.find("\"controlEvents\": [", clipPos));
+    CHECK(text.find("\"controlEvents\": [", clipPos) <
+          text.find("\"kind\": \"midi\"", clipPos));
+    CHECK(text.find("\"kind\": \"midi\"", clipPos) <
+          text.find("\"sourceId\": \"\"", clipPos));
+    CHECK(text.find("\"sourceId\": \"\"", clipPos) <
+          text.find("\"sourceOffsetTicks\": 0", clipPos));
+    CHECK(text.find("\"sourceOffsetTicks\": 0", clipPos) <
+          text.find("\"gain\": 1.0", clipPos));
+    CHECK(text.find("\"gain\": 1.0", clipPos) < text.find("\"fadeInTicks\": 0", clipPos));
+    CHECK(text.find("\"fadeInTicks\": 0", clipPos) < text.find("\"fadeOutTicks\": 0", clipPos));
+    CHECK(text.find("\"fadeOutTicks\": 0", clipPos) <
+          text.find("\"loopEnabled\": false", clipPos));
+    CHECK(text.find("\"loopEnabled\": false", clipPos) <
+          text.find("\"loopTicks\": 0", clipPos));
 
     CHECK(text.find("{ \"id\": \"n3\", \"pitch\": 60, \"velocity\": 100, \"channel\": 0, \"startTick\": 0, \"durationTicks\": 960 }") != std::string::npos);
     CHECK(text.find("{ \"id\": \"n4\", \"pitch\": 62, \"velocity\": 90, \"channel\": 1, \"startTick\": 960, \"durationTicks\": 480 }") != std::string::npos);
@@ -899,14 +916,15 @@ TEST_CASE(v2JsonRoundTripsEmptyTracksAndClips) {
     CHECK(loaded2.project == project);
     CHECK(loaded2.project.tracks[0].clips[0].notes.empty());
     CHECK(loaded2.project.tracks[0].clips[0].controlEvents.empty());
-    CHECK(text2.find("\"notes\": [],\n          \"controlEvents\": []") != std::string::npos);
+    CHECK(text2.find("\"notes\": [],\n          \"controlEvents\": [],\n"
+                     "          \"kind\": \"midi\",\n") != std::string::npos);
 }
 
 TEST_CASE(v2JsonAcceptsOmittedKeySignaturesAndUnknownFields) {
     const std::string json =
         "{\n"
         "  \"format\": \"daw.project\",\n"
-        "  \"version\": 3,\n"
+        "  \"version\": 4,\n"
         "  \"ppq\": 960,\n"
         "  \"nextId\": 4,\n"
         "  \"extra\": 123,\n"
@@ -959,7 +977,7 @@ TEST_CASE(v2JsonRejectsEnvelopeErrors) {
         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"));
     CHECK(loadFails(
-        "{\"format\":\"daw.project\",\"version\":4,\"ppq\":960,\"nextId\":1,"
+        "{\"format\":\"daw.project\",\"version\":5,\"ppq\":960,\"nextId\":1,"
         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"));
     CHECK(loadFails(
@@ -1002,7 +1020,7 @@ TEST_CASE(v2JsonRejectsEnvelopeErrors) {
 }
 
 TEST_CASE(v2JsonRejectsTimelineErrors) {
-    const std::string head = "{\"format\":\"daw.project\",\"version\":3,\"ppq\":960,\"nextId\":1,";
+    const std::string head = "{\"format\":\"daw.project\",\"version\":4,\"ppq\":960,\"nextId\":1,";
     const std::string tail = ",\"tracks\":[]}";
     CHECK(loadFails(head +
         "\"tempoMap\":[],\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}]" + tail));
@@ -1475,7 +1493,7 @@ TEST_CASE(v1MigrationMarksOnlyV1AndRoundTripsAsV3) {
     const LoadResult migrated = ProjectJson::read(kV1TwoTracksOneNoteEach);
     CHECK(migrated.sourceVersion == 1);
     const std::string v3Text = ProjectJson::serialize(migrated.project);
-    CHECK(v3Text.find("\"version\": 3,") != std::string::npos);
+    CHECK(v3Text.find("\"version\": 4,") != std::string::npos);
     CHECK(v3Text.find("\"version\": 1") == std::string::npos);
 
     const LoadResult reloaded = ProjectJson::read(v3Text);

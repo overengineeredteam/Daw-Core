@@ -27,6 +27,7 @@ public:
 
         checkTimeline();
         checkMarkers();
+        checkAudioSources();
         for (std::size_t ti = 0; ti < project_.tracks.size(); ++ti) {
             checkTrack(project_.tracks[ti], "/tracks/" + std::to_string(ti));
         }
@@ -120,6 +121,27 @@ private:
         }
     }
 
+    void checkAudioSources() {
+        for (std::size_t i = 0; i < project_.audioSources.size(); ++i) {
+            const std::string base = "/audioSources/" + std::to_string(i);
+            const AudioSource& source = project_.audioSources[i];
+            checkId(source.id, IdKind::AudioSource, base + "/id");
+            if (source.path.empty()) add("audio source path must not be empty", base + "/path");
+            if (source.sampleRate < 1 || source.sampleRate > 0x7FFFFFFF) {
+                add("audio source sampleRate out of range", base + "/sampleRate");
+            }
+            if (source.channels != 2) add("audio source channels must be 2", base + "/channels");
+        }
+    }
+
+    bool hasAudioSource(const std::string& id) const {
+        if (id.empty()) return false;
+        for (const AudioSource& source : project_.audioSources) {
+            if (source.id == id) return true;
+        }
+        return false;
+    }
+
     void checkId(const std::string& id, IdKind kind, const std::string& pointer) {
         if (id.empty()) {
             add("ID must not be empty", pointer);
@@ -146,6 +168,10 @@ private:
         if (track.instrument.id.empty()) add("instrument id must not be empty", base + "/instrument/id");
         if (track.instrument.preset.empty()) {
             add("instrument preset must not be empty", base + "/instrument/preset");
+        } else if (track.instrument.id == "builtin.sampler" &&
+                   !hasAudioSource(track.instrument.preset)) {
+            add("sampler source '" + track.instrument.preset + "' does not exist",
+                base + "/instrument/preset");
         }
 
         for (std::size_t ci = 0; ci < track.clips.size(); ++ci) {
@@ -176,6 +202,46 @@ private:
         if (clip.startTick >= 0 && clip.startTick <= kMaxTick &&
             (clip.lengthTicks < 0 || clip.lengthTicks > kMaxTick - clip.startTick)) {
             add("clip startTick + lengthTicks out of range", base + "/lengthTicks");
+        }
+
+        if (clip.kind == ClipKind::Midi) {
+            if (!clip.sourceId.empty()) add("midi clip must not have a sourceId", base + "/sourceId");
+            if (clip.sourceOffsetTicks != 0) {
+                add("midi clip sourceOffsetTicks must be 0", base + "/sourceOffsetTicks");
+            }
+            if (clip.gain != 1.0) add("midi clip gain must be 1", base + "/gain");
+            if (clip.fadeInTicks != 0) add("midi clip fadeInTicks must be 0", base + "/fadeInTicks");
+            if (clip.fadeOutTicks != 0) {
+                add("midi clip fadeOutTicks must be 0", base + "/fadeOutTicks");
+            }
+        } else {
+            if (clip.sourceId.empty()) {
+                add("audio clip sourceId must not be empty", base + "/sourceId");
+            } else if (!hasAudioSource(clip.sourceId)) {
+                add("audio clip source '" + clip.sourceId + "' does not exist", base + "/sourceId");
+            }
+            if (!clip.notes.empty()) add("audio clip must not contain notes", base + "/notes");
+            if (!clip.controlEvents.empty()) {
+                add("audio clip must not contain control events", base + "/controlEvents");
+            }
+            if (!std::isfinite(clip.gain)) add("audio clip gain must be finite", base + "/gain");
+            else if (clip.gain < 0) add("audio clip gain must not be negative", base + "/gain");
+            if (clip.sourceOffsetTicks < 0 || clip.sourceOffsetTicks > kMaxTick) {
+                add("sourceOffsetTicks out of range", base + "/sourceOffsetTicks");
+            }
+            if (clip.fadeInTicks < 0 || clip.fadeInTicks > kMaxTick) {
+                add("fadeInTicks out of range", base + "/fadeInTicks");
+            }
+            if (clip.fadeOutTicks < 0 || clip.fadeOutTicks > kMaxTick) {
+                add("fadeOutTicks out of range", base + "/fadeOutTicks");
+            }
+        }
+        if (clip.loopTicks < 0 || clip.loopTicks > kMaxTick) {
+            add("clip loopTicks out of range", base + "/loopTicks");
+        } else if (clip.loopEnabled && clip.loopTicks == 0) {
+            add("clip loopTicks must be positive when loop is enabled", base + "/loopTicks");
+        } else if (!clip.loopEnabled && clip.loopTicks != 0) {
+            add("clip loopTicks must be 0 when loop is disabled", base + "/loopTicks");
         }
 
         for (std::size_t ni = 0; ni < clip.notes.size(); ++ni) {
@@ -312,6 +378,22 @@ std::optional<ControlEventType> parseControlEventType(std::string_view type) {
     if (type == "pitch_bend") return ControlEventType::PitchBend;
     if (type == "poly_pressure") return ControlEventType::PolyPressure;
     if (type == "channel_pressure") return ControlEventType::ChannelPressure;
+    return std::nullopt;
+}
+
+std::string_view clipKindName(ClipKind kind) {
+    switch (kind) {
+        case ClipKind::Midi:
+            return "midi";
+        case ClipKind::Audio:
+            return "audio";
+    }
+    return "unknown";
+}
+
+std::optional<ClipKind> parseClipKind(std::string_view kind) {
+    if (kind == "midi") return ClipKind::Midi;
+    if (kind == "audio") return ClipKind::Audio;
     return std::nullopt;
 }
 

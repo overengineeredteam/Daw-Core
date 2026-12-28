@@ -29,7 +29,10 @@ enum class IdKind : char {
     ControlEvent = 'e',
     AutomationLane = 'a',
     Marker = 'm',
+    AudioSource = 's',
 };
+
+enum class ClipKind { Midi, Audio };
 
 struct TempoEvent {
     Tick tick = 0;
@@ -95,12 +98,34 @@ struct ControlEvent {
     bool operator==(const ControlEvent&) const = default;
 };
 
+// Audio source metadata (docs/data-models.md 14.1); decoded PCM lives in the engine snapshot,
+// never in the project.
+struct AudioSource {
+    std::string id;
+    std::string path;
+    int sampleRate = 48000;
+    int channels = 2;
+    std::uint64_t frameCount = 0;
+
+    bool operator==(const AudioSource&) const = default;
+};
+
 struct Clip {
     std::string id;
     Tick startTick = 0;    // absolute project tick
     Tick lengthTicks = 0;  // playback window length, independent of event positions
     std::vector<Note> notes;
     std::vector<ControlEvent> controlEvents;
+    // Appended after controlEvents with defaults so existing aggregate initialization stays
+    // valid (docs/decisions/0007-audio-capability-decisions.md, decision 2).
+    ClipKind kind = ClipKind::Midi;
+    std::string sourceId = {};  // explicit default keeps GCC -Wmissing-field-initializers quiet
+    Tick sourceOffsetTicks = 0;
+    double gain = 1.0;
+    Tick fadeInTicks = 0;
+    Tick fadeOutTicks = 0;
+    bool loopEnabled = false;
+    Tick loopTicks = 0;
 
     bool operator==(const Clip&) const = default;
 };
@@ -160,12 +185,15 @@ struct Project {
     std::vector<TimeSignatureEvent> timeSignatures;
     std::vector<KeySignatureEvent> keySignatures;
     std::vector<Marker> markers;
+    std::vector<AudioSource> audioSources;
     std::vector<Track> tracks;
 
     bool operator==(const Project&) const = default;
 };
 
 std::string_view controlEventTypeName(ControlEventType type);
+std::string_view clipKindName(ClipKind kind);
+std::optional<ClipKind> parseClipKind(std::string_view kind);
 std::optional<ControlEventType> parseControlEventType(std::string_view type);
 int controlEventTypeOrder(ControlEventType type);
 

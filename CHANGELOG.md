@@ -8,6 +8,14 @@
 
 - `tests`：新增 `tests/io/wav_reader_test.cpp`（15 个用例：往返、手算解码、未知块与填充、全部错误消息与顺序、`readFile`、1 秒 48kHz 解析计时）。
 
+- `core`：`ClipKind { Midi, Audio }` 与 `clipKindName`/`parseClipKind`；`Clip` 在 `controlEvents` 之后追加 8 个带默认值的新字段（`kind`、`sourceId`、`sourceOffsetTicks`、`gain`、`fadeInTicks`、`fadeOutTicks`、`loopEnabled`、`loopTicks`）；`AudioSource { id, path, sampleRate, channels, frameCount }`、`IdKind::AudioSource = 's'`、`Project.audioSources`（`markers` 与 `tracks` 之间）；`validateProject` 增加 `checkAudioSources`（在 markers 之后、tracks 之前）、midi clip 五个默认值检查、audio clip 的 sourceId/notes/controlEvents/gain/offset/fade 检查、循环三条检查、采样器 `sampler source '<preset>' does not exist`。
+
+- `io`：`daw.project` 升到 schema v4（`kProjectVersion = 4`、`ProjectJson::kVersion = 4`）：顶层 `markers` 与 `tracks` 之间增加 `audioSources`（空数组写作 `"audioSources": [
+  ],
+`）；clip 在 `controlEvents` 之后总是写出 8 个新键（10 空格缩进，`loopTicks` 无尾逗号，`controlEvents` 行总是带逗号）；`parseV2`/`parseV3`/`parseV4` 各自在末尾调用一次 `validateProject`，v2/v3 按原规则解析 clip（新字段忽略取默认），v4 解析新字段与 `audioSources`；v1/v2/v3 自动迁移到 v4、只写 v4（v3 路径 `sourceVersion = 3`）；`version` 0/5/非整数/缺失报错；`QueryJson::clip` 在 `controlEvents` 之后输出 8 个新字段。
+
+- `tests`：新增 `tests/core/audio_clip_test.cpp`（15 个用例：模型、`s` ID、`validateProject` 全部新错误与路径/顺序、采样器源引用、1000 audio clip 校验与序列化计时）与 `tests/io/project_json_v4_test.cpp`（21 个用例：v4 文本与键序、往返、省略/未知字段、v3/v2/v1→v4、拒绝、版本、计时）；更新 `project_json_test`/`project_json_v3_test`/`roundtrip_test`/`query_json_test`/`command_json_test`/`cli_test` 的 schema v4、迁移提示与 clip 文本断言。
+
 ## v0.7.0 - 2026-12-27
 
 ### Added

@@ -2522,3 +2522,157 @@ TEST_CASE(cliSessionBatchSplitClipThenInspectRightClip) {
           "version=1 undoDepth=1 redoDepth=0 tracks=1 clips=2 notes=4 controlEvents=2\n"
           "playback: inactive loop=off metronome=off\n");
 }
+
+TEST_CASE(cliEditAudioCommandsAndQueryAudioSources) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "audio_edit_in.json";
+    const auto commandsPath = dir / "audio_commands.json";
+    const auto outPath = dir / "audio_edit_out.json";
+    const auto outPath2 = dir / "audio_edit_out2.json";
+    const auto querySourcesPath = dir / "audio_query_sources.json";
+    const auto queryClipPath = dir / "audio_query_clip.json";
+    std::filesystem::remove(outPath);
+    std::filesystem::remove(outPath2);
+    daw::io::ProjectJson::save(makeProject(), projectPath);
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"add_audio_source","args":{"path":"kick.wav","sampleRate":48000,"channels":2,"frameCount":4800}},
+        {"op":"add_audio_clip","args":{"trackId":"t1","startTick":480,"lengthTicks":480,"sourceId":"s7","gain":0.5,"fadeInTicks":120,"fadeOutTicks":60,"loopEnabled":true,"loopTicks":240}}
+    ]})");
+
+    const CapturedOutput edit = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), outPath.string()});
+    CHECK(edit.exitCode == 0);
+    CHECK(edit.stderrText.empty());
+    // The edit summary line does not change shape; new IDs appear in created=.
+    CHECK(edit.stdoutText == "tracks=1 notes=2 controlEvents=2 created=s7,c8\n");
+
+    const daw::core::Project saved = daw::io::ProjectJson::load(outPath);
+    CHECK(saved.nextId == 9U);
+    CHECK(saved.audioSources ==
+          (std::vector<daw::core::AudioSource>{daw::core::AudioSource{"s7", "kick.wav", 48000, 2, 4800}}));
+    CHECK(saved.tracks[0].clips.size() == 2U);
+    const daw::core::Clip& audioClip = saved.tracks[0].clips[1];
+    CHECK(audioClip.id == "c8");
+    CHECK(audioClip.kind == daw::core::ClipKind::Audio);
+    CHECK(audioClip.sourceId == "s7");
+    CHECK(audioClip.gain == 0.5);
+    CHECK(audioClip.fadeInTicks == 120);
+    CHECK(audioClip.fadeOutTicks == 60);
+    CHECK(audioClip.loopEnabled);
+    CHECK(audioClip.loopTicks == 240);
+
+    // The show line is unchanged (no audio count).
+    const CapturedOutput show = runCliCapturingBoth({"daw_cli", "show", outPath.string()});
+    CHECK(show.exitCode == 0);
+    CHECK(show.stderrText.empty());
+    CHECK(show.stdoutText == "ppq=960 tracks=1 clips=2 notes=2 controlEvents=2\n");
+
+    writeText(querySourcesPath, R"({"schema":1,"queries":[{"op":"list_audio_sources"}]})");
+    const CapturedOutput sources =
+        runCliCapturingBoth({"daw_cli", "query", outPath.string(), querySourcesPath.string()});
+    CHECK(sources.exitCode == 0);
+    CHECK(sources.stderrText.empty());
+    CHECK(sources.stdoutText ==
+          "[[{\"id\":\"s7\",\"path\":\"kick.wav\",\"sampleRate\":48000,\"channels\":2,\"frameCount\":4800}]]\n");
+
+    writeText(queryClipPath, R"({"schema":1,"queries":[{"op":"get_clip","args":{"clipId":"c8"}}]})");
+    const CapturedOutput clip =
+        runCliCapturingBoth({"daw_cli", "query", outPath.string(), queryClipPath.string()});
+    CHECK(clip.exitCode == 0);
+    CHECK(clip.stderrText.empty());
+    CHECK(clip.stdoutText ==
+          "[{\"id\":\"c8\",\"startTick\":480,\"lengthTicks\":480,\"notes\":[],\"controlEvents\":[],"
+          "\"kind\":\"audio\",\"sourceId\":\"s7\",\"sourceOffsetTicks\":0,\"gain\":0.5,"
+          "\"fadeInTicks\":120,\"fadeOutTicks\":60,\"loopEnabled\":true,\"loopTicks\":240}]\n");
+
+    // set_audio_clip and set_clip_loop work through a second edit.
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"set_audio_clip","args":{"clipId":"c8","sourceOffsetTicks":60,"gain":0.25}},
+        {"op":"set_clip_loop","args":{"clipId":"c8","loopEnabled":false,"loopTicks":0}}
+    ]})");
+    const CapturedOutput edited = runCliCapturingBoth(
+        {"daw_cli", "edit", outPath.string(), commandsPath.string(), outPath2.string()});
+    CHECK(edited.exitCode == 0);
+    CHECK(edited.stderrText.empty());
+    CHECK(edited.stdoutText == "tracks=1 notes=2 controlEvents=2 created=\n");
+    const CapturedOutput clipAgain =
+        runCliCapturingBoth({"daw_cli", "query", outPath2.string(), queryClipPath.string()});
+    CHECK(clipAgain.exitCode == 0);
+    CHECK(clipAgain.stderrText.empty());
+    CHECK(clipAgain.stdoutText ==
+          "[{\"id\":\"c8\",\"startTick\":480,\"lengthTicks\":480,\"notes\":[],\"controlEvents\":[],"
+          "\"kind\":\"audio\",\"sourceId\":\"s7\",\"sourceOffsetTicks\":60,\"gain\":0.25,"
+          "\"fadeInTicks\":120,\"fadeOutTicks\":60,\"loopEnabled\":false,\"loopTicks\":0}]\n");
+
+    // remove_audio_source is rejected while the audio clip still references the source.
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"remove_audio_source","args":{"sourceId":"s7"}}
+    ]})");
+    const CapturedOutput rejected = runCliCapturingBoth(
+        {"daw_cli", "edit", outPath2.string(), commandsPath.string(),
+         (dir / "audio_edit_rejected.json").string()});
+    CHECK(rejected.exitCode == 1);
+    CHECK(rejected.stdoutText.empty());
+    CHECK(rejected.stderrText == "error: audio source 's7' is in use\n");
+}
+
+TEST_CASE(cliSessionBatchAudioCommandsAndSave) {
+    const auto dir = tempDir();
+    const auto commandsPath = dir / "session_audio_commands.json";
+    const auto outPath = dir / "session_audio_out.json";
+    const auto querySourcesPath = dir / "session_audio_query_sources.json";
+    const auto queryClipPath = dir / "session_audio_query_clip.json";
+    std::filesystem::remove(outPath);
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"add_audio_source","args":{"path":"snare.wav","sampleRate":44100,"channels":2,"frameCount":22050}},
+        {"op":"add_audio_clip","args":{"trackId":"t1","startTick":960,"lengthTicks":480,"sourceId":"s5"}}
+    ]})");
+
+    const SessionRun run = runSessionText(makeSessionProject(),
+                                          "batch " + commandsPath.string() + "\n"
+                                          "status\n"
+                                          "save " + outPath.string() + "\n"
+                                          "quit\n");
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(run.factoryCalls == 0);
+    CHECK(run.outText ==
+          "applied: tracks=1 notes=2 controlEvents=0 created=s5,c6\n"
+          "version=1 undoDepth=1 redoDepth=0 tracks=1 clips=2 notes=2 controlEvents=0\n"
+          "playback: inactive loop=off metronome=off\n"
+          "saved: " + outPath.string() + "\n");
+
+    const daw::core::Project saved = daw::io::ProjectJson::load(outPath);
+    CHECK(saved.nextId == 7U);
+    CHECK(saved.audioSources ==
+          (std::vector<daw::core::AudioSource>{daw::core::AudioSource{"s5", "snare.wav", 44100, 2, 22050}}));
+    CHECK(saved.tracks[0].clips.size() == 2U);
+    const daw::core::Clip& audioClip = saved.tracks[0].clips[1];
+    CHECK(audioClip.id == "c6");
+    CHECK(audioClip.kind == daw::core::ClipKind::Audio);
+    CHECK(audioClip.sourceId == "s5");
+    CHECK(audioClip.startTick == 960);
+    CHECK(audioClip.lengthTicks == 480);
+    CHECK(audioClip.gain == 1.0);
+    CHECK(!audioClip.loopEnabled);
+    CHECK(audioClip.notes.empty());
+    CHECK(audioClip.controlEvents.empty());
+
+    writeText(querySourcesPath, R"({"schema":1,"queries":[{"op":"list_audio_sources"}]})");
+    const CapturedOutput sources =
+        runCliCapturingBoth({"daw_cli", "query", outPath.string(), querySourcesPath.string()});
+    CHECK(sources.exitCode == 0);
+    CHECK(sources.stderrText.empty());
+    CHECK(sources.stdoutText ==
+          "[[{\"id\":\"s5\",\"path\":\"snare.wav\",\"sampleRate\":44100,\"channels\":2,\"frameCount\":22050}]]\n");
+
+    writeText(queryClipPath, R"({"schema":1,"queries":[{"op":"get_clip","args":{"clipId":"c6"}}]})");
+    const CapturedOutput clip =
+        runCliCapturingBoth({"daw_cli", "query", outPath.string(), queryClipPath.string()});
+    CHECK(clip.exitCode == 0);
+    CHECK(clip.stderrText.empty());
+    CHECK(clip.stdoutText ==
+          "[{\"id\":\"c6\",\"startTick\":960,\"lengthTicks\":480,\"notes\":[],\"controlEvents\":[],"
+          "\"kind\":\"audio\",\"sourceId\":\"s5\",\"sourceOffsetTicks\":0,\"gain\":1.0,"
+          "\"fadeInTicks\":0,\"fadeOutTicks\":0,\"loopEnabled\":false,\"loopTicks\":0}]\n");
+}

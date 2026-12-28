@@ -31,6 +31,7 @@ struct CommandResult {
     std::size_t affectedAutomationLanes = 0;
     std::size_t affectedAutomationPoints = 0;
     std::size_t affectedMarkers = 0;
+    std::size_t affectedAudioSources = 0;
     std::vector<std::string> createdIds;
 };
 
@@ -294,6 +295,50 @@ struct MergeClipsCommand {
     std::string secondClipId;
 };
 
+// Audio sources and audio clips (docs/requirements.md v0.8.0 FR-2; docs/data-models.md 14.1).
+// add_audio_clip optionals omit to defaults 0, 1.0, 0, 0, false, 0;
+// set_audio_clip updates only the fields that are provided.
+struct AddAudioSourceCommand {
+    std::string path;
+    int sampleRate = 48000;
+    int channels = 2;
+    std::uint64_t frameCount = 0;
+};
+
+struct RemoveAudioSourceCommand {
+    std::string sourceId;
+};
+
+struct AddAudioClipCommand {
+    std::string trackId;
+    Tick startTick = 0;
+    Tick lengthTicks = 0;
+    std::string sourceId;
+    std::optional<Tick> sourceOffsetTicks = std::nullopt;
+    std::optional<double> gain = std::nullopt;
+    std::optional<Tick> fadeInTicks = std::nullopt;
+    std::optional<Tick> fadeOutTicks = std::nullopt;
+    std::optional<bool> loopEnabled = std::nullopt;
+    std::optional<Tick> loopTicks = std::nullopt;
+};
+
+struct SetAudioClipCommand {
+    std::string clipId;
+    std::optional<std::string> sourceId = std::nullopt;
+    std::optional<Tick> sourceOffsetTicks = std::nullopt;
+    std::optional<double> gain = std::nullopt;
+    std::optional<Tick> fadeInTicks = std::nullopt;
+    std::optional<Tick> fadeOutTicks = std::nullopt;
+};
+
+// Loop settings apply to both midi and audio clips; loopTicks must be positive when
+// loopEnabled and 0 otherwise.
+struct SetClipLoopCommand {
+    std::string clipId;
+    bool loopEnabled = false;
+    Tick loopTicks = 0;
+};
+
 // Each command validates its arguments, then mutates the project or throws CommandError
 // (on a valid project, validation happens before any mutation). Editor restores the
 // pre-batch snapshot if any command throws, so a command never has to undo its own
@@ -338,6 +383,11 @@ void apply(const SetMarkerCommand& command, Project& project, CommandResult& res
 void apply(const QuantizeNotesCommand& command, Project& project, CommandResult& result);
 void apply(const SplitClipCommand& command, Project& project, CommandResult& result);
 void apply(const MergeClipsCommand& command, Project& project, CommandResult& result);
+void apply(const AddAudioSourceCommand& command, Project& project, CommandResult& result);
+void apply(const RemoveAudioSourceCommand& command, Project& project, CommandResult& result);
+void apply(const AddAudioClipCommand& command, Project& project, CommandResult& result);
+void apply(const SetAudioClipCommand& command, Project& project, CommandResult& result);
+void apply(const SetClipLoopCommand& command, Project& project, CommandResult& result);
 
 using EditCommand = std::variant<
     TestCommand,
@@ -377,6 +427,11 @@ using EditCommand = std::variant<
     SetMarkerCommand,
     QuantizeNotesCommand,
     SplitClipCommand,
-    MergeClipsCommand>;
+    MergeClipsCommand,
+    AddAudioSourceCommand,
+    RemoveAudioSourceCommand,
+    AddAudioClipCommand,
+    SetAudioClipCommand,
+    SetClipLoopCommand>;
 
 }  // namespace daw::core

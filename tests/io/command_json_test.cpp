@@ -1174,3 +1174,346 @@ TEST_CASE(commandJsonNewOpsMissingFieldsAndWrongTypes) {
     expectParseError(wrap(R"({"op":"merge_clips","args":{"firstClipId":"c2","secondClipId":5}})"),
                      "merge_clips secondClipId not string");
 }
+
+namespace {
+
+// Audio JSON fixture: makeProject() (t1..c2..n3..e4, nextId 5) plus source s5
+// ("kick.wav", 48000, 2, 4800) and nextId 7 (sequences 1..5 used, 6 free).
+Project makeAudioJsonProject() {
+    Project project = makeProject();
+    project.audioSources = {AudioSource{"s5", "kick.wav", 48000, 2, 4800}};
+    project.nextId = 7;
+    return project;
+}
+
+// Audio clip c6 (480..960) on t1 referencing s5; c2 stays the midi clip.
+Clip audioClipForJson() {
+    Clip clip;
+    clip.id = "c6";
+    clip.startTick = 480;
+    clip.lengthTicks = 480;
+    clip.kind = ClipKind::Audio;
+    clip.sourceId = "s5";
+    clip.sourceOffsetTicks = 60;
+    clip.gain = 0.75;
+    return clip;
+}
+
+}  // namespace
+
+TEST_CASE(commandJsonParsesAllFortyTwoOps) {
+    const std::string commands = R"(
+        {"op":"add_track","args":{"name":"Lead","channel":2,"gain":0.5,"pan":-0.25,"mute":true,"solo":false,"instrument":{"id":"builtin.synth","preset":"lead"}}},
+        {"op":"remove_track","args":{"trackId":"t1"}},
+        {"op":"set_track_name","args":{"trackId":"t1","name":"Renamed"}},
+        {"op":"set_track_channel","args":{"trackId":"t1","channel":3}},
+        {"op":"set_track_instrument","args":{"trackId":"t1","instrument":{"id":"x","preset":"y"}}},
+        {"op":"set_track_gain","args":{"trackId":"t1","value":0.75}},
+        {"op":"set_track_pan","args":{"trackId":"t1","value":0.5}},
+        {"op":"set_track_mute","args":{"trackId":"t1","value":true}},
+        {"op":"set_track_solo","args":{"trackId":"t1","value":true}},
+        {"op":"add_clip","args":{"trackId":"t1","startTick":100,"lengthTicks":200}},
+        {"op":"remove_clip","args":{"clipId":"c2"}},
+        {"op":"move_clip","args":{"clipId":"c2","startTick":50}},
+        {"op":"resize_clip","args":{"clipId":"c2","lengthTicks":300}},
+        {"op":"add_notes","args":{"clipId":"c2","notes":[{"pitch":60,"velocity":100,"channel":1,"startTick":0,"durationTicks":10},{"pitch":61,"velocity":90,"startTick":5,"durationTicks":5}]}},
+        {"op":"remove_notes","args":{"clipId":"c2","noteIds":["n3"]}},
+        {"op":"move_notes","args":{"clipId":"c2","noteIds":["n3"],"deltaTicks":-5}},
+        {"op":"set_note_velocity","args":{"clipId":"c2","noteIds":["n3"],"value":80}},
+        {"op":"set_note_duration","args":{"clipId":"c2","noteIds":["n3"],"durationTicks":100}},
+        {"op":"add_control_events","args":{"clipId":"c2","events":[{"tick":0,"type":"control_change","channel":0,"number":7,"value":100},{"tick":0,"type":"program_change","channel":0,"program":3},{"tick":0,"type":"pitch_bend","channel":0,"value":8192},{"tick":0,"type":"poly_pressure","channel":0,"number":60,"value":10},{"tick":0,"type":"channel_pressure","channel":0,"value":20}]}},
+        {"op":"remove_control_events","args":{"clipId":"c2","eventIds":["e4"]}},
+        {"op":"set_control_event","args":{"clipId":"c2","eventId":"e4","tick":10,"type":"pitch_bend","channel":1,"value":0}},
+        {"op":"set_tempo","args":{"tick":0,"microsecondsPerQuarter":600000}},
+        {"op":"remove_tempo","args":{"tick":960}},
+        {"op":"set_time_signature","args":{"tick":0,"numerator":3,"denominator":4}},
+        {"op":"remove_time_signature","args":{"tick":960}},
+        {"op":"set_key_signature","args":{"tick":0,"sharpsFlats":-3,"minor":true}},
+        {"op":"remove_key_signature","args":{"tick":0}},
+        {"op":"add_automation_points","args":{"trackId":"t1","parameter":"gain","points":[{"tick":0,"value":1.0},{"tick":100,"value":0.5}]}},
+        {"op":"set_automation_point","args":{"trackId":"t1","parameter":"pan","tick":0,"value":-0.5}},
+        {"op":"remove_automation_points","args":{"trackId":"t1","parameter":"gain","ticks":[0]}},
+        {"op":"remove_automation_lane","args":{"trackId":"t1","parameter":"pan"}},
+        {"op":"add_marker","args":{"tick":0,"name":"A"}},
+        {"op":"remove_marker","args":{"markerId":"m1"}},
+        {"op":"set_marker","args":{"markerId":"m1","tick":10,"name":"B"}},
+        {"op":"quantize_notes","args":{"clipId":"c2","gridTicks":240}},
+        {"op":"split_clip","args":{"clipId":"c2","tick":100}},
+        {"op":"merge_clips","args":{"firstClipId":"c2","secondClipId":"c7"}},
+        {"op":"add_audio_source","args":{"path":"kick.wav","sampleRate":48000,"channels":2,"frameCount":4800}},
+        {"op":"remove_audio_source","args":{"sourceId":"s5"}},
+        {"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"lengthTicks":480,"sourceId":"s5","sourceOffsetTicks":0,"gain":1.0,"fadeInTicks":0,"fadeOutTicks":0,"loopEnabled":false,"loopTicks":0}},
+        {"op":"set_audio_clip","args":{"clipId":"c2","sourceId":"s5","sourceOffsetTicks":0,"gain":1.0,"fadeInTicks":0,"fadeOutTicks":0}},
+        {"op":"set_clip_loop","args":{"clipId":"c2","loopEnabled":true,"loopTicks":480}}
+    )";
+    const CommandBatch batch = CommandJson::parse(wrap(commands));
+    CHECK(batch.baseVersion == 0U);
+    CHECK(batch.commands.size() == 42U);
+}
+
+TEST_CASE(commandJsonMapsAudioCommandsLikeDirectExecution) {
+    const Project base = makeAudioJsonProject();
+
+    // add_audio_source: full args and defaults.
+    const std::string addSource = wrap(
+        R"({"op":"add_audio_source","args":{"path":"lead.wav","sampleRate":44100,"channels":2,"frameCount":1234}})");
+    Editor addSourceEditor(base);
+    const CommandBatch addSourceBatch = CommandJson::parse(addSource);
+    const CommandResult addSourceResult =
+        addSourceEditor.executeBatch(addSourceBatch.commands, addSourceBatch.baseVersion);
+    Editor directAddSource(base);
+    const CommandResult directAddSourceResult = directAddSource.executeBatch(
+        std::vector<EditCommand>{AddAudioSourceCommand{"lead.wav", 44100, 2, 1234}}, 0);
+    CHECK(addSourceResult.createdIds == (std::vector<std::string>{"s7"}));
+    CHECK(addSourceResult.affectedAudioSources == 1U);
+    CHECK(addSourceResult.createdIds == directAddSourceResult.createdIds);
+    CHECK(addSourceResult.affectedAudioSources == directAddSourceResult.affectedAudioSources);
+    CHECK(addSourceEditor.project() == directAddSource.project());
+    CHECK((addSourceEditor.project().audioSources.back() ==
+           AudioSource{"s7", "lead.wav", 44100, 2, 1234}));
+    CHECK(addSourceEditor.project().nextId == 8U);
+    // Optional defaults from the C++ struct match the JSON layer (fields are required in JSON).
+    const AddAudioSourceCommand defaults;
+    CHECK(defaults.sampleRate == 48000);
+    CHECK(defaults.channels == 2);
+    CHECK(defaults.frameCount == 0U);
+
+    // remove_audio_source: unreferenced removal and reference failure.
+    CHECK(applyJson(base, wrap(R"({"op":"remove_audio_source","args":{"sourceId":"s5"}})")) ==
+          applyDirect(base, {RemoveAudioSourceCommand{"s5"}}));
+    expectCoreRejects(base, wrap(R"({"op":"remove_audio_source","args":{"sourceId":"s9"}})"),
+                      "audio source 's9' does not exist");
+
+    // add_audio_clip: minimal (defaults) and full.
+    const Project addedMinimal = applyJson(base, wrap(
+        R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"lengthTicks":480,"sourceId":"s5"}})"));
+    const Project addedMinimalDirect =
+        applyDirect(base, {AddAudioClipCommand{"t1", 0, 480, "s5"}});
+    CHECK(addedMinimal == addedMinimalDirect);
+    const Clip& minimalClip = addedMinimal.tracks[0].clips[1];
+    CHECK(minimalClip.id == "c7");
+    CHECK(minimalClip.kind == ClipKind::Audio);
+    CHECK(minimalClip.sourceId == "s5");
+    CHECK(minimalClip.sourceOffsetTicks == 0);
+    CHECK(minimalClip.gain == 1.0);
+    CHECK(minimalClip.fadeInTicks == 0);
+    CHECK(minimalClip.fadeOutTicks == 0);
+    CHECK(!minimalClip.loopEnabled);
+    CHECK(minimalClip.loopTicks == 0);
+    CHECK(minimalClip.notes.empty());
+    CHECK(minimalClip.controlEvents.empty());
+
+    const Project addedFull = applyJson(base, wrap(
+        R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":960,"lengthTicks":480,"sourceId":"s5","sourceOffsetTicks":60,"gain":0.25,"fadeInTicks":30,"fadeOutTicks":40,"loopEnabled":true,"loopTicks":240,"futureArg":42}})"));
+    const Project addedFullDirect = applyDirect(
+        base, {AddAudioClipCommand{"t1", 960, 480, "s5", 60, 0.25, 30, 40, true, 240}});
+    CHECK(addedFull == addedFullDirect);
+    const Clip& fullClip = addedFull.tracks[0].clips[1];
+    CHECK(fullClip.id == "c7");
+    CHECK(fullClip.startTick == 960);
+    CHECK(fullClip.sourceOffsetTicks == 60);
+    CHECK(fullClip.gain == 0.25);
+    CHECK(fullClip.fadeInTicks == 30);
+    CHECK(fullClip.fadeOutTicks == 40);
+    CHECK(fullClip.loopEnabled);
+    CHECK(fullClip.loopTicks == 240);
+
+    // set_audio_clip: only provided fields change, omitted fields are kept.
+    Project audioBase = base;
+    audioBase.tracks[0].clips.push_back(audioClipForJson());
+    audioBase.nextId = 7;
+    CHECK(validateProject(audioBase).empty());
+    const Project setProject = applyJson(audioBase, wrap(
+        R"({"op":"set_audio_clip","args":{"clipId":"c6","sourceOffsetTicks":120,"gain":0.5,"fadeInTicks":10,"fadeOutTicks":20}})"));
+    const Project setProjectDirect = applyDirect(audioBase, {SetAudioClipCommand{
+        "c6", std::nullopt, 120, 0.5, 10, 20}});
+    CHECK(setProject == setProjectDirect);
+    const Clip& setClip = setProject.tracks[0].clips[1];
+    CHECK(setClip.id == "c6");
+    CHECK(setClip.sourceId == "s5");
+    CHECK(setClip.sourceOffsetTicks == 120);
+    CHECK(setClip.gain == 0.5);
+    CHECK(setClip.fadeInTicks == 10);
+    CHECK(setClip.fadeOutTicks == 20);
+    // Only sourceId.
+    const Project setSource = applyJson(audioBase, wrap(
+        R"({"op":"set_audio_clip","args":{"clipId":"c6","sourceId":"s5"}})"));
+    CHECK(setSource == applyDirect(audioBase, {SetAudioClipCommand{"c6", std::string("s5"),
+                                                                   std::nullopt, std::nullopt,
+                                                                   std::nullopt, std::nullopt}}));
+    const Clip& afterSource = setSource.tracks[0].clips[1];
+    CHECK(afterSource.sourceId == "s5");
+    CHECK(afterSource.sourceOffsetTicks == 60);
+    CHECK(afterSource.gain == 0.75);
+    // No fields: succeeds unchanged and counts once.
+    Editor noFieldEditor(audioBase);
+    const CommandBatch noFieldBatch =
+        CommandJson::parse(wrap(R"({"op":"set_audio_clip","args":{"clipId":"c6"}})"));
+    const CommandResult noFieldResult =
+        noFieldEditor.executeBatch(noFieldBatch.commands, noFieldBatch.baseVersion);
+    CHECK(noFieldResult.affectedClips == 1U);
+    CHECK(noFieldEditor.project() == audioBase);
+    CHECK(noFieldEditor.version() == 1U);
+    expectCoreRejects(audioBase, wrap(R"({"op":"set_audio_clip","args":{"clipId":"c2","gain":0.5}})"),
+                      "clip 'c2' is not an audio clip");
+    expectCoreRejects(audioBase, wrap(R"({"op":"set_audio_clip","args":{"clipId":"c99","gain":0.5}})"),
+                      "clip 'c99' does not exist");
+    expectCoreRejects(audioBase,
+                      wrap(R"({"op":"set_audio_clip","args":{"clipId":"c6","sourceId":"s9"}})"),
+                      "audio clip source 's9' does not exist");
+    expectCoreRejects(audioBase,
+                      wrap(R"({"op":"set_audio_clip","args":{"clipId":"c6","gain":-1.0}})"),
+                      "audio clip gain must not be negative");
+
+    // set_clip_loop: works on midi and audio clips.
+    CHECK(applyJson(base, wrap(R"({"op":"set_clip_loop","args":{"clipId":"c2","loopEnabled":true,"loopTicks":240}})")) ==
+          applyDirect(base, {SetClipLoopCommand{"c2", true, 240}}));
+    CHECK(applyJson(audioBase, wrap(R"({"op":"set_clip_loop","args":{"clipId":"c6","loopEnabled":true,"loopTicks":240}})")) ==
+          applyDirect(audioBase, {SetClipLoopCommand{"c6", true, 240}}));
+    CHECK(applyJson(audioBase, wrap(R"({"op":"set_clip_loop","args":{"clipId":"c6","loopEnabled":false,"loopTicks":0}})")) ==
+          applyDirect(audioBase, {SetClipLoopCommand{"c6", false, 0}}));
+    expectCoreRejects(base, wrap(R"({"op":"set_clip_loop","args":{"clipId":"c2","loopEnabled":true,"loopTicks":0}})"),
+                      "clip loopTicks must be positive when loop is enabled");
+    expectCoreRejects(base, wrap(R"({"op":"set_clip_loop","args":{"clipId":"c2","loopEnabled":false,"loopTicks":10}})"),
+                      "clip loopTicks must be 0 when loop is disabled");
+    expectCoreRejects(base, wrap(R"({"op":"set_clip_loop","args":{"clipId":"c2","loopEnabled":false,"loopTicks":268435456}})"),
+                      "clip loopTicks out of range 0..0x0FFFFFFF");
+    expectCoreRejects(base, wrap(R"({"op":"set_clip_loop","args":{"clipId":"c99","loopEnabled":false,"loopTicks":0}})"),
+                      "clip 'c99' does not exist");
+
+    // add_audio_clip validation is delegated to core with the same messages.
+    expectCoreRejects(base, wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"lengthTicks":480,"sourceId":"s9"}})"),
+                      "audio clip source 's9' does not exist");
+    expectCoreRejects(base, wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":-1,"lengthTicks":480,"sourceId":"s5"}})"),
+                      "clip startTick must not be negative");
+    expectCoreRejects(base, wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":10,"lengthTicks":268435456,"sourceId":"s5"}})"),
+                      "clip startTick + lengthTicks exceeds 0x0FFFFFFF");
+    expectCoreRejects(base, wrap(R"({"op":"add_audio_clip","args":{"trackId":"t9","startTick":0,"lengthTicks":480,"sourceId":"s5"}})"),
+                      "track 't9' does not exist");
+    expectCoreRejects(base, wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"lengthTicks":480,"sourceId":"s5","gain":-0.1}})"),
+                      "audio clip gain must not be negative");
+    expectCoreRejects(base, wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"lengthTicks":480,"sourceId":"s5","loopEnabled":true}})"),
+                      "clip loopTicks must be positive when loop is enabled");
+    expectCoreRejects(base, wrap(R"({"op":"add_audio_source","args":{"path":"","sampleRate":48000,"channels":2,"frameCount":0}})"),
+                      "path must not be empty");
+    expectCoreRejects(base, wrap(R"({"op":"add_audio_source","args":{"path":"a.wav","sampleRate":0,"channels":2,"frameCount":0}})"),
+                      "sampleRate out of range 1..0x7FFFFFFF");
+    expectCoreRejects(base, wrap(R"({"op":"add_audio_source","args":{"path":"a.wav","sampleRate":48000,"channels":1,"frameCount":0}})"),
+                      "channels must be 2");
+}
+
+TEST_CASE(commandJsonAudioOpsMissingFieldsAndWrongTypes) {
+    // add_audio_source: missing path / frameCount, negative frameCount, wrong types.
+    expectParseError(wrap(R"({"op":"add_audio_source","args":{"sampleRate":48000,"channels":2,"frameCount":0}})"),
+                     "add_audio_source missing path");
+    expectParseError(wrap(R"({"op":"add_audio_source","args":{"path":"a.wav","sampleRate":48000,"channels":2}})"),
+                     "add_audio_source missing frameCount");
+    expectParseError(wrap(R"({"op":"add_audio_source","args":{"path":"a.wav","sampleRate":48000,"channels":2,"frameCount":-1}})"),
+                     "add_audio_source negative frameCount");
+    expectParseError(wrap(R"({"op":"add_audio_source","args":{"path":5,"sampleRate":48000,"channels":2,"frameCount":0}})"),
+                     "add_audio_source path not string");
+    expectParseError(wrap(R"({"op":"add_audio_source","args":{"path":"a.wav","sampleRate":"48000","channels":2,"frameCount":0}})"),
+                     "add_audio_source sampleRate not integer");
+    expectParseError(wrap(R"({"op":"add_audio_source","args":{"path":"a.wav","sampleRate":48000,"channels":2.5,"frameCount":0}})"),
+                     "add_audio_source channels float");
+    expectParseError(wrap(R"({"op":"add_audio_source","args":{"path":"a.wav","sampleRate":48000,"channels":2,"frameCount":1.5}})"),
+                     "add_audio_source frameCount float");
+    expectParseError(wrap(R"({"op":"add_audio_source","args":{"path":"a.wav","sampleRate":48000,"channels":2,"frameCount":"0"}})"),
+                     "add_audio_source frameCount string");
+
+    // remove_audio_source: missing sourceId, wrong type.
+    expectParseError(wrap(R"({"op":"remove_audio_source","args":{}})"),
+                     "remove_audio_source missing sourceId");
+    expectParseError(wrap(R"({"op":"remove_audio_source","args":{"sourceId":5}})"),
+                     "remove_audio_source sourceId not string");
+
+    // add_audio_clip: missing required fields, wrong types on required and optional fields.
+    expectParseError(wrap(R"({"op":"add_audio_clip","args":{"startTick":0,"lengthTicks":480,"sourceId":"s5"}})"),
+                     "add_audio_clip missing trackId");
+    expectParseError(wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","lengthTicks":480,"sourceId":"s5"}})"),
+                     "add_audio_clip missing startTick");
+    expectParseError(wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"sourceId":"s5"}})"),
+                     "add_audio_clip missing lengthTicks");
+    expectParseError(wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"lengthTicks":480}})"),
+                     "add_audio_clip missing sourceId");
+    expectParseError(wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":"0","lengthTicks":480,"sourceId":"s5"}})"),
+                     "add_audio_clip startTick not integer");
+    expectParseError(wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"lengthTicks":"480","sourceId":"s5"}})"),
+                     "add_audio_clip lengthTicks not integer");
+    expectParseError(wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"lengthTicks":480,"sourceId":5}})"),
+                     "add_audio_clip sourceId not string");
+    expectParseError(wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"lengthTicks":480,"sourceId":"s5","gain":"1.0"}})"),
+                     "add_audio_clip gain string");
+    expectParseError(wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"lengthTicks":480,"sourceId":"s5","loopEnabled":"true"}})"),
+                     "add_audio_clip loopEnabled not bool");
+    expectParseError(wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"lengthTicks":480,"sourceId":"s5","loopTicks":"240"}})"),
+                     "add_audio_clip loopTicks not integer");
+    expectParseError(wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"lengthTicks":480,"sourceId":"s5","sourceOffsetTicks":1.5}})"),
+                     "add_audio_clip sourceOffsetTicks float");
+    expectParseError(wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"lengthTicks":480,"sourceId":"s5","fadeInTicks":"0"}})"),
+                     "add_audio_clip fadeInTicks not integer");
+    expectParseError(wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"lengthTicks":480,"sourceId":"s5","fadeOutTicks":null}})"),
+                     "add_audio_clip fadeOutTicks null");
+
+    // set_audio_clip: missing clipId, wrong types on clipId and optional fields.
+    expectParseError(wrap(R"({"op":"set_audio_clip","args":{"gain":0.5}})"),
+                     "set_audio_clip missing clipId");
+    expectParseError(wrap(R"({"op":"set_audio_clip","args":{"clipId":5,"gain":0.5}})"),
+                     "set_audio_clip clipId not string");
+    expectParseError(wrap(R"({"op":"set_audio_clip","args":{"clipId":"c6","sourceId":5}})"),
+                     "set_audio_clip sourceId not string");
+    expectParseError(wrap(R"({"op":"set_audio_clip","args":{"clipId":"c6","sourceId":null}})"),
+                     "set_audio_clip sourceId null");
+    expectParseError(wrap(R"({"op":"set_audio_clip","args":{"clipId":"c6","gain":"0.5"}})"),
+                     "set_audio_clip gain not number");
+    expectParseError(wrap(R"({"op":"set_audio_clip","args":{"clipId":"c6","sourceOffsetTicks":"0"}})"),
+                     "set_audio_clip sourceOffsetTicks not integer");
+    expectParseError(wrap(R"({"op":"set_audio_clip","args":{"clipId":"c6","fadeInTicks":1.5}})"),
+                     "set_audio_clip fadeInTicks float");
+    expectParseError(wrap(R"({"op":"set_audio_clip","args":{"clipId":"c6","fadeOutTicks":null}})"),
+                     "set_audio_clip fadeOutTicks null");
+
+    // set_clip_loop: missing clipId / loopTicks / loopEnabled, wrong types.
+    expectParseError(wrap(R"({"op":"set_clip_loop","args":{"loopEnabled":true,"loopTicks":240}})"),
+                     "set_clip_loop missing clipId");
+    expectParseError(wrap(R"({"op":"set_clip_loop","args":{"clipId":"c2","loopEnabled":true}})"),
+                     "set_clip_loop missing loopTicks");
+    expectParseError(wrap(R"({"op":"set_clip_loop","args":{"clipId":"c2","loopTicks":240}})"),
+                     "set_clip_loop missing loopEnabled");
+    expectParseError(wrap(R"({"op":"set_clip_loop","args":{"clipId":5,"loopEnabled":true,"loopTicks":240}})"),
+                     "set_clip_loop clipId not string");
+    expectParseError(wrap(R"({"op":"set_clip_loop","args":{"clipId":"c2","loopEnabled":"true","loopTicks":240}})"),
+                     "set_clip_loop loopEnabled not bool");
+    expectParseError(wrap(R"({"op":"set_clip_loop","args":{"clipId":"c2","loopEnabled":1,"loopTicks":240}})"),
+                     "set_clip_loop loopEnabled number");
+    expectParseError(wrap(R"({"op":"set_clip_loop","args":{"clipId":"c2","loopEnabled":true,"loopTicks":"240"}})"),
+                     "set_clip_loop loopTicks not integer");
+    expectParseError(wrap(R"({"op":"set_clip_loop","args":{"clipId":"c2","loopEnabled":true,"loopTicks":240.5}})"),
+                     "set_clip_loop loopTicks float");
+
+    // Exact message shapes.
+    CHECK(commandJsonErrorMessage(
+              wrap(R"({"op":"add_audio_source","args":{"path":"a.wav","sampleRate":48000,"channels":2}})") ) ==
+          "Command JSON: commands[0].args.frameCount must be an integer");
+    CHECK(commandJsonErrorMessage(
+              wrap(R"({"op":"add_audio_source","args":{"path":"a.wav","sampleRate":48000,"channels":2,"frameCount":-1}})") ) ==
+          "Command JSON: commands[0].args.frameCount must not be negative");
+    CHECK(commandJsonErrorMessage(
+              wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"lengthTicks":480}})") ) ==
+          "Command JSON: commands[0].args.sourceId is required");
+    CHECK(commandJsonErrorMessage(
+              wrap(R"({"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"lengthTicks":480,"sourceId":"s5","gain":"1"}})") ) ==
+          "Command JSON: commands[0].args.gain must be a number");
+    CHECK(commandJsonErrorMessage(
+              wrap(R"({"op":"set_clip_loop","args":{"clipId":"c2","loopEnabled":true}})") ) ==
+          "Command JSON: commands[0].args.loopTicks is required");
+    CHECK(commandJsonErrorMessage(
+              wrap(R"({"op":"set_clip_loop","args":{"clipId":"c2","loopEnabled":true,"loopTicks":"240"}})") ) ==
+          "Command JSON: commands[0].args.loopTicks must be an integer");
+    CHECK(commandJsonErrorMessage(
+              wrap(R"({"op":"set_audio_clip","args":{"clipId":"c6","gain":"0.5"}})") ) ==
+          "Command JSON: commands[0].args.gain must be a number");
+    CHECK(commandJsonErrorMessage(
+              wrap(R"({"op":"remove_audio_source","args":{"sourceId":5}})") ) ==
+          "Command JSON: commands[0].args.sourceId must be a string");
+}

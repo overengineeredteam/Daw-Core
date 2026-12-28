@@ -96,6 +96,56 @@ bool requiresProgram(ControlEventType type) {
     return type == ControlEventType::ProgramChange;
 }
 
+// Audio clips carry no notes or control events, so note/control-event commands and
+// split/merge reject them with this message (docs/requirements.md v0.8.0 FR-2).
+void requireMidiClip(const Clip& clip) {
+    if (clip.kind != ClipKind::Midi) {
+        throw CommandError("clip '" + clip.id + "' is not a midi clip");
+    }
+}
+
+bool hasAudioSource(const Project& project, const std::string& sourceId) {
+    return std::any_of(project.audioSources.begin(), project.audioSources.end(),
+                       [&](const AudioSource& source) { return source.id == sourceId; });
+}
+
+// The sampler's preset names an AudioSource ID (docs/decisions/0007-audio-capability-decisions.md
+// decision 5); other instruments are checked by the snapshot builder instead.
+void validateSamplerSource(const Project& project, const Instrument& instrument) {
+    if (instrument.id == "builtin.sampler" && !hasAudioSource(project, instrument.preset)) {
+        throw CommandError("sampler source '" + instrument.preset + "' does not exist");
+    }
+}
+
+void validateAudioClipSource(const Project& project, const std::string& sourceId) {
+    if (!hasAudioSource(project, sourceId)) {
+        throw CommandError("audio clip source '" + sourceId + "' does not exist");
+    }
+}
+
+void validateAudioClipGain(double gain) {
+    if (!std::isfinite(gain)) throw CommandError("audio clip gain must be finite");
+    if (gain < 0.0) throw CommandError("audio clip gain must not be negative");
+}
+
+void validateAudioClipField(Tick value, const char* field) {
+    if (value < 0 || value > kMaxTick) {
+        throw CommandError(std::string(field) + " out of range 0..0x0FFFFFFF");
+    }
+}
+
+void validateClipLoop(bool loopEnabled, Tick loopTicks) {
+    if (loopTicks < 0 || loopTicks > kMaxTick) {
+        throw CommandError("clip loopTicks out of range 0..0x0FFFFFFF");
+    }
+    if (loopEnabled && loopTicks == 0) {
+        throw CommandError("clip loopTicks must be positive when loop is enabled");
+    }
+    if (!loopEnabled && loopTicks != 0) {
+        throw CommandError("clip loopTicks must be 0 when loop is disabled");
+    }
+}
+
 // Type-specific fields not listed for the type stay 0 in ControlEvent
 // (core/include/daw/core/document.hpp field comments); callers zero them before this check.
 void validateControlEventForClip(const ControlEvent& event, Tick clipStart) {
@@ -239,6 +289,7 @@ void apply(const AddTrackCommand& command, Project& project, CommandResult& resu
         if (command.instrument->preset.empty()) {
             throw CommandError("instrument preset must not be empty");
         }
+        validateSamplerSource(project, *command.instrument);
         track.instrument = *command.instrument;
     }
     track.id = allocateId(project, IdKind::Track);
@@ -286,6 +337,7 @@ void apply(const SetTrackChannelCommand& command, Project& project, CommandResul
 void apply(const AddNotesCommand& command, Project& project, CommandResult& result) {
     ClipLocation location = findClip(project, command.clipId);
     Clip& clip = location.clip;
+    requireMidiClip(clip);
     std::vector<Note> created;
     created.reserve(command.notes.size());
     for (const NewNote& input : command.notes) {
@@ -310,6 +362,7 @@ void apply(const AddNotesCommand& command, Project& project, CommandResult& resu
 void apply(const RemoveNotesCommand& command, Project& project, CommandResult& result) {
     ClipLocation location = findClip(project, command.clipId);
     Clip& clip = location.clip;
+    requireMidiClip(clip);
     const std::vector<std::string> ids =
         resolveClipMemberIds(command.noteIds, clip.notes, clip.id, "note");
     eraseIds(clip.notes, ids);
@@ -319,6 +372,7 @@ void apply(const RemoveNotesCommand& command, Project& project, CommandResult& r
 void apply(const MoveNotesCommand& command, Project& project, CommandResult& result) {
     ClipLocation location = findClip(project, command.clipId);
     Clip& clip = location.clip;
+    requireMidiClip(clip);
     const std::vector<std::string> ids =
         resolveClipMemberIds(command.noteIds, clip.notes, clip.id, "note");
     // Bounds the sum below so the int64 addition cannot overflow; anything larger could
@@ -346,6 +400,7 @@ void apply(const MoveNotesCommand& command, Project& project, CommandResult& res
 void apply(const SetNoteVelocityCommand& command, Project& project, CommandResult& result) {
     ClipLocation location = findClip(project, command.clipId);
     Clip& clip = location.clip;
+    requireMidiClip(clip);
     const std::vector<std::string> ids =
         resolveClipMemberIds(command.noteIds, clip.notes, clip.id, "note");
     if (command.value < 1 || command.value > 127) {
@@ -363,6 +418,7 @@ void apply(const SetNoteVelocityCommand& command, Project& project, CommandResul
 void apply(const SetNoteDurationCommand& command, Project& project, CommandResult& result) {
     ClipLocation location = findClip(project, command.clipId);
     Clip& clip = location.clip;
+    requireMidiClip(clip);
     const std::vector<std::string> ids =
         resolveClipMemberIds(command.noteIds, clip.notes, clip.id, "note");
     for (const std::string& id : ids) {
@@ -384,6 +440,7 @@ void apply(const SetNoteDurationCommand& command, Project& project, CommandResul
 void apply(const AddControlEventsCommand& command, Project& project, CommandResult& result) {
     ClipLocation location = findClip(project, command.clipId);
     Clip& clip = location.clip;
+    requireMidiClip(clip);
     std::vector<ControlEvent> created;
     created.reserve(command.events.size());
     for (const NewControlEvent& input : command.events) {
@@ -419,6 +476,7 @@ void apply(const AddControlEventsCommand& command, Project& project, CommandResu
 void apply(const RemoveControlEventsCommand& command, Project& project, CommandResult& result) {
     ClipLocation location = findClip(project, command.clipId);
     Clip& clip = location.clip;
+    requireMidiClip(clip);
     const std::vector<std::string> ids =
         resolveClipMemberIds(command.eventIds, clip.controlEvents, clip.id, "control event");
     eraseIds(clip.controlEvents, ids);
@@ -428,6 +486,7 @@ void apply(const RemoveControlEventsCommand& command, Project& project, CommandR
 void apply(const SetControlEventCommand& command, Project& project, CommandResult& result) {
     ClipLocation location = findClip(project, command.clipId);
     Clip& clip = location.clip;
+    requireMidiClip(clip);
     const auto it = std::find_if(clip.controlEvents.begin(), clip.controlEvents.end(),
                                  [&](const ControlEvent& event) { return event.id == command.eventId; });
     if (it == clip.controlEvents.end()) {
@@ -623,6 +682,7 @@ void apply(const SetTrackInstrumentCommand& command, Project& project, CommandRe
     Track& track = findTrack(project, command.trackId);
     if (command.instrument.id.empty()) throw CommandError("instrument id must not be empty");
     if (command.instrument.preset.empty()) throw CommandError("instrument preset must not be empty");
+    validateSamplerSource(project, command.instrument);
     track.instrument = command.instrument;
     ++result.affectedTracks;
 }
@@ -771,6 +831,7 @@ void apply(const SetMarkerCommand& command, Project& project, CommandResult& res
 void apply(const QuantizeNotesCommand& command, Project& project, CommandResult& result) {
     ClipLocation location = findClip(project, command.clipId);
     Clip& clip = location.clip;
+    requireMidiClip(clip);
     if (command.gridTicks < 1 || command.gridTicks > kMaxTick) {
         throw CommandError("gridTicks out of range 1..0x0FFFFFFF");
     }
@@ -808,6 +869,7 @@ void apply(const QuantizeNotesCommand& command, Project& project, CommandResult&
 void apply(const SplitClipCommand& command, Project& project, CommandResult& result) {
     ClipLocation location = findClip(project, command.clipId);
     Clip& clip = location.clip;
+    requireMidiClip(clip);
     validateTimelineTick(command.tick);
     const Tick tick = command.tick;
     // The project is valid, so clip.startTick and the clip end are within 0..kMaxTick.
@@ -882,6 +944,9 @@ void apply(const SplitClipCommand& command, Project& project, CommandResult& res
 void apply(const MergeClipsCommand& command, Project& project, CommandResult& result) {
     ClipLocation firstLocation = findClip(project, command.firstClipId);
     ClipLocation secondLocation = findClip(project, command.secondClipId);
+    // Report whichever clip is not midi first, in first-then-second order (FR-2).
+    requireMidiClip(firstLocation.clip);
+    requireMidiClip(secondLocation.clip);
     if (command.firstClipId == command.secondClipId) {
         throw CommandError("clip '" + command.firstClipId + "' cannot be merged with itself");
     }
@@ -917,6 +982,116 @@ void apply(const MergeClipsCommand& command, Project& project, CommandResult& re
 
     std::vector<Clip>& clips = firstLocation.track.clips;
     std::erase_if(clips, [&](const Clip& clip) { return clip.id == command.secondClipId; });
+}
+
+void apply(const AddAudioSourceCommand& command, Project& project, CommandResult& result) {
+    if (command.path.empty()) throw CommandError("path must not be empty");
+    if (command.sampleRate < 1 || command.sampleRate > 0x7FFFFFFF) {
+        throw CommandError("sampleRate out of range 1..0x7FFFFFFF");
+    }
+    if (command.channels != 2) throw CommandError("channels must be 2");
+    AudioSource source;
+    source.id = allocateId(project, IdKind::AudioSource);
+    source.path = command.path;
+    source.sampleRate = command.sampleRate;
+    source.channels = command.channels;
+    source.frameCount = command.frameCount;
+    result.createdIds.push_back(source.id);
+    result.affectedAudioSources += 1;
+    project.audioSources.push_back(std::move(source));
+}
+
+void apply(const RemoveAudioSourceCommand& command, Project& project, CommandResult& result) {
+    const auto it = std::find_if(project.audioSources.begin(), project.audioSources.end(),
+                                 [&](const AudioSource& source) {
+                                     return source.id == command.sourceId;
+                                 });
+    if (it == project.audioSources.end()) {
+        throw CommandError("audio source '" + command.sourceId + "' does not exist");
+    }
+    // A source is still referenced by audio clips (sourceId) and sampler tracks (preset).
+    for (const Track& track : project.tracks) {
+        if (track.instrument.id == "builtin.sampler" && track.instrument.preset == command.sourceId) {
+            throw CommandError("audio source '" + command.sourceId + "' is in use");
+        }
+        for (const Clip& clip : track.clips) {
+            if (clip.sourceId == command.sourceId) {
+                throw CommandError("audio source '" + command.sourceId + "' is in use");
+            }
+        }
+    }
+    project.audioSources.erase(it);
+    result.affectedAudioSources += 1;
+}
+
+void apply(const AddAudioClipCommand& command, Project& project, CommandResult& result) {
+    Track& track = findTrack(project, command.trackId);
+    if (command.startTick < 0) throw CommandError("clip startTick must not be negative");
+    if (command.startTick > kMaxTick) throw CommandError("clip startTick out of range");
+    if (command.lengthTicks < 0) throw CommandError("clip lengthTicks must not be negative");
+    if (command.lengthTicks > kMaxTick - command.startTick) {
+        throw CommandError("clip startTick + lengthTicks exceeds 0x0FFFFFFF");
+    }
+    validateAudioClipSource(project, command.sourceId);
+    const double gain = command.gain.value_or(1.0);
+    const Tick sourceOffsetTicks = command.sourceOffsetTicks.value_or(0);
+    const Tick fadeInTicks = command.fadeInTicks.value_or(0);
+    const Tick fadeOutTicks = command.fadeOutTicks.value_or(0);
+    const bool loopEnabled = command.loopEnabled.value_or(false);
+    const Tick loopTicks = command.loopTicks.value_or(0);
+    validateAudioClipGain(gain);
+    validateAudioClipField(sourceOffsetTicks, "sourceOffsetTicks");
+    validateAudioClipField(fadeInTicks, "fadeInTicks");
+    validateAudioClipField(fadeOutTicks, "fadeOutTicks");
+    validateClipLoop(loopEnabled, loopTicks);
+
+    Clip clip;
+    clip.startTick = command.startTick;
+    clip.lengthTicks = command.lengthTicks;
+    clip.kind = ClipKind::Audio;
+    clip.sourceId = command.sourceId;
+    clip.sourceOffsetTicks = sourceOffsetTicks;
+    clip.gain = gain;
+    clip.fadeInTicks = fadeInTicks;
+    clip.fadeOutTicks = fadeOutTicks;
+    clip.loopEnabled = loopEnabled;
+    clip.loopTicks = loopTicks;
+    clip.id = allocateId(project, IdKind::Clip);
+    result.createdIds.push_back(clip.id);
+    result.affectedClips += 1;
+    track.clips.push_back(std::move(clip));
+    sortClips(track.clips);
+}
+
+void apply(const SetAudioClipCommand& command, Project& project, CommandResult& result) {
+    ClipLocation location = findClip(project, command.clipId);
+    Clip& clip = location.clip;
+    if (clip.kind != ClipKind::Audio) {
+        throw CommandError("clip '" + command.clipId + "' is not an audio clip");
+    }
+    // Validate every provided field before touching the clip so a failing command leaves
+    // a direct apply() caller's project unchanged.
+    if (command.sourceId) validateAudioClipSource(project, *command.sourceId);
+    if (command.gain) validateAudioClipGain(*command.gain);
+    if (command.sourceOffsetTicks) validateAudioClipField(*command.sourceOffsetTicks, "sourceOffsetTicks");
+    if (command.fadeInTicks) validateAudioClipField(*command.fadeInTicks, "fadeInTicks");
+    if (command.fadeOutTicks) validateAudioClipField(*command.fadeOutTicks, "fadeOutTicks");
+
+    if (command.sourceId) clip.sourceId = *command.sourceId;
+    if (command.sourceOffsetTicks) clip.sourceOffsetTicks = *command.sourceOffsetTicks;
+    if (command.gain) clip.gain = *command.gain;
+    if (command.fadeInTicks) clip.fadeInTicks = *command.fadeInTicks;
+    if (command.fadeOutTicks) clip.fadeOutTicks = *command.fadeOutTicks;
+    result.affectedClips += 1;
+}
+
+void apply(const SetClipLoopCommand& command, Project& project, CommandResult& result) {
+    ClipLocation location = findClip(project, command.clipId);
+    Clip& clip = location.clip;
+    validateClipLoop(command.loopEnabled, command.loopTicks);
+    clip.loopEnabled = command.loopEnabled;
+    clip.loopTicks = command.loopTicks;
+    result.affectedClips += 1;
 }
 
 }  // namespace daw::core

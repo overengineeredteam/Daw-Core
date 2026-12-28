@@ -505,3 +505,97 @@ TEST_CASE(queryJsonRunRejectsNonObjectArgsForListMarkers) {
     expectQueryParseError(wrapQueries(R"({"op":"list_markers","args":1})"),
                           "queries[0].args must be an object", "list_markers args number");
 }
+
+namespace {
+
+// makeMultiProject() plus two audio sources in project array order (s31 before s30).
+// nextId is raised to 32 so the sources are valid against the existing tracks.
+Project makeAudioQueryProject() {
+    Project project = makeMultiProject();
+    project.audioSources = {
+        AudioSource{"s31", "kick.wav", 48000, 2, 4800},
+        AudioSource{"s30", "hat.wav", 44100, 2, 10},
+    };
+    project.nextId = 32;
+    return project;
+}
+
+}  // namespace
+
+TEST_CASE(queryJsonAudioSourcesFormatsArrayInExactKeyOrder) {
+    CHECK(QueryJson::audioSources({}) == "[]");
+    const std::vector<AudioSource> sources = {
+        AudioSource{"s31", "kick.wav", 48000, 2, 4800},
+        AudioSource{"s30", "hat.wav", 44100, 2, 10},
+    };
+    CHECK(QueryJson::audioSources(sources) ==
+          R"([{"id":"s31","path":"kick.wav","sampleRate":48000,"channels":2,"frameCount":4800},)"
+          R"({"id":"s30","path":"hat.wav","sampleRate":44100,"channels":2,"frameCount":10}])");
+    CHECK(QueryJson::audioSources({AudioSource{"s5", "", 1, 2, 0}}) ==
+          R"([{"id":"s5","path":"","sampleRate":1,"channels":2,"frameCount":0}])");
+}
+
+TEST_CASE(queryJsonRunListAudioSourcesMatchesDirectQueryOutput) {
+    const Project project = makeAudioQueryProject();
+    const Project snapshot = project;
+    const std::string expected = QueryJson::audioSources(listAudioSources(project));
+    CHECK(expected ==
+          R"([{"id":"s31","path":"kick.wav","sampleRate":48000,"channels":2,"frameCount":4800},)"
+          R"({"id":"s30","path":"hat.wav","sampleRate":44100,"channels":2,"frameCount":10}])");
+    CHECK(QueryJson::run(project, wrapQueries(R"({"op":"list_audio_sources"})")) ==
+          "[" + expected + "]");
+    // args: {} is equivalent to omitted args; unknown args fields are ignored.
+    CHECK(QueryJson::run(project, wrapQueries(R"({"op":"list_audio_sources","args":{}})")) ==
+          "[" + expected + "]");
+    CHECK(QueryJson::run(project, wrapQueries(R"({"op":"list_audio_sources","args":{"futureArg":42}})")) ==
+          "[" + expected + "]");
+    CHECK(project == snapshot);
+
+    // A project without sources yields an empty array; s ids are not sorted like markers.
+    CHECK(QueryJson::run(Project{}, wrapQueries(R"({"op":"list_audio_sources"})")) == "[[]]");
+    CHECK(QueryJson::run(makeProject(), wrapQueries(R"({"op":"list_audio_sources"})")) == "[[]]");
+}
+
+TEST_CASE(queryJsonRunListAudioSourcesResultPosition) {
+    const Project project = makeAudioQueryProject();
+    const std::string queries = R"(
+        {"op":"get_project_summary"},
+        {"op":"list_audio_sources"},
+        {"op":"get_timeline"},
+        {"op":"list_audio_sources","args":{}}
+    )";
+    const std::string expected =
+        "[" + QueryJson::summary(summarizeProject(project)) + "," +
+        QueryJson::audioSources(listAudioSources(project)) + "," +
+        QueryJson::timeline(timelineOf(project)) + "," +
+        QueryJson::audioSources(listAudioSources(project)) + "]";
+    CHECK(QueryJson::run(project, wrapQueries(queries)) == expected);
+}
+
+TEST_CASE(queryJsonRunRejectsNonObjectArgsForListAudioSources) {
+    expectQueryParseError(wrapQueries(R"({"op":"list_audio_sources","args":[]})"),
+                          "queries[0].args must be an object", "list_audio_sources args array");
+    expectQueryParseError(wrapQueries(R"({"op":"list_audio_sources","args":null})"),
+                          "queries[0].args must be an object", "list_audio_sources args null");
+    expectQueryParseError(wrapQueries(R"({"op":"list_audio_sources","args":"x"})"),
+                          "queries[0].args must be an object", "list_audio_sources args string");
+    expectQueryParseError(wrapQueries(R"({"op":"list_audio_sources","args":1})"),
+                          "queries[0].args must be an object", "list_audio_sources args number");
+    expectQueryParseError(
+        wrapQueries(R"({"op":"list_markers"},{"op":"list_audio_sources","args":[]})"),
+        "queries[1].args must be an object", "list_audio_sources bad args in second item");
+}
+
+TEST_CASE(queryJsonSummaryOmitsAudioSourcesCount) {
+    const Project project = makeAudioQueryProject();
+    const ProjectSummary summary = summarizeProject(project);
+    CHECK(summary.audioSources == 2U);
+    // The summary shape is unchanged: no audioSources key.
+    const std::string summaryText = QueryJson::summary(summary);
+    CHECK(summaryText.find("audioSources") == std::string::npos);
+    CHECK(summaryText == R"({"ppq":960,"tracks":2,"clips":3,"notes":4,"controlEvents":7})");
+    CHECK(QueryJson::showLine(summary) ==
+          "ppq=960 tracks=2 clips=3 notes=4 controlEvents=7");
+    CHECK(QueryJson::run(project, wrapQueries(R"({"op":"get_project_summary"})")) ==
+          "[" + summaryText + "]");
+}

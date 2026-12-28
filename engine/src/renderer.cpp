@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <vector>
@@ -17,6 +18,7 @@ namespace {
 constexpr std::size_t kMaxVoices = 64;
 constexpr double kReferencePitchHz = 440.0;
 constexpr int kReferencePitch = 69;
+constexpr int kSamplerRootPitch = 60;
 constexpr double kAmplitudeScale = 0.1;
 constexpr double kFilterBypassRatio = 0.45;
 constexpr int kMidiChannelCount = 16;
@@ -68,6 +70,11 @@ struct TrackVoiceParams {
     std::size_t releaseSamples = 0;
     double sustainLevel = 1.0;
     double filterAlpha = 1.0;
+    // Sampler tracks (samplerSourceIndex >= 0) play the referenced source directly and
+    // never read the synth fields above (docs/data-models.md 14.6).
+    bool sampler = false;
+    const float* samplerData = nullptr;
+    std::size_t samplerFrameCount = 0;
 };
 
 struct AutomationPointFrame {
@@ -151,6 +158,9 @@ struct Voice {
     bool releasing = false;
     // NoteOff arrived while the channel pedal was down; the lift releases it later.
     bool sustained = false;
+    // Sampler voices share the pool with synth voices; they hold no envelope, filter or
+    // phase state (docs/data-models.md 14.6).
+    bool sampler = false;
     std::uint32_t noteInstance = 0;
     std::size_t trackIndex = 0;
     int channel = 0;
@@ -168,6 +178,26 @@ struct Voice {
     double releaseStart = 0.0;
     std::size_t releaseAge = 0;
     double filterState = 0.0;
+    const float* samplerData = nullptr;
+    std::size_t samplerFrameCount = 0;
+    double position = 0.0;
+    double step = 0.0;
+};
+
+// Absolute-frame form of one RenderAudioClip, converted in prepare() with the local
+// TempoMap (docs/data-models.md 14.3/14.6). data points into the snapshot's read-only
+// source buffer; the snapshot must outlive the renderer, as for every other snapshot read.
+struct PreparedAudioClip {
+    const float* data = nullptr;
+    std::size_t frameCount = 0;
+    std::size_t trackIndex = 0;
+    std::uint64_t startFrame = 0;
+    std::uint64_t endFrame = 0;
+    std::uint64_t sourceOffsetFrame = 0;
+    std::uint64_t fadeInFrames = 0;
+    std::uint64_t fadeOutFrames = 0;
+    std::uint64_t loopFrames = 0;
+    double gain = 1.0;
 };
 
 std::size_t samplesForSeconds(double seconds, int sampleRate) {
@@ -273,6 +303,23 @@ double envelopeForAge(const Voice& voice) {
     return voice.sustainLevel;
 }
 
+// Validates a referenced audio source (audio clip or sampler) against the render config
+// and its own frame count (docs/data-models.md 14.6).
+void validateAudioSource(const RenderAudioSource& source, int sampleRate) {
+    if (source.sampleRate != sampleRate) {
+        throw std::invalid_argument("RenderSnapshot: audio source '" + source.id +
+                                    "' sample rate must match the render sample rate");
+    }
+    const bool sizeMatches =
+        source.interleaved != nullptr &&
+        source.frameCount <= std::numeric_limits<std::size_t>::max() / 2 &&
+        source.interleaved->size() == source.frameCount * 2;
+    if (!sizeMatches) {
+        throw std::invalid_argument("RenderSnapshot: audio source '" + source.id +
+                                    "' data size mismatch");
+    }
+}
+
 }  // namespace
 
 struct Renderer::Impl {
@@ -305,6 +352,8 @@ struct Renderer::Impl {
     std::array<std::vector<PedalPoint>, kMidiChannelCount> pedalPoints_;
     std::array<double, kMidiChannelCount> bendRatio_{};
     std::array<std::vector<BendPoint>, kMidiChannelCount> bendPoints_;
+    // Fixed POD audio clip table built in prepare(); renderSample only reads it.
+    std::vector<PreparedAudioClip> audioClips_;
 
     void startNoteOn(const ScheduledEvent& event) {
         Voice* slot = nullptr;
@@ -325,6 +374,18 @@ struct Renderer::Impl {
         slot->noteInstance = event.noteInstance;
         slot->trackIndex = event.trackIndex;
         slot->channel = event.channel;
+        slot->amplitude =
+            static_cast<double>(event.velocity) / 127.0 * kAmplitudeScale;
+        if (params.sampler) {
+            // Sampler voices have no phase, envelope or filter state (14.6).
+            slot->sampler = true;
+            slot->samplerData = params.samplerData;
+            slot->samplerFrameCount = params.samplerFrameCount;
+            slot->position = 0.0;
+            slot->step = std::exp2(static_cast<double>(event.pitch - kSamplerRootPitch) / 12.0);
+            return;
+        }
+        slot->sampler = false;
         slot->waveform = params.waveform;
         slot->attackSamples = params.attackSamples;
         slot->decaySamples = params.decaySamples;
@@ -335,8 +396,6 @@ struct Renderer::Impl {
         slot->phaseIncrement = 2.0 * std::numbers::pi * kReferencePitchHz *
                                std::exp2(static_cast<double>(event.pitch - kReferencePitch) / 12.0) /
                                static_cast<double>(sampleRate_);
-        slot->amplitude =
-            static_cast<double>(event.velocity) / 127.0 * kAmplitudeScale;
         slot->envelope = 0.0;
         slot->age = 0;
         slot->releaseStart = 0.0;
@@ -345,6 +404,13 @@ struct Renderer::Impl {
     }
 
     void beginRelease(Voice& voice) {
+        if (voice.sampler) {
+            // Sampler NoteOff is instantaneous: no release tail (14.6).
+            voice.releasing = true;
+            voice.sustained = false;
+            voice.active = false;
+            return;
+        }
         voice.releaseStart = envelopeForAge(voice);
         voice.releaseAge = 0;
         voice.releasing = true;
@@ -448,6 +514,33 @@ struct Renderer::Impl {
         for (Voice& voice : voices_) {
             if (!voice.active) continue;
 
+            if (voice.sampler) {
+                const std::size_t frameCount = voice.samplerFrameCount;
+                if (frameCount == 0 || !(voice.position >= 0.0) ||
+                    !(voice.position < static_cast<double>(frameCount))) {
+                    voice.active = false;
+                    continue;
+                }
+                const std::size_t i = static_cast<std::size_t>(std::floor(voice.position));
+                const std::size_t j = std::min(i + 1, frameCount - 1);
+                const double frac = voice.position - static_cast<double>(i);
+                const float* buffer = voice.samplerData;
+                const double left =
+                    static_cast<double>(buffer[2 * i]) +
+                    (static_cast<double>(buffer[2 * j]) - static_cast<double>(buffer[2 * i])) * frac;
+                const double right =
+                    static_cast<double>(buffer[2 * i + 1]) +
+                    (static_cast<double>(buffer[2 * j + 1]) -
+                     static_cast<double>(buffer[2 * i + 1])) * frac;
+                const TrackMix& mix = trackMix_[voice.trackIndex];
+                trackLeft_[voice.trackIndex] += left * voice.amplitude * mix.currentLeft *
+                                                channelGain_[voice.channel];
+                trackRight_[voice.trackIndex] += right * voice.amplitude * mix.currentRight *
+                                                 channelGain_[voice.channel];
+                voice.position += voice.step * bendRatio_[voice.channel];
+                continue;
+            }
+
             double envelope;
             if (voice.releasing) {
                 envelope = voice.releaseStart *
@@ -479,6 +572,35 @@ struct Renderer::Impl {
                     voice.active = false;
                 }
             }
+        }
+
+        // Audio clips are stateless functions of the absolute sample position; they do not
+        // pass through channelGain_ because they have no MIDI channel (14.6 step 5).
+        for (const PreparedAudioClip& clip : audioClips_) {
+            if (absoluteSample < clip.startFrame || absoluteSample >= clip.endFrame) continue;
+            const std::uint64_t t = absoluteSample - clip.startFrame;
+            const std::uint64_t length = clip.endFrame - clip.startFrame;
+            const std::uint64_t wrapped = clip.loopFrames > 0 ? t % clip.loopFrames : t;
+            if (wrapped > std::numeric_limits<std::uint64_t>::max() - clip.sourceOffsetFrame) {
+                continue;
+            }
+            const std::uint64_t srcPos = clip.sourceOffsetFrame + wrapped;
+            if (srcPos >= clip.frameCount) continue;
+            const double fadeIn = (clip.fadeInFrames == 0 || t >= clip.fadeInFrames)
+                                      ? 1.0
+                                      : static_cast<double>(t) /
+                                            static_cast<double>(clip.fadeInFrames);
+            const double fadeOut = (clip.fadeOutFrames == 0 ||
+                                    length - 1 - t >= clip.fadeOutFrames)
+                                       ? 1.0
+                                       : static_cast<double>(length - t) /
+                                             static_cast<double>(clip.fadeOutFrames);
+            const double factor = clip.gain * fadeIn * fadeOut;
+            const TrackMix& mix = trackMix_[clip.trackIndex];
+            trackLeft_[clip.trackIndex] +=
+                static_cast<double>(clip.data[2 * srcPos]) * factor * mix.currentLeft;
+            trackRight_[clip.trackIndex] +=
+                static_cast<double>(clip.data[2 * srcPos + 1]) * factor * mix.currentRight;
         }
 
         double left = 0.0;
@@ -532,6 +654,50 @@ void Renderer::prepare(const RenderConfig& config) {
         }
     }
 
+    // Audio validation runs entirely before any state is modified, so a failing prepare()
+    // leaves the previous prepared state untouched. Only sources actually referenced by an
+    // audio clip or a sampler track are checked (docs/data-models.md 14.6).
+    const RenderSnapshot& snapshot = impl_->snapshot_;
+    const auto validateSource = [&snapshot, &config](std::size_t sourceIndex) {
+        validateAudioSource(snapshot.audioSources[sourceIndex], config.sampleRate);
+    };
+    // Order follows docs/data-models.md 14.6: clip indices and referenced sources first,
+    // then sampler source indices and their sources, then clip fields and gain.
+    for (const RenderAudioClip& clip : snapshot.audioClips) {
+        if (clip.trackIndex >= snapshot.tracks.size()) {
+            throw std::invalid_argument("RenderSnapshot: audio clip track index out of range");
+        }
+        if (clip.sourceIndex >= snapshot.audioSources.size()) {
+            throw std::invalid_argument("RenderSnapshot: audio clip source index out of range");
+        }
+        validateSource(clip.sourceIndex);
+    }
+    for (const RenderTrack& track : snapshot.tracks) {
+        if (track.samplerSourceIndex < -1 ||
+            (track.samplerSourceIndex >= 0 &&
+             static_cast<std::size_t>(track.samplerSourceIndex) >=
+                 snapshot.audioSources.size())) {
+            throw std::invalid_argument("RenderSnapshot: sampler source index out of range");
+        }
+    }
+    for (const RenderTrack& track : snapshot.tracks) {
+        if (track.samplerSourceIndex >= 0) {
+            validateSource(static_cast<std::size_t>(track.samplerSourceIndex));
+        }
+    }
+    for (const RenderAudioClip& clip : snapshot.audioClips) {
+        if (clip.startTick < 0 || clip.lengthTicks < 0 || clip.sourceOffsetTicks < 0 ||
+            clip.fadeInTicks < 0 || clip.fadeOutTicks < 0 || clip.loopTicks < 0 ||
+            clip.lengthTicks > std::numeric_limits<core::Tick>::max() - clip.startTick) {
+            throw std::invalid_argument("RenderSnapshot: audio clip field out of range");
+        }
+    }
+    for (const RenderAudioClip& clip : snapshot.audioClips) {
+        if (!std::isfinite(clip.gain) || clip.gain < 0.0) {
+            throw std::invalid_argument("RenderSnapshot: audio clip gain out of range");
+        }
+    }
+
     Impl& impl = *impl_;
     impl.sampleRate_ = config.sampleRate;
     impl.blockSize_ = config.blockSize;
@@ -541,8 +707,44 @@ void Renderer::prepare(const RenderConfig& config) {
     impl.trackMix_.clear();
     impl.trackMix_.reserve(impl.snapshot_.tracks.size());
     for (const RenderTrack& track : impl.snapshot_.tracks) {
-        impl.trackParams_.push_back(makeTrackVoiceParams(track.preset, config.sampleRate));
+        TrackVoiceParams params = makeTrackVoiceParams(track.preset, config.sampleRate);
+        if (track.samplerSourceIndex >= 0) {
+            // A sampler voice has no release tail, even if the hand-built snapshot carries
+            // a non-default preset (14.6); this feeds the totalFrames release rule too.
+            const RenderAudioSource& source =
+                impl.snapshot_.audioSources[static_cast<std::size_t>(track.samplerSourceIndex)];
+            params.sampler = true;
+            params.releaseSamples = 0;
+            params.samplerData = source.interleaved->empty() ? nullptr : source.interleaved->data();
+            params.samplerFrameCount = source.frameCount;
+        }
+        impl.trackParams_.push_back(params);
         impl.trackMix_.push_back(makeTrackMix(track, tempoMap, config.sampleRate));
+    }
+
+    // Audio clips converted with the local TempoMap before the assignment below, so a
+    // conversion failure still leaves the previous prepare()'s state intact.
+    std::vector<PreparedAudioClip> preparedAudioClips;
+    preparedAudioClips.reserve(impl.snapshot_.audioClips.size());
+    for (const RenderAudioClip& clip : impl.snapshot_.audioClips) {
+        const RenderAudioSource& source = impl.snapshot_.audioSources[clip.sourceIndex];
+        PreparedAudioClip prepared;
+        prepared.data = source.interleaved->empty() ? nullptr : source.interleaved->data();
+        prepared.frameCount = source.frameCount;
+        prepared.trackIndex = clip.trackIndex;
+        prepared.startFrame =
+            tempoMap.framesForTick(clip.startTick, config.sampleRate);
+        prepared.endFrame =
+            tempoMap.framesForTick(clip.startTick + clip.lengthTicks, config.sampleRate);
+        prepared.sourceOffsetFrame =
+            tempoMap.framesForTick(clip.sourceOffsetTicks, config.sampleRate);
+        prepared.fadeInFrames = tempoMap.framesForTick(clip.fadeInTicks, config.sampleRate);
+        prepared.fadeOutFrames = tempoMap.framesForTick(clip.fadeOutTicks, config.sampleRate);
+        prepared.loopFrames = (clip.loopEnabled && clip.loopTicks > 0)
+                                  ? tempoMap.framesForTick(clip.loopTicks, config.sampleRate)
+                                  : 0;
+        prepared.gain = clip.gain;
+        preparedAudioClips.push_back(prepared);
     }
 
     impl.scheduled_.clear();
@@ -651,6 +853,14 @@ void Renderer::prepare(const RenderConfig& config) {
                 impl.totalFrames_, lastRelease[track] + impl.trackParams_[track].releaseSamples);
         }
     }
+    // Audio clips extend the render: every clip with lengthTicks > 0 ends at endFrame,
+    // including clips on muted tracks (14.6).
+    for (std::size_t i = 0; i < impl.snapshot_.audioClips.size(); ++i) {
+        if (impl.snapshot_.audioClips[i].lengthTicks <= 0) continue;
+        if (preparedAudioClips[i].endFrame > std::numeric_limits<std::size_t>::max()) continue;
+        impl.totalFrames_ =
+            std::max(impl.totalFrames_, static_cast<std::size_t>(preparedAudioClips[i].endFrame));
+    }
 
     // Pedal point table for locate() restoration; includes the synthetic lift above so
     // locating past the project end sees the pedal up.
@@ -722,6 +932,8 @@ void Renderer::prepare(const RenderConfig& config) {
 
     impl.trackLeft_.assign(impl.trackParams_.size(), 0.0);
     impl.trackRight_.assign(impl.trackParams_.size(), 0.0);
+    // Committed after every throwing step above; renderSample only reads this table.
+    impl.audioClips_.swap(preparedAudioClips);
     for (Voice& voice : impl.voices_) {
         voice = Voice{};
     }

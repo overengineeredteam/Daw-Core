@@ -37,9 +37,10 @@ public:
 
     // Validates config, converts ticks to samples, resets the voice pool and cursors.
     // Throws std::invalid_argument for a non-positive sampleRate/blockSize, an invalid
-    // snapshot tempoMap (via core::TempoMap), or an event with an out-of-range track,
-    // channel, controller or value (docs/data-models.md 12.2); any throw leaves the
-    // previous prepared state untouched.
+    // snapshot tempoMap (via core::TempoMap), an event with an out-of-range track,
+    // channel, controller or value (docs/data-models.md 12.2), or an audio clip / sampler
+    // source that violates docs/data-models.md 14.6 (only referenced audio sources are
+    // checked); any throw leaves the previous prepared state untouched.
     void prepare(const RenderConfig& config);
 
     // Renders min(frames, blockSize, totalFrames - currentSample) stereo frames into
@@ -48,7 +49,8 @@ public:
     std::size_t renderBlock(std::span<float> interleaved, std::size_t frames);
 
     // Valid after prepare(): total frames the render will produce. Follows the NoteOff/
-    // CC64 sustain rules of docs/data-models.md 12.4.
+    // CC64 sustain rules of docs/data-models.md 12.4 and extends to the end of every
+    // length-bearing audio clip (docs/data-models.md 14.6).
     std::size_t totalFrames() const;
 
     // NoteOn events dropped because all 64 voices were busy; cleared by prepare().

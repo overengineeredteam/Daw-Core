@@ -49,8 +49,8 @@ WavData parseFmt(std::span<const std::uint8_t> chunk) {
 
     const std::uint16_t audioFormat = readU16(chunk, 0);
     const std::uint16_t channels = readU16(chunk, 2);
-    // WavWriter stores int sampleRate as uint32; a value above INT_MAX wraps negative here
-    // and is rejected by the positive check, matching WavWriter's own validation.
+    // External WAVs can encode a uint32 sampleRate above INT_MAX; converting to int makes it
+    // negative, which the positive check below rejects.
     const int sampleRate = static_cast<int>(readU32(chunk, 4));
     const std::uint16_t bitsPerSample = readU16(chunk, 14);
 
@@ -127,12 +127,19 @@ WavData WavReader::parse(std::span<const std::uint8_t> bytes) {
 }
 
 WavData WavReader::readFile(const std::filesystem::path& path) {
+    // Linux ifstream opens a directory successfully and only fails on read, so reject
+    // directories up front to report the same "cannot open file" error on every platform.
+    std::error_code typeError;
+    if (std::filesystem::is_directory(path, typeError)) {
+        fail("cannot open file: " + pathToUtf8(path));
+    }
     std::ifstream input(path, std::ios::binary);
     if (!input) fail("cannot open file: " + pathToUtf8(path));
 
     std::vector<std::uint8_t> bytes;
     char byte = 0;
     while (input.get(byte)) bytes.push_back(static_cast<std::uint8_t>(byte));
+    if (input.bad()) fail("cannot open file: " + pathToUtf8(path));
     return parse(bytes);
 }
 

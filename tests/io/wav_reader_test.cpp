@@ -232,12 +232,14 @@ TEST_CASE(wavReaderSkipsUnknownChunksWithPadding) {
     const std::vector<std::uint8_t> oddBefore = builtChunk("JUNK", {1, 2, 3});
     const std::vector<std::uint8_t> evenBefore = builtChunk("LIST", {9, 8, 7, 6});
     const std::vector<std::uint8_t> oddAfter = builtChunk("tail", {4, 5, 6, 7, 8});
+    const std::vector<std::uint8_t> oddLead = builtChunk("lead", {1, 2, 3, 4, 5});
     const std::vector<std::uint8_t> bytes =
-        wavFromChunks({fmtChunk(), oddBefore, evenBefore, dataChunk(pcm), oddAfter});
+        wavFromChunks({oddLead, fmtChunk(), oddBefore, evenBefore, dataChunk(pcm), oddAfter});
 
     // Odd chunks occupy 8 + body + 1 bytes, so the next chunk header is aligned:
-    // 12-byte header + 24-byte fmt + 12-byte odd JUNK = offset 48.
-    CHECK(bytes[48] == static_cast<std::uint8_t>('L'));
+    // 12-byte header + 14-byte odd "lead" = offset 26; 26 + 24-byte fmt + 12-byte odd JUNK = 62.
+    CHECK(bytes[26] == static_cast<std::uint8_t>('f'));
+    CHECK(bytes[62] == static_cast<std::uint8_t>('L'));
 
     const WavData data = WavReader::parse(bytes);
     CHECK(data.sampleRate == 48000);
@@ -518,6 +520,10 @@ TEST_CASE(wavReaderReadFileMatchesParse) {
 
     const auto missing = dir / "does_not_exist.wav";
     CHECK(readFileErrorMessage(missing) == "WAV: cannot open file: " + utf8Path(missing));
+
+    // Non-ASCII path survives the UTF-8 conversion in the error message.
+    const auto missingUtf8 = dir / std::filesystem::path(u8"缺失.wav");
+    CHECK(readFileErrorMessage(missingUtf8) == "WAV: cannot open file: " + utf8Path(missingUtf8));
 
     // A directory cannot be opened as a file, even when it exists.
     CHECK(readFileErrorMessage(dir) == "WAV: cannot open file: " + utf8Path(dir));

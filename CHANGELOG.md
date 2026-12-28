@@ -30,6 +30,10 @@
 
 - `tests`：新增 `tests/engine/renderer_audio_test.cpp`（28 个用例：音频 clip 源偏移/增益/淡入淡出/循环/不插值/不乘通道增益/多 tempo/零长度/累加/mute/`locate`/block size/确定性；采样器根音/步长/插值/pitch bend/踏板/通道增益/共享池/`totalFrames`/`locate`；混音顺序；`prepare` 校验消息与失败保留旧状态；`PlaybackSession` 流式=离线一致与 `updateSnapshot` 切换无泄漏；无音频工程输出与 v0.7.0 一致）。
 
+- `cli`：`render`/`play`/`session` 音频源接线（`cli_app.cpp`）：`resolveAudioSourcePath` 把相对 `AudioSource.path` 解析为相对工程文件所在目录（绝对路径直接用；`session` 的 `runSession(Editor&, ...)` 不接收工程路径，相对路径相对进程当前目录）；`loadAudioSources` 只对存在引用的源（audio clip 的 `sourceId` 或 `builtin.sampler` 轨道的 `instrument.preset`）调用 `io::WavReader::readFile` 并构造 `AudioSourceTable`，未引用源不读文件，不在 CLI 层比对元数据（由 `buildRenderSnapshot` 报 `render snapshot: audio data for '<id>' does not match the project`）；`renderProject` 与 `playProject`（在 `createDefaultAudioDevice()` 之前读源）改调 `buildRenderSnapshot(project, table)`；`session` 的 `startPlayback` 与 `refreshSnapshot` 同用该重载（失败沿用 `error: WAV: ...` 不置 active 与 `error: snapshot: WAV: ...` 不更新快照）；无音频源的工程输出不变。
+
+- `tests`：`tests/cli_test.cpp` 追加 7 个用例（相对路径源 `render` 与样本、`builtin.sampler` 渲染、忽略未引用源且与无音频基线逐字节一致、缺源与元数据不匹配退出 1 不写输出、`play` 缺源/不匹配在建音频设备之前报错、`session` 的 `play`/`batch` 刷新读源与删源后 `refreshSnapshot` 失败保持 active、`session play` 缺源保持 inactive）。
+
 ## v0.7.0 - 2026-12-27
 
 ### Added

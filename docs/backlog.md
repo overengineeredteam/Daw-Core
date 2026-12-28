@@ -80,7 +80,7 @@
 | N-5 | `Editor::setUndoLimit(limit)`：裁剪最旧快照、`redo_`/`project_`/`version_` 不变；`editor_test` 追加；`command_json_test` 37 个 op 汇总用例（保留原 31 op 用例；6 个新 op 的解析/执行一致性与缺字段/类型错用例） | v0.7.0 FR-5, FR-2, FR-3, FR-4 | N-2, N-3, N-4 | 完成 |
 | N-6 | 独立黑盒验收套件更新到 v0.7.0：版本期望 3、`topKeys` 加 `markers`、迁移提示文本（6 处 `find` 断言）、`markers` 往返与 `list_markers`、marker 命令、`quantize_notes`、`split_clip`、`merge_clips`、`unsupported version 4`（`version: 0` 保持不变）；只改 `tests/acceptance/acceptance_test.cpp` | v0.7.0 FR-6, FR-2, FR-3, FR-4 | N-1, N-2, N-3, N-4, N-5 | 完成 |
 
-## v0.8.0：音频能力（已冻结，待实现）
+## v0.8.0：音频能力（已完成，已发布）
 
 | 编号 | 任务 | 需求 | 依赖 | 状态 |
 |---|---|---|---|---|
@@ -94,4 +94,4 @@
 
 ## 后续版本
 
-见 `docs/roadmap.md` 第 4 节阶段 1–8（1 离线引擎、2 实时播放、3 命令/查询入口完善、4 MIDI 语义补全、5 编辑增强、6 音频能力、7 效果与插件、8 Android 音频后端）；NDK 交叉编译与 Android 后端在阶段 8 一起做。阶段 6 的音频能力已在 v0.8.0 立项（音频 clip、MIDI clip 循环、WAV 读取、基础采样器，ADR-0007 决策 1）；流式磁盘读取与时间拉伸/变调推迟到后续版本（v0.9.0 候选）。
+见 `docs/roadmap.md` 第 4 节阶段 1–8（1 离线引擎、2 实时播放、3 命令/查询入口完善、4 MIDI 语义补全、5 编辑增强、6 音频能力、7 效果与插件、8 Android 音频后端）；NDK 交叉编译与 Android 后端在阶段 8 一起做。阶段 6 的音频能力已在 v0.8.0 发布（音频 clip、MIDI clip 循环、WAV 读取、基础采样器，ADR-0007 决策 1）；流式磁盘读取与时间拉伸/变调推迟到后续版本（v0.9.0 候选）。

@@ -1,6 +1,6 @@
 # Daw-Core 路线图与仓库范围
 
-- 状态：已确认（2026-12-23 冻结；2026-12-28 更新：v0.7.0 已发布、阶段 6 音频能力设计冻结，当前状态见第 6 节）
+- 状态：已确认（2026-12-23 冻结；2026-12-28 更新：v0.8.0 已发布，当前状态见第 6 节）
 - 说明：本文档定义 `daw-core` 仓库的边界、整体功能范围与分阶段路线。单版本的可验收需求写入 `docs/requirements.md`。
 
 ## 1. 定位与边界
@@ -90,4 +90,5 @@
 - v0.5.0 已完成（2026-12-26）：阶段 3 命令/查询入口完善（查询请求文件 `daw.query` 与 `QueryJson::run`、CLI `query`/`automation`、`daw_cli session` 交互式编辑/查询/播放、gateway 边界预留、369 个测试）。
 - v0.6.0 已完成（2026-12-27）：阶段 4 MIDI 语义补全（`buildRenderSnapshot` 展开 CC7/CC11/CC64 与 Pitch Bend 并改为稳定排序；`Renderer` 通道增益（CC7/CC11，5ms 平滑）、CC64 延音踏板与总帧数规则（`hasRelease`/`lastRelease`、未抬起兜底合成事件）、Pitch Bend（±2 半音、分母 8192）；`locate`/快照切换恢复每通道状态；Program Change/Pressure 不消费、SysEx 不进模型；442 个测试、验收套件 2288 检查 0 失败）。
 - v0.7.0 已完成（2026-12-27）：阶段 5 编辑增强（`Marker` 模型与 `daw.project` v3、v1/v2→v3 自动迁移；marker 命令 `add/remove/set_marker` 与 `list_markers` 查询；量化 `quantize_notes`；clip 切分/合并 `split_clip`/`merge_clips`；`Editor::setUndoLimit`；验收套件更新到 v0.7.0、2505 检查；548 个测试）。
-- 下一阶段：阶段 6 音频能力（v0.8.0，设计文档见 `docs/requirements.md` v0.8.0 节、`docs/data-models.md` 第 14 节、`docs/decisions/0007-audio-capability-decisions.md`；需求、数据模型与决策均已冻结；流式磁盘读取与时间拉伸/变调推迟到后续版本）。
+- v0.8.0 已完成（2026-12-28）：阶段 6 音频能力（音频 clip 数据模型与 `Project.audioSources`、`daw.project` v4 与 v1/v2/v3→v4 自动迁移、音频命令 `add/remove_audio_source`/`add/set_audio_clip`/`set_clip_loop` 与 `list_audio_sources`、MIDI clip 循环（快照展开）、`io::WavReader`、基础采样器 `builtin.sampler`、CLI 音频源接线；验收套件更新到 v0.8.0、2789 检查；691 个测试）。
+- 下一阶段：阶段 7 效果与插件（内置效果 EQ/压缩/延迟/混响、插入链与发送/返回、延迟补偿、插件宿主抽象；范围见第 4 节阶段 7；需求与设计文档在立项时新增）。阶段 6 中推迟的流式磁盘读取与时间拉伸/变调留待后续版本（v0.9.0 候选）。

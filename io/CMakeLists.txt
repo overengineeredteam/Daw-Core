@@ -5,6 +5,7 @@ add_library(daw_io STATIC
     src/command_json.cpp
     src/query_json.cpp
     src/wav_writer.cpp
+    src/wav_reader.cpp
 )
 
 target_include_directories(daw_io PUBLIC

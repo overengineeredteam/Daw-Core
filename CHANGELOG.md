@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `io`：`WavReader`（`wav_reader.hpp/.cpp`）：`WavData { sampleRate, channels, frameCount, interleaved }`、`WavParseError`（`WAV: ` 前缀）、`WavReader::parse(std::span<const std::uint8_t>)` 与 `readFile(path)`；只读 16-bit PCM 立体声 RIFF/WAVE（`fmt ` 格式 1、位深 16、声道 2、采样率 > 0，块顺序与错误消息按 `docs/data-models.md` 14.4：`not a RIFF/WAVE file`/`truncated chunk`/`fmt chunk too small`/`unsupported audio format`/`bitsPerSample must be 16`/`channels must be 2`/`sampleRate must be positive`/`data chunk before fmt chunk`/`data chunk length is not a multiple of the frame size`/`missing fmt chunk`/`missing data chunk`，未知块跳过含奇数 size 填充字节，`data` 长度 0 合法），解码 `std::max(-1.0f, v / 32767.0f)`；`readFile` 打不开报 `WAV: cannot open file: <path>`；`WavWriter::serialize → parse → serialize` 逐字节相等。
+
+- `tests`：新增 `tests/io/wav_reader_test.cpp`（15 个用例：往返、手算解码、未知块与填充、全部错误消息与顺序、`readFile`、1 秒 48kHz 解析计时）。
+
 ## v0.7.0 - 2026-12-27
 
 ### Added

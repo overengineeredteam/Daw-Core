@@ -387,7 +387,7 @@ TEST_CASE(rendererEffectDisabledIsSkippedAndStateStaysClean) {
 
     // A disabled stateful effect keeps its initial state: a chain of [disabled delay,
     // compressor] behaves like a freshly prepared compressor from frame 0 rather than a
-    // delay-line-advanced one, and a re-prepared enabled chain starts from delay state 0.
+    // delay-line-advanced one.
     RenderSnapshot bypassedThenCompressor = drySnapshot;
     bypassedThenCompressor.tracks[0].effects = {disabledDelay, compressor};
     checkEquals(bitExactOffline(bypassedThenCompressor),
@@ -706,9 +706,10 @@ TEST_CASE(rendererEffectsBlockSizeIndependentAndDeterministic) {
     checkEquals(again.interleaved, offline.interleaved, "effect render twice");
 }
 
-TEST_CASE(rendererNoEffectProjectStaysBitExactAndEffectsDoNotExtendTotalFrames) {
-    // Simple note fixture rendered without effects matches the v0.8.0 sine formula byte for
-    // byte; the same snapshot with effects defined does not change totalFrames.
+TEST_CASE(rendererNoEffectProjectMatchesV08AndEffectsDoNotExtendTotalFrames) {
+    // The note fixture matches the v0.8.0 sine closed form (1e-6 tolerance for the
+    // per-sample phase accumulation), the audio clip fixture is bit exact; the same
+    // snapshot with effects defined does not change totalFrames.
     const RenderSnapshot plain =
         makeSnapshot({makeTrack()},
                      {noteEvent(0, RenderEventKind::NoteOn, 0, 69, 127, 1),

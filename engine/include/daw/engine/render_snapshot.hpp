@@ -70,6 +70,9 @@ struct RenderTrack {
     std::vector<RenderAutomationLane> automation;
     // Index into RenderSnapshot::audioSources for builtin.sampler tracks; -1 otherwise.
     int samplerSourceIndex = -1;
+    // Ordered insert chain (docs/data-models.md 15.1); array order is chain order and is
+    // never sorted. Defaulted so existing aggregate initialization stays valid.
+    std::vector<core::Effect> effects = {};
 
     bool operator==(const RenderTrack&) const = default;
 };

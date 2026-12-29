@@ -32,6 +32,7 @@ struct CommandResult {
     std::size_t affectedAutomationPoints = 0;
     std::size_t affectedMarkers = 0;
     std::size_t affectedAudioSources = 0;
+    std::size_t affectedEffects = 0;
     std::vector<std::string> createdIds;
 };
 
@@ -339,12 +340,45 @@ struct SetClipLoopCommand {
     Tick loopTicks = 0;
 };
 
+// Track insert-chain effects (docs/requirements.md v0.9.0 FR-2; docs/data-models.md 15.1).
+// kind stays a string here; apply rejects unknown kinds with CommandError. When parameters
+// is omitted every parameter takes its table default; otherwise each entry overrides the
+// default and a later entry with the same name wins (entries are validated in input order).
+struct AddEffectCommand {
+    std::string trackId;
+    std::string kind = "eq";
+    std::optional<std::vector<EffectParameter>> parameters = std::nullopt;
+};
+
+struct RemoveEffectCommand {
+    std::string effectId;
+};
+
+struct SetEffectEnabledCommand {
+    std::string effectId;
+    bool enabled = false;
+};
+
+struct SetEffectParamCommand {
+    std::string effectId;
+    std::string name;
+    double value = 0.0;
+};
+
+// n is the effect count before the move; index picks 0..n-1 in the resulting array after
+// removing the effect from its old position.
+struct MoveEffectCommand {
+    std::string effectId;
+    int index = 0;
+};
+
 // Each command validates its arguments, then mutates the project or throws CommandError
 // (on a valid project, validation happens before any mutation). Editor restores the
 // pre-batch snapshot if any command throws, so a command never has to undo its own
 // mutations.
 // Every apply sorts the containers it touched into canonical order before returning
 // (docs/requirements.md v0.2.0 FR-3), so the project is canonical after each command.
+// Track.effects is the exception: chain order is semantic and is never sorted.
 void apply(const TestCommand& command, Project& project, CommandResult& result);
 void apply(const AddTrackCommand& command, Project& project, CommandResult& result);
 void apply(const RemoveTrackCommand& command, Project& project, CommandResult& result);
@@ -388,6 +422,11 @@ void apply(const RemoveAudioSourceCommand& command, Project& project, CommandRes
 void apply(const AddAudioClipCommand& command, Project& project, CommandResult& result);
 void apply(const SetAudioClipCommand& command, Project& project, CommandResult& result);
 void apply(const SetClipLoopCommand& command, Project& project, CommandResult& result);
+void apply(const AddEffectCommand& command, Project& project, CommandResult& result);
+void apply(const RemoveEffectCommand& command, Project& project, CommandResult& result);
+void apply(const SetEffectEnabledCommand& command, Project& project, CommandResult& result);
+void apply(const SetEffectParamCommand& command, Project& project, CommandResult& result);
+void apply(const MoveEffectCommand& command, Project& project, CommandResult& result);
 
 using EditCommand = std::variant<
     TestCommand,
@@ -432,6 +471,11 @@ using EditCommand = std::variant<
     RemoveAudioSourceCommand,
     AddAudioClipCommand,
     SetAudioClipCommand,
-    SetClipLoopCommand>;
+    SetClipLoopCommand,
+    AddEffectCommand,
+    RemoveEffectCommand,
+    SetEffectEnabledCommand,
+    SetEffectParamCommand,
+    MoveEffectCommand>;
 
 }  // namespace daw::core

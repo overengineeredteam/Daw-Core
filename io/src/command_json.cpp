@@ -276,6 +276,21 @@ std::vector<core::NewAutomationPoint> parseNewAutomationPoints(const ordered_jso
     return points;
 }
 
+std::vector<core::EffectParameter> parseEffectParameters(const ordered_json& array,
+                                                         const std::string& context) {
+    std::vector<core::EffectParameter> parameters;
+    parameters.reserve(array.size());
+    for (std::size_t i = 0; i < array.size(); ++i) {
+        const std::string itemContext = context + "[" + std::to_string(i) + "]";
+        if (!array[i].is_object()) fail(itemContext + " must be an object");
+        core::EffectParameter parameter;
+        parameter.name = requireString(array[i], "name", itemContext);
+        parameter.value = requireNumber(array[i], "value", itemContext);
+        parameters.push_back(std::move(parameter));
+    }
+    return parameters;
+}
+
 bool isKnownOp(std::string_view op) {
     static constexpr std::string_view kOps[] = {
         "add_track", "remove_track", "set_track_name", "set_track_channel",
@@ -290,6 +305,7 @@ bool isKnownOp(std::string_view op) {
         "split_clip", "merge_clips",
         "add_audio_source", "remove_audio_source", "add_audio_clip", "set_audio_clip",
         "set_clip_loop",
+        "add_effect", "remove_effect", "set_effect_enabled", "set_effect_param", "move_effect",
     };
     return std::find(std::begin(kOps), std::end(kOps), op) != std::end(kOps);
 }
@@ -573,8 +589,41 @@ core::EditCommand parseCommand(const ordered_json& json, const std::string& cont
         command.loopTicks = requireInt64(args, "loopTicks", argContext);
         return command;
     }
+    if (op == "add_effect") {
+        core::AddEffectCommand command;
+        command.trackId = requireString(args, "trackId", argContext);
+        // kind stays a string here; unknown kinds are a value error reported by core::apply.
+        command.kind = requireString(args, "kind", argContext);
+        if (args.contains("parameters")) {
+            const auto& parameters = requireArray(args, "parameters", argContext);
+            command.parameters = parseEffectParameters(parameters, argContext + ".parameters");
+        }
+        return command;
+    }
+    if (op == "remove_effect") {
+        return core::RemoveEffectCommand{requireString(args, "effectId", argContext)};
+    }
+    if (op == "set_effect_enabled") {
+        core::SetEffectEnabledCommand command;
+        command.effectId = requireString(args, "effectId", argContext);
+        command.enabled = requireBool(args, "enabled", argContext);
+        return command;
+    }
+    if (op == "set_effect_param") {
+        core::SetEffectParamCommand command;
+        command.effectId = requireString(args, "effectId", argContext);
+        command.name = requireString(args, "name", argContext);
+        command.value = requireNumber(args, "value", argContext);
+        return command;
+    }
+    if (op == "move_effect") {
+        core::MoveEffectCommand command;
+        command.effectId = requireString(args, "effectId", argContext);
+        command.index = requireInt(args, "index", argContext);
+        return command;
+    }
     // isKnownOp already rejected unknown ops, and every op except set_marker has returned
-    // above, so this tail can only be set_marker.
+    // above (including the five effect ops), so this tail can only be set_marker.
     core::SetMarkerCommand command;
     command.markerId = requireString(args, "markerId", argContext);
     command.tick = optionalInt64(args, "tick", argContext);

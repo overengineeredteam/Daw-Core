@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <iterator>
 #include <set>
 #include <utility>
@@ -240,6 +241,45 @@ void removeTimelineEvent(std::vector<Event>& events, Tick tick, bool protectTick
     events.erase(it);
 }
 
+struct EffectLocation {
+    Track& track;
+    Effect& effect;
+    std::size_t index;
+};
+
+// Effects are looked up in track order then chain order; chain order is semantic and
+// is never sorted (docs/data-models.md 15.1).
+EffectLocation findEffect(Project& project, const std::string& effectId) {
+    for (Track& track : project.tracks) {
+        for (std::size_t i = 0; i < track.effects.size(); ++i) {
+            if (track.effects[i].id == effectId) {
+                return EffectLocation{track, track.effects[i], i};
+            }
+        }
+    }
+    throw CommandError("effect '" + effectId + "' does not exist");
+}
+
+const EffectParameterSpec* findEffectParameterSpec(EffectKind kind, std::string_view name) {
+    for (const EffectParameterSpec& spec : effectParameterSpecs(kind)) {
+        if (spec.name == name) return &spec;
+    }
+    return nullptr;
+}
+
+// Same name-then-value checks and wording as validateProject (docs/data-models.md 15.1).
+void validateEffectParameterValue(const std::string& name, const EffectParameterSpec& spec,
+                                  double value) {
+    if (!std::isfinite(value)) {
+        throw CommandError("effect parameter '" + name + "' must be finite");
+    }
+    if (value < spec.minValue || value > spec.maxValue) {
+        throw CommandError("effect parameter '" + name + "' out of range " +
+                           formatEffectNumber(spec.minValue) + ".." +
+                           formatEffectNumber(spec.maxValue));
+    }
+}
+
 }  // namespace
 
 void apply(const TestCommand& command, Project& project, CommandResult& result) {
@@ -315,6 +355,7 @@ void apply(const RemoveTrackCommand& command, Project& project, CommandResult& r
     for (const AutomationLane& lane : it->automation) {
         result.affectedAutomationPoints += lane.points.size();
     }
+    result.affectedEffects += it->effects.size();
     project.tracks.erase(it);
 }
 
@@ -1092,6 +1133,94 @@ void apply(const SetClipLoopCommand& command, Project& project, CommandResult& r
     clip.loopEnabled = command.loopEnabled;
     clip.loopTicks = command.loopTicks;
     result.affectedClips += 1;
+}
+
+void apply(const AddEffectCommand& command, Project& project, CommandResult& result) {
+    Track& track = findTrack(project, command.trackId);
+    const std::optional<EffectKind> kind = parseEffectKind(command.kind);
+    if (!kind) {
+        throw CommandError("unknown effect kind '" + command.kind + "'");
+    }
+    const std::vector<EffectParameterSpec>& specs = effectParameterSpecs(*kind);
+    Effect effect;
+    effect.kind = *kind;
+    effect.enabled = true;
+    // The table is sorted by name, so seeding from it gives the canonical parameter order.
+    effect.parameters.reserve(specs.size());
+    for (const EffectParameterSpec& spec : specs) {
+        effect.parameters.push_back(EffectParameter{std::string(spec.name), spec.defaultValue});
+    }
+    if (command.parameters) {
+        // Validate every entry in input order before any change reaches the project, so a
+        // bad entry fails the whole command even when a later entry would overwrite it.
+        for (const EffectParameter& input : *command.parameters) {
+            const EffectParameterSpec* spec = findEffectParameterSpec(*kind, input.name);
+            if (!spec) {
+                throw CommandError("effect parameter '" + input.name + "' is not valid for " +
+                                   std::string(effectKindName(*kind)));
+            }
+            validateEffectParameterValue(input.name, *spec, input.value);
+            for (EffectParameter& parameter : effect.parameters) {
+                if (parameter.name == input.name) {
+                    parameter.value = input.value;
+                    break;
+                }
+            }
+        }
+    }
+    effect.id = allocateId(project, IdKind::Effect);
+    result.createdIds.push_back(effect.id);
+    result.affectedEffects += 1;
+    track.effects.push_back(std::move(effect));
+}
+
+void apply(const RemoveEffectCommand& command, Project& project, CommandResult& result) {
+    EffectLocation location = findEffect(project, command.effectId);
+    location.track.effects.erase(location.track.effects.begin() +
+                                 static_cast<std::ptrdiff_t>(location.index));
+    result.affectedEffects += 1;
+}
+
+void apply(const SetEffectEnabledCommand& command, Project& project, CommandResult& result) {
+    EffectLocation location = findEffect(project, command.effectId);
+    location.effect.enabled = command.enabled;
+    result.affectedEffects += 1;
+}
+
+void apply(const SetEffectParamCommand& command, Project& project, CommandResult& result) {
+    EffectLocation location = findEffect(project, command.effectId);
+    Effect& effect = location.effect;
+    const EffectParameterSpec* spec = findEffectParameterSpec(effect.kind, command.name);
+    if (!spec) {
+        throw CommandError("effect parameter '" + command.name + "' is not valid for " +
+                           std::string(effectKindName(effect.kind)));
+    }
+    validateEffectParameterValue(command.name, *spec, command.value);
+    for (EffectParameter& parameter : effect.parameters) {
+        if (parameter.name == command.name) {
+            parameter.value = command.value;
+            break;
+        }
+    }
+    result.affectedEffects += 1;
+}
+
+void apply(const MoveEffectCommand& command, Project& project, CommandResult& result) {
+    EffectLocation location = findEffect(project, command.effectId);
+    std::vector<Effect>& effects = location.track.effects;
+    const std::size_t count = effects.size();
+    if (command.index < 0 || static_cast<std::size_t>(command.index) >= count) {
+        throw CommandError("effect index out of range 0.." + std::to_string(count - 1));
+    }
+    const std::size_t from = location.index;
+    const auto to = static_cast<std::size_t>(command.index);
+    // Remove first, then insert at the requested index (FR-2 move_effect semantics).
+    if (from != to) {
+        Effect moved = std::move(effects[from]);
+        effects.erase(effects.begin() + static_cast<std::ptrdiff_t>(from));
+        effects.insert(effects.begin() + static_cast<std::ptrdiff_t>(to), std::move(moved));
+    }
+    result.affectedEffects += 1;
 }
 
 }  // namespace daw::core

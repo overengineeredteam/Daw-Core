@@ -1517,3 +1517,374 @@ TEST_CASE(commandJsonAudioOpsMissingFieldsAndWrongTypes) {
               wrap(R"({"op":"remove_audio_source","args":{"sourceId":5}})") ) ==
           "Command JSON: commands[0].args.sourceId must be a string");
 }
+
+namespace {
+
+// makeProject() (t1..e4, nextId 5) plus effects f5 (eq) and f6 (delay) on t1; nextId 7.
+Project makeEffectJsonProject() {
+    Project project = makeProject();
+    Effect eq;
+    eq.id = "f5";
+    eq.kind = EffectKind::Eq;
+    for (const EffectParameterSpec& spec : effectParameterSpecs(EffectKind::Eq)) {
+        eq.parameters.push_back(EffectParameter{std::string(spec.name), spec.defaultValue});
+    }
+    Effect delay;
+    delay.id = "f6";
+    delay.kind = EffectKind::Delay;
+    for (const EffectParameterSpec& spec : effectParameterSpecs(EffectKind::Delay)) {
+        delay.parameters.push_back(EffectParameter{std::string(spec.name), spec.defaultValue});
+    }
+    project.tracks[0].effects = {eq, delay};
+    project.nextId = 7;
+    return project;
+}
+
+void checkEffectResultMatches(const CommandResult& json, const CommandResult& direct) {
+    CHECK(json.createdIds == direct.createdIds);
+    CHECK(json.affectedEffects == direct.affectedEffects);
+    CHECK(json.affectedTracks == direct.affectedTracks);
+    CHECK(json.affectedClips == direct.affectedClips);
+    CHECK(json.affectedNotes == direct.affectedNotes);
+    CHECK(json.affectedControlEvents == direct.affectedControlEvents);
+    CHECK(json.affectedAutomationLanes == direct.affectedAutomationLanes);
+    CHECK(json.affectedAutomationPoints == direct.affectedAutomationPoints);
+    CHECK(json.affectedMarkers == direct.affectedMarkers);
+    CHECK(json.affectedAudioSources == direct.affectedAudioSources);
+}
+
+}  // namespace
+
+TEST_CASE(commandJsonParsesAllFortySevenOps) {
+    const std::string commands = R"(
+        {"op":"add_track","args":{"name":"Lead","channel":2,"gain":0.5,"pan":-0.25,"mute":true,"solo":false,"instrument":{"id":"builtin.synth","preset":"lead"}}},
+        {"op":"remove_track","args":{"trackId":"t1"}},
+        {"op":"set_track_name","args":{"trackId":"t1","name":"Renamed"}},
+        {"op":"set_track_channel","args":{"trackId":"t1","channel":3}},
+        {"op":"set_track_instrument","args":{"trackId":"t1","instrument":{"id":"x","preset":"y"}}},
+        {"op":"set_track_gain","args":{"trackId":"t1","value":0.75}},
+        {"op":"set_track_pan","args":{"trackId":"t1","value":0.5}},
+        {"op":"set_track_mute","args":{"trackId":"t1","value":true}},
+        {"op":"set_track_solo","args":{"trackId":"t1","value":true}},
+        {"op":"add_clip","args":{"trackId":"t1","startTick":100,"lengthTicks":200}},
+        {"op":"remove_clip","args":{"clipId":"c2"}},
+        {"op":"move_clip","args":{"clipId":"c2","startTick":50}},
+        {"op":"resize_clip","args":{"clipId":"c2","lengthTicks":300}},
+        {"op":"add_notes","args":{"clipId":"c2","notes":[{"pitch":60,"velocity":100,"channel":1,"startTick":0,"durationTicks":10},{"pitch":61,"velocity":90,"startTick":5,"durationTicks":5}]}},
+        {"op":"remove_notes","args":{"clipId":"c2","noteIds":["n3"]}},
+        {"op":"move_notes","args":{"clipId":"c2","noteIds":["n3"],"deltaTicks":-5}},
+        {"op":"set_note_velocity","args":{"clipId":"c2","noteIds":["n3"],"value":80}},
+        {"op":"set_note_duration","args":{"clipId":"c2","noteIds":["n3"],"durationTicks":100}},
+        {"op":"add_control_events","args":{"clipId":"c2","events":[{"tick":0,"type":"control_change","channel":0,"number":7,"value":100},{"tick":0,"type":"program_change","channel":0,"program":3},{"tick":0,"type":"pitch_bend","channel":0,"value":8192},{"tick":0,"type":"poly_pressure","channel":0,"number":60,"value":10},{"tick":0,"type":"channel_pressure","channel":0,"value":20}]}},
+        {"op":"remove_control_events","args":{"clipId":"c2","eventIds":["e4"]}},
+        {"op":"set_control_event","args":{"clipId":"c2","eventId":"e4","tick":10,"type":"pitch_bend","channel":1,"value":0}},
+        {"op":"set_tempo","args":{"tick":0,"microsecondsPerQuarter":600000}},
+        {"op":"remove_tempo","args":{"tick":960}},
+        {"op":"set_time_signature","args":{"tick":0,"numerator":3,"denominator":4}},
+        {"op":"remove_time_signature","args":{"tick":960}},
+        {"op":"set_key_signature","args":{"tick":0,"sharpsFlats":-3,"minor":true}},
+        {"op":"remove_key_signature","args":{"tick":0}},
+        {"op":"add_automation_points","args":{"trackId":"t1","parameter":"gain","points":[{"tick":0,"value":1.0},{"tick":100,"value":0.5}]}},
+        {"op":"set_automation_point","args":{"trackId":"t1","parameter":"pan","tick":0,"value":-0.5}},
+        {"op":"remove_automation_points","args":{"trackId":"t1","parameter":"gain","ticks":[0]}},
+        {"op":"remove_automation_lane","args":{"trackId":"t1","parameter":"pan"}},
+        {"op":"add_marker","args":{"tick":0,"name":"A"}},
+        {"op":"remove_marker","args":{"markerId":"m1"}},
+        {"op":"set_marker","args":{"markerId":"m1","tick":10,"name":"B"}},
+        {"op":"quantize_notes","args":{"clipId":"c2","gridTicks":240}},
+        {"op":"split_clip","args":{"clipId":"c2","tick":100}},
+        {"op":"merge_clips","args":{"firstClipId":"c2","secondClipId":"c7"}},
+        {"op":"add_audio_source","args":{"path":"kick.wav","sampleRate":48000,"channels":2,"frameCount":4800}},
+        {"op":"remove_audio_source","args":{"sourceId":"s5"}},
+        {"op":"add_audio_clip","args":{"trackId":"t1","startTick":0,"lengthTicks":480,"sourceId":"s5","sourceOffsetTicks":0,"gain":1.0,"fadeInTicks":0,"fadeOutTicks":0,"loopEnabled":false,"loopTicks":0}},
+        {"op":"set_audio_clip","args":{"clipId":"c2","sourceId":"s5","sourceOffsetTicks":0,"gain":1.0,"fadeInTicks":0,"fadeOutTicks":0}},
+        {"op":"set_clip_loop","args":{"clipId":"c2","loopEnabled":true,"loopTicks":480}},
+        {"op":"add_effect","args":{"trackId":"t1","kind":"eq","parameters":[{"name":"highFreqHz","value":6000},{"name":"highGainDb","value":3}]}},
+        {"op":"remove_effect","args":{"effectId":"f5"}},
+        {"op":"set_effect_enabled","args":{"effectId":"f5","enabled":false}},
+        {"op":"set_effect_param","args":{"effectId":"f5","name":"highGainDb","value":6}},
+        {"op":"move_effect","args":{"effectId":"f5","index":0}}
+    )";
+    const CommandBatch batch = CommandJson::parse(wrap(commands));
+    CHECK(batch.baseVersion == 0U);
+    CHECK(batch.commands.size() == 47U);
+    // Every variant alternative stays reachable through the JSON layer.
+    CHECK(std::holds_alternative<AddEffectCommand>(batch.commands[42]));
+    CHECK(std::holds_alternative<RemoveEffectCommand>(batch.commands[43]));
+    CHECK(std::holds_alternative<SetEffectEnabledCommand>(batch.commands[44]));
+    CHECK(std::holds_alternative<SetEffectParamCommand>(batch.commands[45]));
+    CHECK(std::holds_alternative<MoveEffectCommand>(batch.commands[46]));
+}
+
+TEST_CASE(commandJsonMapsEffectCommandsLikeDirectExecution) {
+    // add_effect without parameters: defaults for the whole table.
+    {
+        const Project base = makeProject();
+        Editor jsonEditor(base);
+        const CommandBatch batch =
+            CommandJson::parse(wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":"eq"}})"));
+        const CommandResult jsonResult = jsonEditor.executeBatch(batch.commands, 0);
+        Editor directEditor(base);
+        const CommandResult directResult =
+            directEditor.executeBatch(std::vector<EditCommand>{AddEffectCommand{"t1", "eq"}}, 0);
+        checkEffectResultMatches(jsonResult, directResult);
+        CHECK(jsonResult.createdIds == (std::vector<std::string>{"f5"}));
+        CHECK(jsonResult.affectedEffects == 1U);
+        CHECK(jsonEditor.project() == directEditor.project());
+        CHECK(jsonEditor.project().tracks[0].effects.size() == 1U);
+        const Effect& added = jsonEditor.project().tracks[0].effects[0];
+        CHECK(added.id == "f5");
+        CHECK(added.kind == EffectKind::Eq);
+        CHECK(added.enabled);
+        CHECK(added.parameters.size() == effectParameterSpecs(EffectKind::Eq).size());
+        for (std::size_t i = 0; i < added.parameters.size(); ++i) {
+            const EffectParameterSpec& spec = effectParameterSpecs(EffectKind::Eq)[i];
+            CHECK(added.parameters[i].name == spec.name);
+            CHECK(added.parameters[i].value == spec.defaultValue);
+        }
+        // The parsed C++ command defaults match the JSON omission.
+        const AddEffectCommand defaults;
+        CHECK(defaults.kind == "eq");
+        CHECK(!defaults.parameters.has_value());
+    }
+    // add_effect with partial parameters and repeated name: later entry wins.
+    {
+        const Project base = makeProject();
+        const std::string json = wrap(
+            R"({"op":"add_effect","args":{"trackId":"t1","kind":"eq","parameters":[{"name":"midQ","value":0.9},{"name":"lowGainDb","value":1.0},{"name":"lowGainDb","value":3.0}]}})");
+        Editor jsonEditor(base);
+        const CommandBatch batch = CommandJson::parse(json);
+        const CommandResult jsonResult = jsonEditor.executeBatch(batch.commands, 0);
+        Editor directEditor(base);
+        const CommandResult directResult = directEditor.executeBatch(
+            std::vector<EditCommand>{AddEffectCommand{
+                "t1", "eq",
+                std::vector<EffectParameter>{{"midQ", 0.9}, {"lowGainDb", 1.0}, {"lowGainDb", 3.0}}}},
+            0);
+        checkEffectResultMatches(jsonResult, directResult);
+        CHECK(jsonResult.affectedEffects == 1U);
+        CHECK(jsonResult.createdIds == (std::vector<std::string>{"f5"}));
+        CHECK(jsonEditor.project() == directEditor.project());
+        const Effect& added = jsonEditor.project().tracks[0].effects[0];
+        CHECK((added.parameters == std::vector<EffectParameter>{
+                                     {"highFreqHz", 6000.0}, {"highGainDb", 0.0},
+                                     {"lowFreqHz", 120.0}, {"lowGainDb", 3.0},
+                                     {"midFreqHz", 1000.0}, {"midGainDb", 0.0}, {"midQ", 0.9}}));
+    }
+    // Unknown kind stays a string through parsing and fails in core::apply.
+    expectCoreRejects(makeProject(),
+                      wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":"flanger"}})"),
+                      "unknown effect kind 'flanger'");
+    // Core validation messages pass through unchanged.
+    expectCoreRejects(makeProject(),
+                      wrap(R"({"op":"add_effect","args":{"trackId":"t9","kind":"eq"}})"),
+                      "track 't9' does not exist");
+    expectCoreRejects(makeProject(),
+                      wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":"eq","parameters":[{"name":"bogus","value":1}]}})"),
+                      "effect parameter 'bogus' is not valid for eq");
+    expectCoreRejects(makeProject(),
+                      wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":"eq","parameters":[{"name":"lowGainDb","value":99}]}})"),
+                      "effect parameter 'lowGainDb' out of range -18..18");
+
+    // remove_effect / set_effect_enabled / set_effect_param / move_effect.
+    const Project base = makeEffectJsonProject();
+    {
+        Editor jsonEditor(base);
+        const CommandBatch batch =
+            CommandJson::parse(wrap(R"({"op":"remove_effect","args":{"effectId":"f5"}})"));
+        const CommandResult jsonResult = jsonEditor.executeBatch(batch.commands, 0);
+        Editor directEditor(base);
+        const CommandResult directResult = directEditor.executeBatch(
+            std::vector<EditCommand>{RemoveEffectCommand{"f5"}}, 0);
+        checkEffectResultMatches(jsonResult, directResult);
+        CHECK(jsonResult.affectedEffects == 1U);
+        CHECK(jsonEditor.project() == directEditor.project());
+        CHECK((jsonEditor.project().tracks[0].effects.size() == 1U));
+        CHECK(jsonEditor.project().tracks[0].effects[0].id == "f6");
+    }
+    {
+        Editor jsonEditor(base);
+        const CommandBatch batch = CommandJson::parse(
+            wrap(R"({"op":"set_effect_enabled","args":{"effectId":"f5","enabled":false}})"));
+        const CommandResult jsonResult = jsonEditor.executeBatch(batch.commands, 0);
+        Editor directEditor(base);
+        const CommandResult directResult = directEditor.executeBatch(
+            std::vector<EditCommand>{SetEffectEnabledCommand{"f5", false}}, 0);
+        checkEffectResultMatches(jsonResult, directResult);
+        CHECK(jsonResult.affectedEffects == 1U);
+        CHECK(jsonEditor.project() == directEditor.project());
+        CHECK(!jsonEditor.project().tracks[0].effects[0].enabled);
+        CHECK(jsonEditor.project().tracks[0].effects[1].enabled);
+    }
+    {
+        Editor jsonEditor(base);
+        const CommandBatch batch = CommandJson::parse(
+            wrap(R"({"op":"set_effect_param","args":{"effectId":"f5","name":"highGainDb","value":6.0}})"));
+        const CommandResult jsonResult = jsonEditor.executeBatch(batch.commands, 0);
+        Editor directEditor(base);
+        const CommandResult directResult = directEditor.executeBatch(
+            std::vector<EditCommand>{SetEffectParamCommand{"f5", "highGainDb", 6.0}}, 0);
+        checkEffectResultMatches(jsonResult, directResult);
+        CHECK(jsonResult.affectedEffects == 1U);
+        CHECK(jsonEditor.project() == directEditor.project());
+        CHECK(jsonEditor.project().tracks[0].effects[0].parameters[1].value == 6.0);
+    }
+    {
+        Editor jsonEditor(base);
+        const CommandBatch batch =
+            CommandJson::parse(wrap(R"({"op":"move_effect","args":{"effectId":"f5","index":1}})"));
+        const CommandResult jsonResult = jsonEditor.executeBatch(batch.commands, 0);
+        Editor directEditor(base);
+        const CommandResult directResult = directEditor.executeBatch(
+            std::vector<EditCommand>{MoveEffectCommand{"f5", 1}}, 0);
+        checkEffectResultMatches(jsonResult, directResult);
+        CHECK(jsonResult.affectedEffects == 1U);
+        CHECK(jsonEditor.project() == directEditor.project());
+        CHECK(jsonEditor.project().tracks[0].effects[0].id == "f6");
+        CHECK(jsonEditor.project().tracks[0].effects[1].id == "f5");
+    }
+    // Effect core errors through the JSON layer.
+    expectCoreRejects(base,
+                      wrap(R"({"op":"remove_effect","args":{"effectId":"f99"}})"),
+                      "effect 'f99' does not exist");
+    expectCoreRejects(base,
+                      wrap(R"({"op":"set_effect_enabled","args":{"effectId":"f99","enabled":true}})"),
+                      "effect 'f99' does not exist");
+    expectCoreRejects(base,
+                      wrap(R"({"op":"set_effect_param","args":{"effectId":"f5","name":"bogus","value":1.0}})"),
+                      "effect parameter 'bogus' is not valid for eq");
+    expectCoreRejects(base,
+                      wrap(R"({"op":"set_effect_param","args":{"effectId":"f5","name":"highGainDb","value":19.0}})"),
+                      "effect parameter 'highGainDb' out of range -18..18");
+    expectCoreRejects(base,
+                      wrap(R"({"op":"move_effect","args":{"effectId":"f5","index":2}})"),
+                      "effect index out of range 0..1");
+    expectCoreRejects(base,
+                      wrap(R"({"op":"move_effect","args":{"effectId":"f5","index":-1}})"),
+                      "effect index out of range 0..1");
+}
+
+TEST_CASE(commandJsonEffectOpsMissingFieldsAndWrongTypes) {
+    // add_effect: required trackId/kind, optional parameters array/item fields.
+    expectParseError(wrap(R"({"op":"add_effect","args":{"kind":"eq"}})"),
+                     "add_effect missing trackId");
+    expectParseError(wrap(R"({"op":"add_effect","args":{"trackId":5,"kind":"eq"}})"),
+                     "add_effect trackId not string");
+    expectParseError(wrap(R"({"op":"add_effect","args":{"trackId":"t1"}})"),
+                     "add_effect missing kind");
+    expectParseError(wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":5}})"),
+                     "add_effect kind not string");
+    expectParseError(wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":"eq","parameters":"x"}})"),
+                     "add_effect parameters not array");
+    expectParseError(wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":"eq","parameters":{}}})"),
+                     "add_effect parameters object");
+    expectParseError(wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":"eq","parameters":[5]}})"),
+                     "add_effect parameter item not object");
+    expectParseError(wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":"eq","parameters":[{"value":1}]}})"),
+                     "add_effect parameter missing name");
+    expectParseError(wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":"eq","parameters":[{"name":5,"value":1}]}})"),
+                     "add_effect parameter name not string");
+    expectParseError(wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":"eq","parameters":[{"name":"highFreqHz"}]}})"),
+                     "add_effect parameter missing value");
+    expectParseError(wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":"eq","parameters":[{"name":"highFreqHz","value":"6000"}]}})"),
+                     "add_effect parameter value string");
+    expectParseError(wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":"eq","parameters":[{"name":"highFreqHz","value":null}]}})"),
+                     "add_effect parameter value null");
+    // remove_effect.
+    expectParseError(wrap(R"({"op":"remove_effect","args":{}})"),
+                     "remove_effect missing effectId");
+    expectParseError(wrap(R"({"op":"remove_effect","args":{"effectId":5}})"),
+                     "remove_effect effectId not string");
+    // set_effect_enabled.
+    expectParseError(wrap(R"({"op":"set_effect_enabled","args":{"enabled":false}})"),
+                     "set_effect_enabled missing effectId");
+    expectParseError(wrap(R"({"op":"set_effect_enabled","args":{"effectId":5,"enabled":false}})"),
+                     "set_effect_enabled effectId not string");
+    expectParseError(wrap(R"({"op":"set_effect_enabled","args":{"effectId":"f5"}})"),
+                     "set_effect_enabled missing enabled");
+    expectParseError(wrap(R"({"op":"set_effect_enabled","args":{"effectId":"f5","enabled":"false"}})"),
+                     "set_effect_enabled enabled not bool");
+    expectParseError(wrap(R"({"op":"set_effect_enabled","args":{"effectId":"f5","enabled":1}})"),
+                     "set_effect_enabled enabled number");
+    // set_effect_param.
+    expectParseError(wrap(R"({"op":"set_effect_param","args":{"name":"highGainDb","value":1}})"),
+                     "set_effect_param missing effectId");
+    expectParseError(wrap(R"({"op":"set_effect_param","args":{"effectId":5,"name":"highGainDb","value":1}})"),
+                     "set_effect_param effectId not string");
+    expectParseError(wrap(R"({"op":"set_effect_param","args":{"effectId":"f5","value":1}})"),
+                     "set_effect_param missing name");
+    expectParseError(wrap(R"({"op":"set_effect_param","args":{"effectId":"f5","name":5,"value":1}})"),
+                     "set_effect_param name not string");
+    expectParseError(wrap(R"({"op":"set_effect_param","args":{"effectId":"f5","name":"highGainDb"}})"),
+                     "set_effect_param missing value");
+    expectParseError(wrap(R"({"op":"set_effect_param","args":{"effectId":"f5","name":"highGainDb","value":"1"}})"),
+                     "set_effect_param value not number");
+    // move_effect.
+    expectParseError(wrap(R"({"op":"move_effect","args":{"index":0}})"),
+                     "move_effect missing effectId");
+    expectParseError(wrap(R"({"op":"move_effect","args":{"effectId":5,"index":0}})"),
+                     "move_effect effectId not string");
+    expectParseError(wrap(R"({"op":"move_effect","args":{"effectId":"f5"}})"),
+                     "move_effect missing index");
+    expectParseError(wrap(R"({"op":"move_effect","args":{"effectId":"f5","index":"0"}})"),
+                     "move_effect index not integer");
+    expectParseError(wrap(R"({"op":"move_effect","args":{"effectId":"f5","index":1.5}})"),
+                     "move_effect index float");
+    expectParseError(wrap(R"({"op":"move_effect","args":{"effectId":"f5","index":true}})"),
+                     "move_effect index bool");
+
+    // Exact message shapes.
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"add_effect","args":{"trackId":"t1"}})")) ==
+          "Command JSON: commands[0].args.kind is required");
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":5}})")) ==
+          "Command JSON: commands[0].args.kind must be a string");
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":"eq","parameters":[{"name":"highFreqHz","value":6000},{}]}})")) ==
+          "Command JSON: commands[0].args.parameters[1].name is required");
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":"eq","parameters":[{"name":"highFreqHz"}]}})")) ==
+          "Command JSON: commands[0].args.parameters[0].value is required");
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":"eq","parameters":[{"name":"highFreqHz","value":"6000"}]}})")) ==
+          "Command JSON: commands[0].args.parameters[0].value must be a number");
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"set_effect_enabled","args":{"effectId":"f5"}})")) ==
+          "Command JSON: commands[0].args.enabled is required");
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"set_effect_enabled","args":{"effectId":"f5","enabled":"false"}})")) ==
+          "Command JSON: commands[0].args.enabled must be a boolean");
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"move_effect","args":{"effectId":"f5","index":1.5}})")) ==
+          "Command JSON: commands[0].args.index must be an integer");
+    CHECK(commandJsonErrorMessage(wrap(R"({"op":"set_effect_param","args":{"effectId":"f5","name":"highGainDb","value":"1"}})")) ==
+          "Command JSON: commands[0].args.value must be a number");
+    // A non-finite literal is either rejected while parsing or by requireNumber.
+    const std::string overflow = commandJsonErrorMessage(
+        wrap(R"({"op":"add_effect","args":{"trackId":"t1","kind":"eq","parameters":[{"name":"highFreqHz","value":1e999}]}})"));
+    CHECK(overflow ==
+              "Command JSON: commands[0].args.parameters[0].value must be a finite number" ||
+          (overflow.rfind("Command JSON: invalid JSON", 0) == 0));
+    const std::string paramOverflow = commandJsonErrorMessage(
+        wrap(R"({"op":"set_effect_param","args":{"effectId":"f5","name":"highGainDb","value":1e999}})"));
+    CHECK(paramOverflow ==
+              "Command JSON: commands[0].args.value must be a finite number" ||
+          (paramOverflow.rfind("Command JSON: invalid JSON", 0) == 0));
+}
+
+TEST_CASE(commandJsonEffectOpsIgnoreUnknownArgsFields) {
+    const Project base = makeEffectJsonProject();
+    const std::string json = R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"add_effect","args":{"trackId":"t1","kind":"reverb","futureArg":1,"parameters":[{"name":"mix","value":0.5,"futureField":true}]}},
+        {"op":"set_effect_enabled","args":{"effectId":"f5","enabled":false,"futureArg":[1,2]}},
+        {"op":"set_effect_param","args":{"effectId":"f5","name":"lowGainDb","value":2.0,"futureArg":null}},
+        {"op":"move_effect","args":{"effectId":"f5","index":2,"futureArg":"x"}},
+        {"op":"remove_effect","args":{"effectId":"f7","futureArg":{}}}
+    ]})";
+    const CommandBatch batch = CommandJson::parse(json);
+    CHECK(batch.commands.size() == 5U);
+    Editor editor(base);
+    const CommandResult result = editor.executeBatch(batch.commands, batch.baseVersion);
+    // f5/f6 exist, add_effect allocates f7 then remove_effect removes it.
+    CHECK(result.createdIds == (std::vector<std::string>{"f7"}));
+    CHECK(result.affectedEffects == 5U);
+    CHECK(editor.project().tracks[0].effects.size() == 2U);
+    CHECK(editor.project().tracks[0].effects[0].id == "f6");
+    CHECK(editor.project().tracks[0].effects[1].id == "f5");
+    CHECK(!editor.project().tracks[0].effects[1].enabled);
+    CHECK(editor.project().tracks[0].effects[1].parameters[3].value == 2.0);
+    CHECK(validateProject(editor.project()).empty());
+}

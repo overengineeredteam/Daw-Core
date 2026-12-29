@@ -8,6 +8,12 @@
 - `io`：`daw.project` 升到 schema v5（`kProjectVersion = 5`、`ProjectJson::kVersion = 5`）：Track 在 `instrument` 与 `clips` 之间总是写出 `effects`（空 `"effects": [],`；效果对象 8 空格 `{`、字段 10 空格、参数项 12 空格 `{ "name": ..., "value": ... }`，`value` 用 `formatNumber`）；v5 解析 `effects` 可省略、元素字段 `id`/`kind`/`enabled`/`parameters` 必填（`kind` 非字符串报 `kind must be a string`、未知字符串报 `kind is not a known effect kind: <kind>`），v1–v4 不解析 `effects`（丢弃）；`parseV5`、`read` 的 v4 分支显式 `sourceVersion = 4`；v1–v4 自动迁移到 v5、只写 v5；`version` 0/6/非整数/缺失报错；CLI 迁移提示 `to version 5`；`QueryJson::track`/`tracks` 在 `instrument` 与 `clips` 之间输出 `effects`（紧凑 JSON，空 `"effects":[]`）。
 - `tests`：新增 `tests/core/effect_test.cpp`（14 个用例：模型、`f` ID、参数表、`validateProject` 全部新错误与路径/顺序、`sortProject` 不排序、1000 效果计时）与 `tests/io/project_json_v5_test.cpp`（21 个用例：v5 文本与键序、往返、省略/未知字段、v4/v3/v2/v1→v5 迁移与丢弃 `effects`、v5 拒绝、版本、计时）；更新 `project_json_test`/`project_json_v3_test`/`project_json_v4_test`/`roundtrip_test`/`query_json_test`/`command_json_test`/`cli_test` 的 schema v5、迁移提示与 Track 文本断言。
 
+- `core`：5 个效果命令 `add_effect { trackId, kind, parameters? }`（默认参数表、按输入顺序逐项校验先名字后数值、同名后者覆盖前者、结果按 `name` 升序、追加链尾、分配 `f` ID 进 `createdIds`）、`remove_effect { effectId }`、`set_effect_enabled { effectId, enabled }`、`set_effect_param { effectId, name, value }`、`move_effect { effectId, index }`（n = 移动前个数，移除后插入到 `index`，越界 `effect index out of range 0..<n-1>`）；`CommandResult.affectedEffects`（`affectedAudioSources` 后、`createdIds` 前）；错误消息 `effect '<id>' does not exist`、`unknown effect kind '<kind>'`、`effect parameter '<name>' is not valid for <kind>`/`must be finite`/`out of range <min>..<max>`（`formatEffectNumber`）；`remove_track` 计入被删轨道效果数；`add_track` 新轨 `effects` 为空。
+
+- `io`：命令 JSON 解析 5 个效果 op（`isKnownOp` 共 47 个；`add_effect` 可选 `parameters` 数组元素 `{ name, value }`，字段缺失/类型错按既有 `requireString`/`requireBool`/`requireNumber`/`requireInt` 消息）；`QueryJson::track`/`tracks`/`get_track`/`list_tracks` 输出 `effects`（Track 已有 R-1）；查询 op 仍 10 个。
+
+- `tests`：`tests/core/effect_test.cpp` 追加 8 个用例（5 个命令默认/部分/同名覆盖/校验顺序/覆盖非法项/未知 kind·track·effect、`move_effect` 前移后移原地与越界、undo/redo、失败批次无副作用、`remove_track` 计数、`add_track` 空 `effects`）；`tests/io/command_json_test.cpp` 追加 4 个用例（`commandJsonParsesAllFortySevenOps`（保留 42 op 用例）、5 个 op 解析与执行一致、缺字段/类型错、未知 args 忽略）；`tests/io/query_json_test.cpp` 追加 2 个用例（含 0/1/2 效果的 Track 逐字符键序断言、`run` 的 `list_tracks`/`get_track`）；`tests/cli_test.cpp` 追加 3 个用例（`edit` 效果命令与 `query` `get_track`、`session` `batch`、`edit` 错误不写输出）。
+
 ## v0.8.0 - 2026-12-28
 
 ### Added

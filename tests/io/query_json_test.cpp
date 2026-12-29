@@ -599,3 +599,196 @@ TEST_CASE(queryJsonSummaryOmitsAudioSourcesCount) {
     CHECK(QueryJson::run(project, wrapQueries(R"({"op":"get_project_summary"})")) ==
           "[" + summaryText + "]");
 }
+
+namespace {
+
+Effect effectForQuery(const std::string& id, EffectKind kind, bool enabled,
+                      std::vector<EffectParameter> overrides = {}) {
+    Effect effect;
+    effect.id = id;
+    effect.kind = kind;
+    effect.enabled = enabled;
+    for (const EffectParameterSpec& spec : effectParameterSpecs(kind)) {
+        double value = spec.defaultValue;
+        for (const EffectParameter& entry : overrides) {
+            if (entry.name == spec.name) value = entry.value;
+        }
+        effect.parameters.push_back(EffectParameter{std::string(spec.name), value});
+    }
+    return effect;
+}
+
+// makeProject() plus an eq (f12) and a bypassed delay (f13) on t1 so the Track JSON shows
+// effect objects between instrument and clips.
+Project makeEffectQueryProject() {
+    Project project = makeProject();
+    project.tracks[0].effects = {
+        effectForQuery("f12", EffectKind::Eq, true, {{"lowGainDb", 3.0}, {"midQ", 0.9}}),
+        effectForQuery("f13", EffectKind::Delay, false),
+    };
+    project.nextId = 14;
+    return project;
+}
+
+}  // namespace
+
+TEST_CASE(queryJsonTracksFormatEffectsInExactKeyOrder) {
+    // No effects: the array is empty and still sits between instrument and clips.
+    {
+        const Track track;
+        CHECK(QueryJson::track(track) ==
+              R"({"id":"","name":"","channel":0,"gain":1.0,"pan":0.0,"mute":false,"solo":false,"route":"master",)"
+              R"("instrument":{"id":"builtin.synth","preset":"default"},"effects":[],"clips":[],"automation":[]})");
+        const Project project = makeProject();
+        Track withEmpty = project.tracks[0];
+        withEmpty.effects.clear();
+        const std::string text = QueryJson::track(withEmpty);
+        CHECK(text.find(R"("instrument":{"id":"builtin.synth","preset":"lead"},"effects":[],"clips":[)") !=
+              std::string::npos);
+    }
+    // One effect: keys id, kind, enabled, parameters; parameter keys name, value.
+    {
+        Track track;
+        track.id = "t1";
+        track.name = "Piano";
+        track.effects = {effectForQuery("f12", EffectKind::Eq, true,
+                                        {{"highFreqHz", 6000.0}, {"lowGainDb", 3.0}, {"midQ", 0.9}})};
+        const std::string expectedEffect =
+            R"({"id":"f12","kind":"eq","enabled":true,"parameters":[)"
+            R"({"name":"highFreqHz","value":6000.0},)"
+            R"({"name":"highGainDb","value":0.0},)"
+            R"({"name":"lowFreqHz","value":120.0},)"
+            R"({"name":"lowGainDb","value":3.0},)"
+            R"({"name":"midFreqHz","value":1000.0},)"
+            R"({"name":"midGainDb","value":0.0},)"
+            R"({"name":"midQ","value":0.9}]})";
+        CHECK(QueryJson::track(track) ==
+              R"({"id":"t1","name":"Piano","channel":0,"gain":1.0,"pan":0.0,"mute":false,"solo":false,"route":"master",)"
+              R"("instrument":{"id":"builtin.synth","preset":"default"},"effects":[)" +
+                  expectedEffect +
+                  R"(],"clips":[],"automation":[]})");
+    }
+    // Two effects keep chain order (not sorted by id or kind) and the exact compact shape.
+    {
+        const Track track = makeEffectQueryProject().tracks[0];
+        const std::string eqText =
+            R"({"id":"f12","kind":"eq","enabled":true,"parameters":[)"
+            R"({"name":"highFreqHz","value":6000.0},)"
+            R"({"name":"highGainDb","value":0.0},)"
+            R"({"name":"lowFreqHz","value":120.0},)"
+            R"({"name":"lowGainDb","value":3.0},)"
+            R"({"name":"midFreqHz","value":1000.0},)"
+            R"({"name":"midGainDb","value":0.0},)"
+            R"({"name":"midQ","value":0.9}]})";
+        const std::string delayText =
+            R"({"id":"f13","kind":"delay","enabled":false,"parameters":[)"
+            R"({"name":"delayMs","value":250.0},)"
+            R"({"name":"feedback","value":0.3},)"
+            R"({"name":"mix","value":0.5}]})";
+        const std::string text = QueryJson::track(track);
+        CHECK(text ==
+              R"({"id":"t1","name":"Piano","channel":1,"gain":0.5,"pan":-0.25,"mute":true,"solo":false,"route":"master",)"
+              R"("instrument":{"id":"builtin.synth","preset":"lead"},"effects":[)" +
+                  eqText + "," + delayText +
+                  R"(],"clips":[)"
+                  R"({"id":"c2","startTick":100,"lengthTicks":1000,)"
+                  R"("notes":[{"id":"n3","pitch":60,"velocity":100,"channel":1,"startTick":0,"durationTicks":240},)"
+                  R"({"id":"n4","pitch":64,"velocity":90,"channel":1,"startTick":240,"durationTicks":120}],)"
+                  R"("controlEvents":[)"
+                  R"({"id":"e5","tick":0,"type":"control_change","channel":1,"number":7,"value":100},)"
+                  R"({"id":"e6","tick":10,"type":"program_change","channel":1,"program":3},)"
+                  R"({"id":"e7","tick":20,"type":"pitch_bend","channel":1,"value":8192},)"
+                  R"({"id":"e8","tick":30,"type":"poly_pressure","channel":1,"number":60,"value":10},)"
+                  R"({"id":"e9","tick":40,"type":"channel_pressure","channel":1,"value":20}])"
+                  R"(,"kind":"midi","sourceId":"","sourceOffsetTicks":0,"gain":1.0,"fadeInTicks":0,"fadeOutTicks":0,"loopEnabled":false,"loopTicks":0}],)"
+                  R"("automation":[)"
+                  R"({"id":"a10","parameter":"gain","points":[{"tick":0,"value":1.0},{"tick":480,"value":0.5}]},)"
+                  R"({"id":"a11","parameter":"pan","points":[{"tick":0,"value":-0.5}]}]})");
+        // Instrument comes before effects, effects before clips.
+        const std::size_t instrumentPos = text.find(R"("instrument":)");
+        const std::size_t effectsPos = text.find(R"("effects":)");
+        const std::size_t clipsPos = text.find(R"("clips":)");
+        CHECK(instrumentPos < effectsPos);
+        CHECK(effectsPos < clipsPos);
+        // Shortest value forms match nlohmann's default dump: 6000.0, 0.0, 120.0, 0.9.
+        CHECK(eqText.find("\"value\":6000.0") != std::string::npos);
+        CHECK(eqText.find("\"value\":0.0") != std::string::npos);
+        CHECK(eqText.find("\"value\":120.0") != std::string::npos);
+    }
+    // All four kinds serialize with the expected kind string.
+    {
+        Track track;
+        track.effects = {
+            effectForQuery("f1", EffectKind::Eq, true),
+            effectForQuery("f2", EffectKind::Compressor, false),
+            effectForQuery("f3", EffectKind::Delay, true),
+            effectForQuery("f4", EffectKind::Reverb, false),
+        };
+        const std::string text = QueryJson::track(track);
+        CHECK(text.find(R"({"id":"f1","kind":"eq","enabled":true,"parameters":[)") != std::string::npos);
+        CHECK(text.find(R"({"id":"f2","kind":"compressor","enabled":false,"parameters":[)") != std::string::npos);
+        CHECK(text.find(R"({"id":"f3","kind":"delay","enabled":true,"parameters":[)") != std::string::npos);
+        CHECK(text.find(R"({"id":"f4","kind":"reverb","enabled":false,"parameters":[)") != std::string::npos);
+        // Value 0.70710678 is printed in shortest form without lying about precision.
+        const Effect eq = effectForQuery("f1", EffectKind::Eq, true);
+        CHECK(text.find(R"({"name":"midQ","value":0.70710678})") != std::string::npos);
+        CHECK(eq.parameters.back().value == 0.70710678);
+    }
+}
+
+TEST_CASE(queryJsonRunListTracksAndGetTrackIncludeEffects) {
+    const Project project = makeEffectQueryProject();
+    const Project snapshot = project;
+    const std::string trackText = QueryJson::track(project.tracks[0]);
+    CHECK(trackText ==
+          R"({"id":"t1","name":"Piano","channel":1,"gain":0.5,"pan":-0.25,"mute":true,"solo":false,"route":"master",)"
+          R"("instrument":{"id":"builtin.synth","preset":"lead"},"effects":[)"
+          R"({"id":"f12","kind":"eq","enabled":true,"parameters":[)"
+          R"({"name":"highFreqHz","value":6000.0},)"
+          R"({"name":"highGainDb","value":0.0},)"
+          R"({"name":"lowFreqHz","value":120.0},)"
+          R"({"name":"lowGainDb","value":3.0},)"
+          R"({"name":"midFreqHz","value":1000.0},)"
+          R"({"name":"midGainDb","value":0.0},)"
+          R"({"name":"midQ","value":0.9}]},)"
+          R"({"id":"f13","kind":"delay","enabled":false,"parameters":[)"
+          R"({"name":"delayMs","value":250.0},)"
+          R"({"name":"feedback","value":0.3},)"
+          R"({"name":"mix","value":0.5}]}],)"
+          R"("clips":[)"
+          R"({"id":"c2","startTick":100,"lengthTicks":1000,)"
+          R"("notes":[{"id":"n3","pitch":60,"velocity":100,"channel":1,"startTick":0,"durationTicks":240},)"
+          R"({"id":"n4","pitch":64,"velocity":90,"channel":1,"startTick":240,"durationTicks":120}],)"
+          R"("controlEvents":[)"
+          R"({"id":"e5","tick":0,"type":"control_change","channel":1,"number":7,"value":100},)"
+          R"({"id":"e6","tick":10,"type":"program_change","channel":1,"program":3},)"
+          R"({"id":"e7","tick":20,"type":"pitch_bend","channel":1,"value":8192},)"
+          R"({"id":"e8","tick":30,"type":"poly_pressure","channel":1,"number":60,"value":10},)"
+          R"({"id":"e9","tick":40,"type":"channel_pressure","channel":1,"value":20}])"
+          R"(,"kind":"midi","sourceId":"","sourceOffsetTicks":0,"gain":1.0,"fadeInTicks":0,"fadeOutTicks":0,"loopEnabled":false,"loopTicks":0}],)"
+          R"("automation":[)"
+          R"({"id":"a10","parameter":"gain","points":[{"tick":0,"value":1.0},{"tick":480,"value":0.5}]},)"
+          R"({"id":"a11","parameter":"pan","points":[{"tick":0,"value":-0.5}]}]})");
+    CHECK(QueryJson::tracks(project.tracks) == "[" + trackText + "]");
+    CHECK(QueryJson::run(project, wrapQueries(R"({"op":"get_track","args":{"trackId":"t1"}})")) ==
+          "[" + trackText + "]");
+    CHECK(QueryJson::run(project, wrapQueries(R"({"op":"list_tracks"})")) ==
+          "[" + QueryJson::tracks(project.tracks) + "]");
+    // Summary and showLine carry no effect counts.
+    const ProjectSummary summary = summarizeProject(project);
+    CHECK(QueryJson::showLine(summary) == "ppq=960 tracks=1 clips=1 notes=2 controlEvents=5");
+    CHECK(QueryJson::summary(summary) ==
+          R"({"ppq":960,"tracks":1,"clips":1,"notes":2,"controlEvents":5})");
+    CHECK(QueryJson::run(project, wrapQueries(R"({"op":"get_project_summary"})")) ==
+          R"([{"ppq":960,"tracks":1,"clips":1,"notes":2,"controlEvents":5}])");
+    CHECK(project == snapshot);
+
+    // makeMultiProject() has no effects: each Track still prints an empty effects array.
+    const Project multi = makeMultiProject();
+    const std::string multiText = QueryJson::tracks(multi.tracks);
+    CHECK(multiText.find(R"("instrument":{"id":"builtin.synth","preset":"lead"},"effects":[],"clips":[)") !=
+          std::string::npos);
+    CHECK(multiText.find(R"("instrument":{"id":"builtin.drum","preset":"kit"},"effects":[],"clips":[)") !=
+          std::string::npos);
+    CHECK(multiText.find("f1") == std::string::npos);
+}

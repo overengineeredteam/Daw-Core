@@ -19,6 +19,8 @@
 
 - `tests`：`tests/allocation_hook.hpp` 把 `tests/engine/click_track_test.cpp` 的全局分配计数钩子（`daw::test::gAllocations`/`gCountAllocations`）共享给其它测试文件（`click_track_test.cpp` 既有断言未改）；新增 `tests/engine/renderer_effects_test.cpp`（16 个用例：链顺序与反序、`enabled == false` 跳过且状态不变、post-fader 位置（gain/automation/CC7 影响压缩器、muted 轨道输出 0、不影响其它轨、master 无效果）、四种效果经 Renderer 生效、`locate(0)`/`locate(f)` 复位、block size 32/64/512 一致与两次渲染一致、无效果工程逐字节一致与 `totalFrames` 不变、`prepare` 校验逐条消息/顺序与失败保留旧状态、零分配断言（自检 + `renderBlock`/`locate` 计数不增）、`PlaybackSession` 流式=离线含效果、循环回绕复位、`updateSnapshot` 切换后复位与 `liveRenderProgramCount()` 无泄漏）。
 
+- `tests`：独立黑盒验收套件 `tests/acceptance/acceptance_test.cpp` 更新到 v0.9.0：既有夹具与断言按 FR-4 第 8 条更新（`kCanonicalV2`/`kEmptyV2`/`kMigrationV3`/`kBaseV2`/`kMarkersV3` 与 `v2Project`/`v2Track`/`v4AudioProject` 改 v5、Track 在 `instrument` 后总是写 `"effects": [],`、`value("version", -1), 4` 改 5、文本断言改 `"version": 5,"`、迁移提示 `to version 5`、未知版本 5→6 含 `testV07UnsupportedVersion6`、Track 键列表 12 项与 `tr->size()` 12U、9-op 输出 2 处 Track 加 `"effects":[]`），新增 5 个 v0.9.0 用例（`edit` 效果命令与链顺序/默认参数/摘要、效果命令错误 15 条 schema 错误与越界/未知 kind 等、`get_track`/`list_tracks` 逐字符输出 `effects`、v4→v5 迁移提示与 stray `effects` 丢弃、含 `delay`/`eq` 的 `render` 与干声不同且为平移/`enabled:false` 等于干声/链顺序不同/`frames=` 不变）；运行 `checks=3076 failures=0`。
+
 ## v0.8.0 - 2026-12-28
 
 ### Added

@@ -83,7 +83,7 @@ std::string v4Doc(
     const std::string& sourcesField = "",
     const std::string& tracks = "[]",
     const std::string& nextId = "20") {
-    return "{\"format\":\"daw.project\",\"version\":4,\"ppq\":960,\"nextId\":" + nextId + "," +
+    return "{\"format\":\"daw.project\",\"version\":5,\"ppq\":960,\"nextId\":" + nextId + "," +
            "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}]," +
            "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}]," +
            markerField + sourcesField + "\"tracks\":" + tracks + "}";
@@ -106,16 +106,16 @@ std::string clipJson(const std::string& tail) {
 // ---- v4 structure and round trips ----
 
 TEST_CASE(projectV4VersionConstantsMatch) {
-    CHECK(kProjectVersion == 4);
-    CHECK(ProjectJson::kVersion == 4);
+    CHECK(kProjectVersion == 5);
+    CHECK(ProjectJson::kVersion == 5);
     CHECK(LoadResult{}.sourceVersion == ProjectJson::kVersion);
-    CHECK(LoadResult{}.sourceVersion == 4);
+    CHECK(LoadResult{}.sourceVersion == 5);
 }
 
 TEST_CASE(projectV4TopLevelOrderAndAudioSourcesText) {
     Project project = baseProject();
     const std::string emptyText = ProjectJson::serialize(project);
-    CHECK(emptyText.find("\"version\": 4,") != std::string::npos);
+    CHECK(emptyText.find("\"version\": 5,") != std::string::npos);
     CHECK(emptyText.find("\"keySignatures\": [\n  ],\n"
                          "  \"markers\": [\n  ],\n"
                          "  \"audioSources\": [\n  ],\n"
@@ -223,7 +223,8 @@ TEST_CASE(projectV4RoundTripsZeroOneTwoSources) {
         CHECK(loaded.project == project);
         CHECK(loaded.project.audioSources.size() == static_cast<std::size_t>(sourceCount));
         CHECK(ProjectJson::serialize(loaded.project) == text);
-        CHECK(text.find("\"version\": 4,") != std::string::npos);
+        CHECK(text.find("\"version\": 5,") != std::string::npos);
+        CHECK(text.find("\"effects\": [],") != std::string::npos);
         CHECK(text.find("sourceVersion") == std::string::npos);
     }
 }
@@ -260,7 +261,7 @@ TEST_CASE(projectV4AcceptsOmittedAudioSourcesAndClipFields) {
     const std::string json = v4Doc("", "",
                                    "[" + trackJson("[" + clipJson("") + "]") + "]");
     const LoadResult loaded = ProjectJson::read(json);
-    CHECK(loaded.sourceVersion == 4);
+    CHECK(loaded.sourceVersion == 5);
     CHECK(loaded.project.audioSources.empty());
     CHECK(loaded.project.tracks[0].clips[0].kind == ClipKind::Midi);
     CHECK(loaded.project.tracks[0].clips[0].sourceId.empty());
@@ -325,10 +326,11 @@ TEST_CASE(projectV3InputMigratesToV4) {
     CHECK(!clip.loopEnabled);
     CHECK(clip.loopTicks == 0);
     const std::string text = ProjectJson::serialize(loaded.project);
-    CHECK(text.find("\"version\": 4,") != std::string::npos);
+    CHECK(text.find("\"version\": 5,") != std::string::npos);
+    CHECK(text.find("\"effects\": [],") != std::string::npos);
     CHECK(text.find("\"audioSources\": [\n  ],\n") != std::string::npos);
     CHECK(text.find("\"kind\": \"midi\",\n") != std::string::npos);
-    CHECK(ProjectJson::read(text).sourceVersion == 4);
+    CHECK(ProjectJson::read(text).sourceVersion == 5);
 }
 
 TEST_CASE(projectV2InputMigratesToV4) {
@@ -345,7 +347,8 @@ TEST_CASE(projectV2InputMigratesToV4) {
     CHECK(loaded.project.audioSources.empty());
     CHECK(loaded.project.nextId == 3U);
     const std::string text = ProjectJson::serialize(loaded.project);
-    CHECK(text.find("\"version\": 4,") != std::string::npos);
+    CHECK(text.find("\"version\": 5,") != std::string::npos);
+    CHECK(text.find("\"effects\": [],") != std::string::npos);
     CHECK(text.find("\"audioSources\": [\n  ],\n") != std::string::npos);
 }
 
@@ -365,7 +368,8 @@ TEST_CASE(projectV1InputMigratesToV4) {
     CHECK(loaded.project.tracks[0].clips[0].kind == ClipKind::Midi);
     CHECK(loaded.project.audioSources.empty());
     const std::string text = ProjectJson::serialize(loaded.project);
-    CHECK(text.find("\"version\": 4,") != std::string::npos);
+    CHECK(text.find("\"version\": 5,") != std::string::npos);
+    CHECK(text.find("\"effects\": [],") != std::string::npos);
     CHECK(text.find("\"audioSources\": [\n  ],\n") != std::string::npos);
 }
 
@@ -374,10 +378,10 @@ TEST_CASE(projectV4RejectsUnsupportedVersions) {
                     "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
                     "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],"
                     "\"tracks\":[]}") == "Project JSON: unsupported version 0");
-    CHECK(loadError("{\"format\":\"daw.project\",\"version\":5,\"ppq\":960,\"nextId\":1,"
+    CHECK(loadError("{\"format\":\"daw.project\",\"version\":6,\"ppq\":960,\"nextId\":1,"
                     "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
                     "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],"
-                    "\"tracks\":[]}") == "Project JSON: unsupported version 5");
+                    "\"tracks\":[]}") == "Project JSON: unsupported version 6");
     CHECK(loadError("{\"format\":\"daw.project\",\"version\":\"4\",\"ppq\":960,\"nextId\":1,"
                     "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
                     "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],"
@@ -613,6 +617,7 @@ TEST_CASE(projectV4ThousandClipSerializePerformance) {
     const auto end = std::chrono::steady_clock::now();
     const double serializeMs = std::chrono::duration<double, std::milli>(end - start).count();
     std::cout << "project_json v4 perf (1000 clips): serialize=" << serializeMs << "ms\n";
-    CHECK(text.find("\"version\": 4,") != std::string::npos);
+    CHECK(text.find("\"version\": 5,") != std::string::npos);
+    CHECK(text.find("\"effects\": [],") != std::string::npos);
     CHECK(serializeMs < 100.0);
 }

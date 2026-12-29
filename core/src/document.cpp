@@ -1,6 +1,7 @@
 #include "daw/core/document.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <set>
 #include <stdexcept>
@@ -174,6 +175,10 @@ private:
                 base + "/instrument/preset");
         }
 
+        for (std::size_t ei = 0; ei < track.effects.size(); ++ei) {
+            checkEffect(track.effects[ei], base + "/effects/" + std::to_string(ei));
+        }
+
         for (std::size_t ci = 0; ci < track.clips.size(); ++ci) {
             const std::string clipBase = base + "/clips/" + std::to_string(ci);
             const Clip& clip = track.clips[ci];
@@ -190,6 +195,62 @@ private:
                 add("automation must be sorted by parameter", laneBase);
             }
             checkAutomationLane(lane, laneBase);
+        }
+    }
+
+    // Canonical check order (docs/data-models.md 15.1): ID, per-parameter name then value,
+    // duplicate/unsorted names, missing names in table order. The first error wins on load.
+    void checkEffect(const Effect& effect, const std::string& base) {
+        checkId(effect.id, IdKind::Effect, base + "/id");
+        const auto& specs = effectParameterSpecs(effect.kind);
+        const auto findSpec = [&](std::string_view name) -> const EffectParameterSpec* {
+            for (const EffectParameterSpec& spec : specs) {
+                if (spec.name == name) return &spec;
+            }
+            return nullptr;
+        };
+        for (std::size_t pi = 0; pi < effect.parameters.size(); ++pi) {
+            const EffectParameter& parameter = effect.parameters[pi];
+            const std::string parameterBase = base + "/parameters/" + std::to_string(pi);
+            const EffectParameterSpec* spec = findSpec(parameter.name);
+            if (spec == nullptr) {
+                add("effect parameter '" + parameter.name + "' is not valid for " +
+                        std::string(effectKindName(effect.kind)),
+                    parameterBase + "/name");
+                continue;
+            }
+            if (!std::isfinite(parameter.value)) {
+                add("effect parameter '" + parameter.name + "' must be finite",
+                    parameterBase + "/value");
+            } else if (parameter.value < spec->minValue || parameter.value > spec->maxValue) {
+                add("effect parameter '" + parameter.name + "' out of range " +
+                        formatEffectNumber(spec->minValue) + ".." +
+                        formatEffectNumber(spec->maxValue),
+                    parameterBase + "/value");
+            }
+        }
+        for (std::size_t pi = 1; pi < effect.parameters.size(); ++pi) {
+            const std::string parameterBase = base + "/parameters/" + std::to_string(pi);
+            const std::string& name = effect.parameters[pi].name;
+            const std::string& previous = effect.parameters[pi - 1].name;
+            if (name == previous) {
+                add("effect parameter '" + name + "' is duplicated", parameterBase);
+            } else if (name < previous) {
+                add("effect parameters must be sorted by name", parameterBase);
+            }
+        }
+        for (const EffectParameterSpec& spec : specs) {
+            bool present = false;
+            for (const EffectParameter& parameter : effect.parameters) {
+                if (parameter.name == spec.name) {
+                    present = true;
+                    break;
+                }
+            }
+            if (!present) {
+                add("effect parameter '" + std::string(spec.name) + "' is missing",
+                    base + "/parameters");
+            }
         }
     }
 
@@ -399,6 +460,76 @@ std::optional<ClipKind> parseClipKind(std::string_view kind) {
 
 int controlEventTypeOrder(ControlEventType type) {
     return static_cast<int>(type);
+}
+
+std::string_view effectKindName(EffectKind kind) {
+    switch (kind) {
+        case EffectKind::Eq:
+            return "eq";
+        case EffectKind::Compressor:
+            return "compressor";
+        case EffectKind::Delay:
+            return "delay";
+        case EffectKind::Reverb:
+            return "reverb";
+    }
+    return "unknown";
+}
+
+std::optional<EffectKind> parseEffectKind(std::string_view kind) {
+    if (kind == "eq") return EffectKind::Eq;
+    if (kind == "compressor") return EffectKind::Compressor;
+    if (kind == "delay") return EffectKind::Delay;
+    if (kind == "reverb") return EffectKind::Reverb;
+    return std::nullopt;
+}
+
+const std::vector<EffectParameterSpec>& effectParameterSpecs(EffectKind kind) {
+    // Tables must stay sorted by name: validation and JSON text both rely on this order.
+    static const std::vector<EffectParameterSpec> kEq = {
+        {"highFreqHz", 6000.0, 1000.0, 16000.0},
+        {"highGainDb", 0.0, -18.0, 18.0},
+        {"lowFreqHz", 120.0, 20.0, 2000.0},
+        {"lowGainDb", 0.0, -18.0, 18.0},
+        {"midFreqHz", 1000.0, 100.0, 10000.0},
+        {"midGainDb", 0.0, -18.0, 18.0},
+        {"midQ", 0.70710678, 0.1, 10.0},
+    };
+    static const std::vector<EffectParameterSpec> kCompressor = {
+        {"attackMs", 10.0, 0.1, 1000.0},
+        {"makeupGainDb", 0.0, 0.0, 24.0},
+        {"ratio", 4.0, 1.0, 20.0},
+        {"releaseMs", 100.0, 1.0, 5000.0},
+        {"thresholdDb", -18.0, -60.0, 0.0},
+    };
+    static const std::vector<EffectParameterSpec> kDelay = {
+        {"delayMs", 250.0, 1.0, 2000.0},
+        {"feedback", 0.3, 0.0, 0.95},
+        {"mix", 0.5, 0.0, 1.0},
+    };
+    static const std::vector<EffectParameterSpec> kReverb = {
+        {"damping", 0.2, 0.0, 0.9},
+        {"mix", 0.33, 0.0, 1.0},
+        {"roomSize", 0.5, 0.0, 0.98},
+        {"width", 1.0, 0.0, 1.0},
+    };
+    switch (kind) {
+        case EffectKind::Eq:
+            return kEq;
+        case EffectKind::Compressor:
+            return kCompressor;
+        case EffectKind::Delay:
+            return kDelay;
+        case EffectKind::Reverb:
+            return kReverb;
+    }
+    return kEq;
+}
+
+std::string formatEffectNumber(double value) {
+    char buffer[64];
+    const auto result = std::to_chars(buffer, buffer + sizeof buffer, value);
+    return std::string(buffer, result.ptr);
 }
 
 bool noteLess(const Note& left, const Note& right) {

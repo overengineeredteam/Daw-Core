@@ -30,6 +30,7 @@ enum class IdKind : char {
     AutomationLane = 'a',
     Marker = 'm',
     AudioSource = 's',
+    Effect = 'f',
 };
 
 enum class ClipKind { Midi, Audio };
@@ -158,6 +159,35 @@ struct AutomationLane {
     bool operator==(const AutomationLane&) const = default;
 };
 
+// Built-in track insert effect (docs/data-models.md 15.1).
+enum class EffectKind { Eq, Compressor, Delay, Reverb };
+
+struct EffectParameter {
+    std::string name;
+    double value = 0.0;
+
+    bool operator==(const EffectParameter&) const = default;
+};
+
+// One entry of a Track's ordered insert chain: effects are processed in array order, so
+// the vector order is semantic and is never sorted by sortProject.
+struct Effect {
+    std::string id;
+    EffectKind kind = EffectKind::Eq;
+    bool enabled = true;
+    std::vector<EffectParameter> parameters;
+
+    bool operator==(const Effect&) const = default;
+};
+
+// Fixed parameter table for one EffectKind, sorted by name (docs/data-models.md 15.2).
+struct EffectParameterSpec {
+    std::string_view name;
+    double defaultValue;
+    double minValue;
+    double maxValue;
+};
+
 struct Track {
     static constexpr const char* kRouteMaster = "master";
 
@@ -172,6 +202,10 @@ struct Track {
     Instrument instrument;
     std::vector<Clip> clips;
     std::vector<AutomationLane> automation;
+    // Appended last with a default so existing aggregate initialization stays valid;
+    // the array order is the insert-chain order (docs/data-models.md 15.1).
+    // The explicit `= {}` keeps GCC -Wmissing-field-initializers quiet for 11-field Track{...}.
+    std::vector<Effect> effects = {};
 
     bool operator==(const Track&) const = default;
 };
@@ -196,6 +230,12 @@ std::string_view clipKindName(ClipKind kind);
 std::optional<ClipKind> parseClipKind(std::string_view kind);
 std::optional<ControlEventType> parseControlEventType(std::string_view type);
 int controlEventTypeOrder(ControlEventType type);
+std::string_view effectKindName(EffectKind kind);
+std::optional<EffectKind> parseEffectKind(std::string_view kind);
+const std::vector<EffectParameterSpec>& effectParameterSpecs(EffectKind kind);
+// Shortest round-trip decimal text for range messages (e.g. "-18", "0.95", "0.70710678").
+// core cannot depend on nlohmann, whose dump() would also print "-18.0".
+std::string formatEffectNumber(double value);
 
 // Canonical ordering (docs/data-models.md 8.2). Used on import, migration, validation and export.
 bool noteLess(const Note& left, const Note& right);

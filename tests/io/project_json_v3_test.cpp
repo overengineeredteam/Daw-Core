@@ -22,7 +22,7 @@ std::string v3Doc(
     const std::string& markersField,
     const std::string& nextId = "20",
     const std::string& tracks = "[]") {
-    return "{\"format\":\"daw.project\",\"version\":4,\"ppq\":960,\"nextId\":" + nextId + "," +
+    return "{\"format\":\"daw.project\",\"version\":5,\"ppq\":960,\"nextId\":" + nextId + "," +
            kTimeline + markersField + "\"tracks\":" + tracks + "}";
 }
 
@@ -55,8 +55,8 @@ Project baseProject() {
 // ---- v3 structure and round trips ----
 
 TEST_CASE(projectV3VersionConstantsMatch) {
-    CHECK(ProjectJson::kVersion == 4);
-    CHECK(kProjectVersion == 4);
+    CHECK(ProjectJson::kVersion == 5);
+    CHECK(kProjectVersion == 5);
     CHECK(ProjectJson::kVersion == kProjectVersion);
     CHECK(LoadResult{}.sourceVersion == ProjectJson::kVersion);
 }
@@ -64,7 +64,7 @@ TEST_CASE(projectV3VersionConstantsMatch) {
 TEST_CASE(projectV3RoundTripsWithoutMarkers) {
     const Project project = baseProject();
     const std::string text = ProjectJson::serialize(project);
-    CHECK(text.find("\"version\": 4,") != std::string::npos);
+    CHECK(text.find("\"version\": 5,") != std::string::npos);
     CHECK(text.find("\"keySignatures\": [\n  ],\n  \"markers\": [\n  ],\n"
                     "  \"audioSources\": [\n  ],\n  \"tracks\": []\n}") !=
           std::string::npos);
@@ -83,7 +83,7 @@ TEST_CASE(projectV3RoundTripsMarkersAtDifferentTicks) {
     const std::string text = ProjectJson::serialize(project);
 
     const auto pos = [&](const std::string& needle) { return text.find(needle); };
-    CHECK(pos("\"version\": 4,") != std::string::npos);
+    CHECK(pos("\"version\": 5,") != std::string::npos);
     CHECK(pos("\"keySignatures\"") < pos("\"markers\""));
     CHECK(pos("\"markers\"") < pos("\"audioSources\""));
     CHECK(pos("\"audioSources\"") < pos("\"tracks\""));
@@ -139,7 +139,7 @@ TEST_CASE(projectV3WritesDataModelExampleText) {
                     "  ],\n"
                     "  \"tracks\": []\n"
                     "}") != std::string::npos);
-    CHECK(text.find("\"version\": 4,") != std::string::npos);
+    CHECK(text.find("\"version\": 5,") != std::string::npos);
 }
 
 TEST_CASE(projectV3EscapesMarkerName) {
@@ -157,7 +157,7 @@ TEST_CASE(projectV3EscapesMarkerName) {
 
 TEST_CASE(projectV3AcceptsOmittedMarkersAndUnknownFields) {
     const std::string json =
-        "{\"format\":\"daw.project\",\"version\":4,\"ppq\":960,\"nextId\":3,"
+        "{\"format\":\"daw.project\",\"version\":5,\"ppq\":960,\"nextId\":3,"
         "\"extra\":123," +
         kTimeline +
         "\"tracks\":[]}";
@@ -252,6 +252,7 @@ TEST_CASE(projectV3ReportsTrackErrorsBeforeMarkerErrors) {
         "{\"id\":\"t1\",\"name\":\"T\",\"channel\":0,\"gain\":1.0,\"pan\":0.0,"
         "\"mute\":false,\"solo\":false,\"route\":\"master\","
         "\"instrument\":{\"id\":\"builtin.synth\",\"preset\":\"default\"},"
+        "\"effects\":[],"
         "\"clips\":[],\"automation\":[]}";
     // Parse order is tracks then markers, so a bad track is reported even when markers are
     // also bad. (Validation runs after everything is parsed, so a track validation error
@@ -280,7 +281,7 @@ TEST_CASE(projectV2InputIsAcceptedAndReserializedAsV3) {
     CHECK(loaded.sourceVersion == 2);
     CHECK(loaded.project.markers.empty());
     const std::string text = ProjectJson::serialize(loaded.project);
-    CHECK(text.find("\"version\": 4,") != std::string::npos);
+    CHECK(text.find("\"version\": 5,") != std::string::npos);
     CHECK(text.find("\"markers\": [\n  ],\n") != std::string::npos);
     CHECK(text.find("\"audioSources\": [\n  ],\n") != std::string::npos);
     CHECK(text.find("\"sourceVersion\"") == std::string::npos);
@@ -295,7 +296,7 @@ TEST_CASE(projectV2InputWithMarkersDiscardsMarkers) {
     CHECK(loaded.project.markers.empty());
     CHECK(loaded.project.nextId == 20U);
     const std::string text = ProjectJson::serialize(loaded.project);
-    CHECK(text.find("\"version\": 4,") != std::string::npos);
+    CHECK(text.find("\"version\": 5,") != std::string::npos);
     CHECK(text.find("\"markers\": [\n  ],\n") != std::string::npos);
     CHECK(text.find("\"audioSources\": [\n  ],\n") != std::string::npos);
 }
@@ -326,7 +327,7 @@ TEST_CASE(projectV1InputMigratesAndSerializesAsV3) {
     CHECK(loaded.project.tracks[1].clips[0].notes[0].id == "n6");
 
     const std::string text = ProjectJson::serialize(loaded.project);
-    CHECK(text.find("\"version\": 4,") != std::string::npos);
+    CHECK(text.find("\"version\": 5,") != std::string::npos);
     CHECK(text.find("\"markers\": [\n  ],\n") != std::string::npos);
     CHECK(text.find("\"audioSources\": [\n  ],\n") != std::string::npos);
     const LoadResult reloaded = ProjectJson::read(text);
@@ -339,10 +340,10 @@ TEST_CASE(projectRejectsUnsupportedAndMalformedVersions) {
                     "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
                     "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}") ==
           "Project JSON: unsupported version 0");
-    CHECK(loadError("{\"format\":\"daw.project\",\"version\":5,\"ppq\":960,\"nextId\":1,"
+    CHECK(loadError("{\"format\":\"daw.project\",\"version\":6,\"ppq\":960,\"nextId\":1,"
                     "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
                     "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}") ==
-          "Project JSON: unsupported version 5");
+          "Project JSON: unsupported version 6");
     CHECK(loadError("{\"format\":\"daw.project\",\"version\":\"3\",\"ppq\":960,\"nextId\":1,"
                     "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
                     "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}") ==
@@ -390,7 +391,7 @@ TEST_CASE(markerThousandValidateAndSerializePerformance) {
               << "ms serialize=" << serializeMs << "ms\n";
 
     CHECK(issues.empty());
-    CHECK(text.find("\"version\": 4,") != std::string::npos);
+    CHECK(text.find("\"version\": 5,") != std::string::npos);
     constexpr double kGenerousLimitMs = 100.0;
     CHECK(validateMs < kGenerousLimitMs);
     CHECK(serializeMs < kGenerousLimitMs);

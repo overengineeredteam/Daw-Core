@@ -4,6 +4,7 @@ add_executable(daw_tests
     core/audio_clip_test.cpp
     core/commands_b_test.cpp
     core/document_test.cpp
+    core/effect_test.cpp
     core/editing_commands_test.cpp
     core/editor_test.cpp
     core/marker_test.cpp
@@ -26,6 +27,7 @@ add_executable(daw_tests
     io/project_json_test.cpp
     io/project_json_v3_test.cpp
     io/project_json_v4_test.cpp
+    io/project_json_v5_test.cpp
     io/command_json_test.cpp
     io/query_json_test.cpp
     io/roundtrip_test.cpp

@@ -92,6 +92,26 @@ ordered_json clipJson(const core::Clip& clip) {
     return json;
 }
 
+ordered_json effectParameterJson(const core::EffectParameter& parameter) {
+    ordered_json json = ordered_json::object();
+    json["name"] = parameter.name;
+    json["value"] = parameter.value;
+    return json;
+}
+
+ordered_json effectJson(const core::Effect& effect) {
+    ordered_json json = ordered_json::object();
+    json["id"] = effect.id;
+    json["kind"] = core::effectKindName(effect.kind);
+    json["enabled"] = effect.enabled;
+    ordered_json parameters = ordered_json::array();
+    for (const core::EffectParameter& parameter : effect.parameters) {
+        parameters.push_back(effectParameterJson(parameter));
+    }
+    json["parameters"] = std::move(parameters);
+    return json;
+}
+
 ordered_json trackJson(const core::Track& track) {
     ordered_json json = ordered_json::object();
     json["id"] = track.id;
@@ -106,6 +126,9 @@ ordered_json trackJson(const core::Track& track) {
     instrument["id"] = track.instrument.id;
     instrument["preset"] = track.instrument.preset;
     json["instrument"] = std::move(instrument);
+    ordered_json effects = ordered_json::array();
+    for (const core::Effect& effect : track.effects) effects.push_back(effectJson(effect));
+    json["effects"] = std::move(effects);
     ordered_json clips = ordered_json::array();
     for (const core::Clip& clip : track.clips) clips.push_back(clipJson(clip));
     json["clips"] = std::move(clips);

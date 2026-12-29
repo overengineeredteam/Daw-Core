@@ -119,7 +119,7 @@ TEST_CASE(queryJsonRoundTripsThroughTracker) {
     const std::string text = QueryJson::track(*findTrack(project, "t1"));
     CHECK(text ==
           R"({"id":"t1","name":"Piano","channel":1,"gain":0.5,"pan":-0.25,"mute":true,"solo":false,"route":"master",)"
-          R"("instrument":{"id":"builtin.synth","preset":"lead"},)"
+          R"("instrument":{"id":"builtin.synth","preset":"lead"},"effects":[],)"
           R"("clips":[{"id":"c2","startTick":100,"lengthTicks":1000,)"
           R"("notes":[{"id":"n3","pitch":60,"velocity":100,"channel":1,"startTick":0,"durationTicks":240},)"
           R"({"id":"n4","pitch":64,"velocity":90,"channel":1,"startTick":240,"durationTicks":120}],)"
@@ -165,7 +165,7 @@ TEST_CASE(queryJsonEmptyContainers) {
     const Track track;
     CHECK(QueryJson::track(track) ==
           R"({"id":"","name":"","channel":0,"gain":1.0,"pan":0.0,"mute":false,"solo":false,"route":"master",)"
-          R"("instrument":{"id":"builtin.synth","preset":"default"},"clips":[],"automation":[]})");
+          R"("instrument":{"id":"builtin.synth","preset":"default"},"effects":[],"clips":[],"automation":[]})");
 }
 
 TEST_CASE(queryJsonSummaryFormatsCountsInFixedKeyOrder) {
@@ -189,7 +189,7 @@ TEST_CASE(queryJsonTracksFormatsTrackArrayInProjectOrder) {
           QueryJson::track(tracks[0]) + "," + QueryJson::track(tracks[1]) + "]");
     CHECK(QueryJson::tracks(tracks) ==
           R"([{"id":"t1","name":"Piano","channel":1,"gain":0.5,"pan":-0.25,"mute":true,"solo":false,"route":"master",)"
-          R"("instrument":{"id":"builtin.synth","preset":"lead"},"clips":[{"id":"c2","startTick":100,"lengthTicks":1000,)"
+          R"("instrument":{"id":"builtin.synth","preset":"lead"},"effects":[],"clips":[{"id":"c2","startTick":100,"lengthTicks":1000,)"
           R"("notes":[{"id":"n3","pitch":60,"velocity":100,"channel":1,"startTick":0,"durationTicks":240},)"
           R"({"id":"n4","pitch":64,"velocity":90,"channel":1,"startTick":240,"durationTicks":120}],)"
           R"("controlEvents":[)"
@@ -202,7 +202,7 @@ TEST_CASE(queryJsonTracksFormatsTrackArrayInProjectOrder) {
           R"("automation":[{"id":"a10","parameter":"gain","points":[{"tick":0,"value":1.0},{"tick":480,"value":0.5}]},)"
           R"({"id":"a11","parameter":"pan","points":[{"tick":0,"value":-0.5}]}]},)"
           R"({"id":"t0","name":"Drums","channel":9,"gain":0.75,"pan":0.5,"mute":false,"solo":true,"route":"master",)"
-          R"("instrument":{"id":"builtin.drum","preset":"kit"},"clips":[)"
+          R"("instrument":{"id":"builtin.drum","preset":"kit"},"effects":[],"clips":[)"
           R"({"id":"c1","startTick":960,"lengthTicks":240,"notes":[],"controlEvents":[])"
           R"(,"kind":"midi","sourceId":"","sourceOffsetTicks":0,"gain":1.0,"fadeInTicks":0,"fadeOutTicks":0,"loopEnabled":false,"loopTicks":0},)"
           R"({"id":"c0","startTick":0,"lengthTicks":480,)"

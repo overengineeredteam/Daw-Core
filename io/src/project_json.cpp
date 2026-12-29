@@ -228,6 +228,25 @@ void writeAutomationLane(std::ostringstream& out, const core::AutomationLane& la
     out << "        }";
 }
 
+void writeEffect(std::ostringstream& out, const core::Effect& effect) {
+    out << "        {\n";
+    out << "          \"id\": " << quoteString(effect.id) << ",\n";
+    out << "          \"kind\": " << quoteString(core::effectKindName(effect.kind)) << ",\n";
+    out << "          \"enabled\": " << (effect.enabled ? "true" : "false") << ",\n";
+    if (effect.parameters.empty()) {
+        out << "          \"parameters\": []\n";
+    } else {
+        out << "          \"parameters\": [";
+        for (std::size_t pi = 0; pi < effect.parameters.size(); ++pi) {
+            out << (pi == 0 ? "\n" : ",\n")
+                << "            { \"name\": " << quoteString(effect.parameters[pi].name)
+                << ", \"value\": " << formatNumber(effect.parameters[pi].value) << " }";
+        }
+        out << "\n          ]\n";
+    }
+    out << "        }";
+}
+
 void writeTrack(std::ostringstream& out, const core::Track& track) {
     out << "    {\n";
     out << "      \"id\": " << quoteString(track.id) << ",\n";
@@ -240,6 +259,17 @@ void writeTrack(std::ostringstream& out, const core::Track& track) {
     out << "      \"route\": " << quoteString(track.route) << ",\n";
     out << "      \"instrument\": { \"id\": " << quoteString(track.instrument.id)
         << ", \"preset\": " << quoteString(track.instrument.preset) << " },\n";
+    // Always written, in chain order (never sorted): the array order is the insert order.
+    if (track.effects.empty()) {
+        out << "      \"effects\": [],\n";
+    } else {
+        out << "      \"effects\": [";
+        for (std::size_t ei = 0; ei < track.effects.size(); ++ei) {
+            out << (ei == 0 ? "\n" : ",\n");
+            writeEffect(out, track.effects[ei]);
+        }
+        out << "\n      ],\n";
+    }
     if (track.clips.empty()) {
         out << "      \"clips\": [],\n";
     } else {
@@ -518,7 +548,32 @@ core::AutomationLane parseV2AutomationLane(const ordered_json& json, const std::
     return lane;
 }
 
-core::Track parseV2Track(const ordered_json& json, const std::string& context, bool v4Fields) {
+// v5 only (docs/data-models.md 15.4): the field set is fixed, unknown fields are ignored and
+// ID/parameter-set rules are left to the single validateProject call after parsing.
+core::Effect parseV5Effect(const ordered_json& json, const std::string& context) {
+    if (!json.is_object()) fail(context + " must be an object");
+    core::Effect effect;
+    effect.id = requireString(json, "id", context);
+    const std::string kind = requireString(json, "kind", context);
+    const auto parsedKind = core::parseEffectKind(kind);
+    if (!parsedKind) fail(context + ".kind is not a known effect kind: " + kind);
+    effect.kind = *parsedKind;
+    effect.enabled = requireBool(json, "enabled", context);
+    const auto& parameters = requireArray(json, "parameters", context);
+    for (std::size_t pi = 0; pi < parameters.size(); ++pi) {
+        const std::string parameterContext = context + ".parameters[" + std::to_string(pi) + "]";
+        const auto& item = parameters[pi];
+        if (!item.is_object()) fail(parameterContext + " must be an object");
+        core::EffectParameter parameter;
+        parameter.name = requireString(item, "name", parameterContext);
+        parameter.value = requireFiniteNumber(item, "value", parameterContext);
+        effect.parameters.push_back(std::move(parameter));
+    }
+    return effect;
+}
+
+core::Track parseV2Track(const ordered_json& json, const std::string& context, bool v4Fields,
+                         bool v5Fields) {
     if (!json.is_object()) fail(context + " must be an object");
     core::Track track;
     track.id = requireString(json, "id", context);
@@ -536,6 +591,18 @@ core::Track parseV2Track(const ordered_json& json, const std::string& context, b
     track.instrument.id = requireString(*instrumentIt, "id", context + ".instrument");
     track.instrument.preset = requireString(*instrumentIt, "preset", context + ".instrument");
 
+    // v1-v4 documents never read effects; a stray field there is dropped as unknown.
+    if (v5Fields) {
+        const auto effectsIt = json.find("effects");
+        if (effectsIt != json.end()) {
+            if (!effectsIt->is_array()) fail(context + ".effects must be an array");
+            for (std::size_t ei = 0; ei < effectsIt->size(); ++ei) {
+                track.effects.push_back(parseV5Effect(
+                    (*effectsIt)[ei], context + ".effects[" + std::to_string(ei) + "]"));
+            }
+        }
+    }
+
     const auto& clips = requireArray(json, "clips", context);
     for (std::size_t i = 0; i < clips.size(); ++i) {
         track.clips.push_back(
@@ -552,7 +619,7 @@ core::Track parseV2Track(const ordered_json& json, const std::string& context, b
 // v2 rules only (docs/data-models.md 8.4): `markers` is not a v2 field, so when present it
 // is ignored like any other unknown field and the returned project has no markers.
 // Validation is deferred to the caller so v4 can read `audioSources` before validating.
-core::Project parseCurrentV2(const ordered_json& root, bool v4Fields) {
+core::Project parseCurrentV2(const ordered_json& root, bool v4Fields, bool v5Fields) {
     const std::string context = "project";
     core::Project project;
     const int ppq = requireInt(root, "ppq", context);
@@ -568,7 +635,7 @@ core::Project parseCurrentV2(const ordered_json& root, bool v4Fields) {
     const auto& tracks = requireArray(root, "tracks", context);
     for (std::size_t i = 0; i < tracks.size(); ++i) {
         project.tracks.push_back(
-            parseV2Track(tracks[i], "tracks[" + std::to_string(i) + "]", v4Fields));
+            parseV2Track(tracks[i], "tracks[" + std::to_string(i) + "]", v4Fields, v5Fields));
     }
     return project;
 }
@@ -614,14 +681,14 @@ void validateOrFail(const core::Project& project) {
 }
 
 core::Project parseV2(const ordered_json& root) {
-    core::Project project = parseCurrentV2(root, false);
+    core::Project project = parseCurrentV2(root, false, false);
     validateOrFail(project);
     return project;
 }
 
 // v3 is v2 plus the optional `markers` array (docs/data-models.md 13.2).
 core::Project parseV3(const ordered_json& root) {
-    core::Project project = parseCurrentV2(root, false);
+    core::Project project = parseCurrentV2(root, false, false);
     parseMarkers(root, project);
     validateOrFail(project);
     return project;
@@ -631,7 +698,17 @@ core::Project parseV3(const ordered_json& root) {
 // (docs/data-models.md 14.2). Everything is parsed before the single validation, so an audio
 // clip's source reference is resolved against the fully read source table.
 core::Project parseV4(const ordered_json& root) {
-    core::Project project = parseCurrentV2(root, true);
+    core::Project project = parseCurrentV2(root, true, false);
+    parseMarkers(root, project);
+    parseAudioSources(root, project);
+    validateOrFail(project);
+    return project;
+}
+
+// v5 is v4 plus per-track `effects` (docs/data-models.md 15.4); the single validation runs
+// after everything is parsed so effect references and IDs are checked against the whole file.
+core::Project parseV5(const ordered_json& root) {
+    core::Project project = parseCurrentV2(root, true, true);
     parseMarkers(root, project);
     parseAudioSources(root, project);
     validateOrFail(project);
@@ -809,6 +886,13 @@ LoadResult ProjectJson::read(std::string_view json) {
     if (version == 4) {
         LoadResult result;
         result.project = parseV4(root);
+        // Explicit: kVersion is 5, so defaulting to it would misreport v4 inputs.
+        result.sourceVersion = 4;
+        return result;
+    }
+    if (version == 5) {
+        LoadResult result;
+        result.project = parseV5(root);
         result.sourceVersion = kVersion;
         return result;
     }

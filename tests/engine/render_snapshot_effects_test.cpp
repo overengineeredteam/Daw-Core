@@ -836,8 +836,8 @@ TEST_CASE(compressorAttackReleaseDirectionsAndSampleRate) {
     releaseLong.process(ll, lr);
     CHECK(std::fabs(sl - 0.02 * std::pow(10.0, probeShort.gainDb / 20.0)) < 1e-12);
     CHECK(std::fabs(ll - 0.02 * std::pow(10.0, probeLong.gainDb / 20.0)) < 1e-12);
-    // The 20 ms release coef (0.99896) is smaller than the 500 ms one (0.99996), so after
-    // the release frame the short-release processor has moved closer to 0 dB.
+    // The 20 ms release coef (0.99896) is smaller than the 500 ms one (0.99996), so one
+    // frame moves the short-release processor further toward the target gain.
     CHECK(sl > ll);
 
     // Coefficients depend on the sample rate: same settings at 96 kHz attack slower per
@@ -1297,6 +1297,15 @@ TEST_CASE(effectProcessorMovePreservesState) {
     EffectProcessor assigned;
     assigned = std::move(moved);
     CHECK(assigned.kind() == EffectKind::Delay);
+    // Move assignment must keep the delay line state like the moved-from processor did.
+    for (int i = 0; i < 1000; ++i) {
+        double left = 0.0, right = 0.0;
+        double refLeft = 0.0, refRight = 0.0;
+        assigned.process(left, right);
+        reference.process(refLeft, refRight);
+        CHECK(left == refLeft);
+        CHECK(right == refRight);
+    }
 }
 
 }  // namespace

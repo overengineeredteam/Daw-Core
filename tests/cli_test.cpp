@@ -195,7 +195,7 @@ std::string v1ProjectText() {
            R"(],"controlEvents":[]}]})";
 }
 
-const char* kMigrationNotice = "note: migrated project from version 1 to version 4\n";
+const char* kMigrationNotice = "note: migrated project from version 1 to version 5\n";
 
 std::filesystem::path birdMidiPath() {
     return std::filesystem::path(DAW_SOURCE_DIR) / "testdata" / "midi" /
@@ -253,9 +253,9 @@ TEST_CASE(cliMidiToJsonToMidiRoundTrips) {
     CHECK(parsed.tracks[0].clips[0].notes[0].pitch == 60);
     CHECK(parsed.tracks[0].clips[0].notes[0].durationTicks == 960);
     CHECK(parsed.nextId == 4U);
-    // midi2json writes version 4.
+    // midi2json writes version 5.
     const std::string jsonText = readText(jsonPath);
-    CHECK(jsonText.find("\"version\": 4,") != std::string::npos);
+    CHECK(jsonText.find("\"version\": 5,") != std::string::npos);
     CHECK(jsonText.find("\"nextId\": 4,") != std::string::npos);
 
     CHECK(runCli({"daw_cli", "json2midi", jsonPath.string(), backPath.string()}) == 0);
@@ -311,14 +311,14 @@ TEST_CASE(cliJsonToMidiMigratesV1Input) {
     }
     const CapturedRun migratedRun = runCliCapturingStderr({"daw_cli", "json2midi", v1Path.string(), midiPath.string()});
     CHECK(migratedRun.exitCode == 0);
-    CHECK(migratedRun.stderrText.find("note: migrated project from version 1 to version 4") != std::string::npos);
+    CHECK(migratedRun.stderrText.find("note: migrated project from version 1 to version 5") != std::string::npos);
     CHECK(std::filesystem::exists(midiPath));
     // Save that migrated project and check it is written as v3.
     const daw::io::LoadResult migrated = daw::io::ProjectJson::loadFile(v1Path);
     CHECK(migrated.sourceVersion == 1);
     daw::io::ProjectJson::save(migrated.project, v2Path);
     const std::string v2Text = readText(v2Path);
-    CHECK(v2Text.find("\"version\": 4,") != std::string::npos);
+    CHECK(v2Text.find("\"version\": 5,") != std::string::npos);
     CHECK(v2Text.find("\"startTick\": 480,") != std::string::npos);
     CHECK(v2Text.find("\"startTick\": 0,") != std::string::npos);
 
@@ -525,7 +525,7 @@ TEST_CASE(cliQueryAndEditPrintMigrationNoticeForV1) {
     CHECK(edit.stderrText == kMigrationNotice);
     CHECK(edit.stdoutText == "tracks=1 notes=1 controlEvents=0 created=\n");
     const std::string saved = readText(outPath);
-    CHECK(saved.find("\"version\": 4,") != std::string::npos);
+    CHECK(saved.find("\"version\": 5,") != std::string::npos);
     CHECK(saved.find("\"name\": \"New\"") != std::string::npos);
 
     // The saved v3 file no longer triggers the notice.
@@ -566,7 +566,7 @@ TEST_CASE(cliReportsV2MigrationNoticeAndSavesV3) {
               R"("tempoMap":[{"tick":0,"microsecondsPerQuarter":500000}],)"
               R"("timeSignatures":[{"tick":0,"numerator":4,"denominator":4}],)"
               R"("tracks":[]})");
-    const std::string v2Notice = "note: migrated project from version 2 to version 4\n";
+    const std::string v2Notice = "note: migrated project from version 2 to version 5\n";
 
     const CapturedOutput show = runCliCapturingBoth({"daw_cli", "show", v2Path.string()});
     CHECK(show.exitCode == 0);
@@ -579,7 +579,7 @@ TEST_CASE(cliReportsV2MigrationNoticeAndSavesV3) {
     CHECK(edit.exitCode == 0);
     CHECK(edit.stderrText == v2Notice);
     const std::string saved = readText(outPath);
-    CHECK(saved.find("\"version\": 4,") != std::string::npos);
+    CHECK(saved.find("\"version\": 5,") != std::string::npos);
     CHECK(saved.find("\"markers\": [\n  ],\n") != std::string::npos);
 
     // The saved v3 file no longer triggers the notice.
@@ -609,7 +609,7 @@ TEST_CASE(cliBirdMidiRoundTripIsTextuallyStable) {
         {"daw_cli", "midi2json", midi.string(), secondJson.string()});
     CHECK(second.exitCode == 0);
     const std::string firstText = readText(firstJson);
-    CHECK(firstText.find("\"version\": 4,") != std::string::npos);
+    CHECK(firstText.find("\"version\": 5,") != std::string::npos);
     CHECK(firstText == readText(secondJson));
 }
 
@@ -948,7 +948,7 @@ const std::string kQueryClipC2Json =
 
 const std::string kQueryTrackT1Json =
     R"({"id":"t1","name":"Piano","channel":0,"gain":1.0,"pan":0.0,"mute":false,"solo":false,)"
-    R"("route":"master","instrument":{"id":"builtin.synth","preset":"default"},"clips":[)" +
+    R"("route":"master","instrument":{"id":"builtin.synth","preset":"default"},"effects":[],"clips":[)" +
     kQueryClipC2Json + R"(],"automation":)" + kQueryAutomationJson + "}";
 
 const std::string kQueryClipC10Json =
@@ -959,7 +959,7 @@ const std::string kQueryClipC10Json =
 
 const std::string kQueryTrackT9Json =
     R"({"id":"t9","name":"Bass","channel":2,"gain":0.8,"pan":-0.25,"mute":false,"solo":false,)"
-    R"("route":"master","instrument":{"id":"builtin.synth","preset":"bass"},"clips":[)" +
+    R"("route":"master","instrument":{"id":"builtin.synth","preset":"bass"},"effects":[],"clips":[)" +
     kQueryClipC10Json + R"(],"automation":[]})";
 
 std::string allEightQueryText() {

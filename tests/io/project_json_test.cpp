@@ -102,7 +102,7 @@ std::string v2Header(
     const std::string& nextId = "20",
     const std::string& tracks = "[]",
     const std::string& keySignatures = "") {
-    return "{\"format\":\"daw.project\",\"version\":4,\"ppq\":960,\"nextId\":" + nextId + ","
+    return "{\"format\":\"daw.project\",\"version\":5,\"ppq\":960,\"nextId\":" + nextId + ","
            "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
            "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}]," +
            keySignatures + "\"tracks\":" + tracks + "}";
@@ -785,7 +785,7 @@ TEST_CASE(v2JsonFieldOrderIsFixed) {
     const std::string prefix =
         "{\n"
         "  \"format\": \"daw.project\",\n"
-        "  \"version\": 4,\n"
+        "  \"version\": 5,\n"
         "  \"ppq\": 960,\n"
         "  \"nextId\": 16,\n"
         "  \"tempoMap\": [\n"
@@ -829,7 +829,8 @@ TEST_CASE(v2JsonFieldOrderIsFixed) {
     CHECK(pos("\"solo\": false") < pos("\"route\": \"master\""));
     CHECK(pos("\"route\": \"master\"") < pos("\"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"lead\" }"));
     CHECK(pos("\"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"lead\" }") <
-          text.find("\"clips\": [", trackPos));
+          text.find("\"effects\": [],", trackPos));
+    CHECK(text.find("\"effects\": [],", trackPos) < text.find("\"clips\": [", trackPos));
     CHECK(text.find("\"clips\": [", trackPos) < text.find("\"automation\": [", trackPos));
 
     const auto clipPos = text.find("\"id\": \"c2\"");
@@ -906,6 +907,7 @@ TEST_CASE(v2JsonRoundTripsEmptyTracksAndClips) {
     CHECK(loaded.project.keySignatures.empty());
     CHECK(loaded.project.tracks[0].clips.empty());
     CHECK(loaded.project.tracks[0].automation.empty());
+    CHECK(text.find("\"effects\": [],") != std::string::npos);
     CHECK(text.find("\"clips\": [],") != std::string::npos);
     CHECK(text.find("\"automation\": []") != std::string::npos);
 
@@ -924,7 +926,7 @@ TEST_CASE(v2JsonAcceptsOmittedKeySignaturesAndUnknownFields) {
     const std::string json =
         "{\n"
         "  \"format\": \"daw.project\",\n"
-        "  \"version\": 4,\n"
+        "  \"version\": 5,\n"
         "  \"ppq\": 960,\n"
         "  \"nextId\": 4,\n"
         "  \"extra\": 123,\n"
@@ -941,6 +943,7 @@ TEST_CASE(v2JsonAcceptsOmittedKeySignaturesAndUnknownFields) {
         "      \"solo\": false,\n"
         "      \"route\": \"master\",\n"
         "      \"future\": true,\n"
+        "      \"effects\": [],\n"
         "      \"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"default\", \"vendor\": \"x\" },\n"
         "      \"clips\": [\n"
         "        {\n"
@@ -977,7 +980,7 @@ TEST_CASE(v2JsonRejectsEnvelopeErrors) {
         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"));
     CHECK(loadFails(
-        "{\"format\":\"daw.project\",\"version\":5,\"ppq\":960,\"nextId\":1,"
+        "{\"format\":\"daw.project\",\"version\":6,\"ppq\":960,\"nextId\":1,"
         "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
         "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"));
     CHECK(loadFails(
@@ -1020,7 +1023,7 @@ TEST_CASE(v2JsonRejectsEnvelopeErrors) {
 }
 
 TEST_CASE(v2JsonRejectsTimelineErrors) {
-    const std::string head = "{\"format\":\"daw.project\",\"version\":4,\"ppq\":960,\"nextId\":1,";
+    const std::string head = "{\"format\":\"daw.project\",\"version\":5,\"ppq\":960,\"nextId\":1,";
     const std::string tail = ",\"tracks\":[]}";
     CHECK(loadFails(head +
         "\"tempoMap\":[],\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}]" + tail));
@@ -1493,7 +1496,8 @@ TEST_CASE(v1MigrationMarksOnlyV1AndRoundTripsAsV3) {
     const LoadResult migrated = ProjectJson::read(kV1TwoTracksOneNoteEach);
     CHECK(migrated.sourceVersion == 1);
     const std::string v3Text = ProjectJson::serialize(migrated.project);
-    CHECK(v3Text.find("\"version\": 4,") != std::string::npos);
+    CHECK(v3Text.find("\"version\": 5,") != std::string::npos);
+    CHECK(v3Text.find("\"effects\": [],") != std::string::npos);
     CHECK(v3Text.find("\"version\": 1") == std::string::npos);
 
     const LoadResult reloaded = ProjectJson::read(v3Text);

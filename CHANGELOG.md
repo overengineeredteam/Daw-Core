@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `core`：`EffectKind { Eq, Compressor, Delay, Reverb }` 与 `effectKindName`/`parseEffectKind`；`EffectParameter { name, value }`、`Effect { id, kind, enabled, parameters }`、`IdKind::Effect = 'f'`、`Track.effects`（`automation` 之后，顺序即插入链顺序，`sortProject` 不排序）；`EffectParameterSpec`/`effectParameterSpecs(EffectKind)`（15.2 参数表：`eq` 7、`compressor` 5、`delay` 3、`reverb` 4 个参数，按 `name` 升序）与 `formatEffectNumber`（`std::to_chars` 最短形式）；`validateProject` 按 15.1 顺序校验效果（`checkId(Effect)`、逐参数先名字 `not valid for <kind>` 再数值 `must be finite`/`out of range <min>..<max>`、重复 `is duplicated`/未排序 `sorted by name`、缺失 `is missing`；`checkTrack` 内 `effects` 在 `instrument` 之后、`clips` 之前）。
+- `io`：`daw.project` 升到 schema v5（`kProjectVersion = 5`、`ProjectJson::kVersion = 5`）：Track 在 `instrument` 与 `clips` 之间总是写出 `effects`（空 `"effects": [],`；效果对象 8 空格 `{`、字段 10 空格、参数项 12 空格 `{ "name": ..., "value": ... }`，`value` 用 `formatNumber`）；v5 解析 `effects` 可省略、元素字段 `id`/`kind`/`enabled`/`parameters` 必填（`kind` 非字符串报 `kind must be a string`、未知字符串报 `kind is not a known effect kind: <kind>`），v1–v4 不解析 `effects`（丢弃）；`parseV5`、`read` 的 v4 分支显式 `sourceVersion = 4`；v1–v4 自动迁移到 v5、只写 v5；`version` 0/6/非整数/缺失报错；CLI 迁移提示 `to version 5`；`QueryJson::track`/`tracks` 在 `instrument` 与 `clips` 之间输出 `effects`（紧凑 JSON，空 `"effects":[]`）。
+- `tests`：新增 `tests/core/effect_test.cpp`（14 个用例：模型、`f` ID、参数表、`validateProject` 全部新错误与路径/顺序、`sortProject` 不排序、1000 效果计时）与 `tests/io/project_json_v5_test.cpp`（21 个用例：v5 文本与键序、往返、省略/未知字段、v4/v3/v2/v1→v5 迁移与丢弃 `effects`、v5 拒绝、版本、计时）；更新 `project_json_test`/`project_json_v3_test`/`project_json_v4_test`/`roundtrip_test`/`query_json_test`/`command_json_test`/`cli_test` 的 schema v5、迁移提示与 Track 文本断言。
+
 ## v0.8.0 - 2026-12-28
 
 ### Added

@@ -583,7 +583,7 @@ TEST_CASE(queryJsonShowLineAndStructuredResults) {
     CHECK(track.has_value());
     CHECK(QueryJson::track(*track) ==
           R"({"id":"t1","name":"Piano","channel":0,"gain":1.0,"pan":0.0,"mute":false,"solo":false,"route":"master",)"
-          R"("instrument":{"id":"builtin.synth","preset":"default"},)"
+          R"("instrument":{"id":"builtin.synth","preset":"default"},"effects":[],)"
           R"("clips":[{"id":"c2","startTick":0,"lengthTicks":480,)"
           R"("notes":[{"id":"n3","pitch":60,"velocity":100,"channel":0,"startTick":0,"durationTicks":240}],)"
           R"("controlEvents":[{"id":"e4","tick":0,"type":"control_change","channel":0,"number":7,"value":100}],)"

@@ -1,6 +1,6 @@
 # Daw-Core 路线图与仓库范围
 
-- 状态：已确认（2026-12-23 冻结；2026-12-28 更新：v0.8.0 已发布，当前状态见第 6 节）
+- 状态：已确认（2026-12-23 冻结；2026-12-29 更新：v0.8.0 已发布、阶段 7 效果与插件设计冻结，当前状态见第 6 节）
 - 说明：本文档定义 `daw-core` 仓库的边界、整体功能范围与分阶段路线。单版本的可验收需求写入 `docs/requirements.md`。
 
 ## 1. 定位与边界
@@ -68,7 +68,7 @@
 | 4 | MIDI 语义补全（v0.6.0） | 引擎消费 CC7/CC11（通道增益，5ms 平滑）、CC64（延音踏板）、Pitch Bend（±2 半音）；Snapshot 展开这四类控制事件；`locate`/快照切换恢复通道状态；总帧数按 `lastRelease` 规则；Program Change/Pressure 保持存储不消费，SysEx 不进模型（2026-12-26 范围调整：原「Program Change/Pressure/SysEx 文档存储与基础消费」收窄为只消费四项） | 各控制器独立测试、通道隔离、定位与快照切换恢复；无控制事件工程与 v0.5.0 逐字节一致 |
 | 5 | 编辑增强（v0.7.0） | 量化（`quantize_notes`，绝对 tick 0 对齐网格、半格进位）、clip 切分/合并（`split_clip`/`merge_clips`，跨切点音符拆成两个）、marker（`Marker { id, tick, name }`、`Project.markers`、`daw.project` v3 与 v1/v2→v3 迁移、`add/remove/set_marker`、`list_markers`）、撤销栈上限（`Editor::setUndoLimit`）；clip 循环推迟到阶段 6、轨道分组/总线推迟到阶段 7（2026-12-27 范围调整，ADR-0006 决策 1） | 编辑命令有命令级测试；验收套件更新到 v0.7.0 |
 | 6 | 音频能力（v0.8.0） | 音频 clip 数据模型（`Clip.kind`、`sourceId`、`sourceOffsetTicks`、`gain`、`fadeInTicks`/`fadeOutTicks`、`loopEnabled`/`loopTicks`，`Project.audioSources`，`daw.project` v4 与 v1/v2/v3→v4 迁移，`add/remove_audio_source`、`add/set_audio_clip`、`set_clip_loop`、`list_audio_sources`）、MIDI clip 循环（快照展开）、WAV 读取（`io::WavReader`，16-bit PCM 立体声）、基础采样器（`builtin.sampler`，根音 60、重采样、线性插值）；流式磁盘读取与时间拉伸/变调推迟到后续版本（2026-12-28 范围调整，ADR-0007 决策 1） | 音频 clip 与 MIDI 同时间线混合渲染；离线与实时一致；验收套件更新到 v0.8.0 |
-| 7 | 效果与插件 | 内置效果（EQ/压缩/延迟/混响）、插入链与发送/返回、延迟补偿、插件宿主抽象 | 效果可序列化进快照；宿主缺失时核心仍可构建 |
+| 7 | 效果与插件（v0.9.0） | 内置效果（`eq`/`compressor`/`delay`/`reverb`，DSP 公式见 `docs/data-models.md` 15.3）、每轨插入链（`Track.effects`，post-fader）、`daw.project` v5 与 v1–v4→v5 迁移、效果命令 `add/remove_effect`/`set_effect_enabled`/`set_effect_param`/`move_effect`、Track JSON 输出 `effects`；发送/返回与总线、轨道分组、延迟补偿、插件宿主抽象推迟到 v0.10.0（2026-12-29 范围调整，ADR-0008 决策 1） | 效果可序列化进快照并在 `Renderer` 中渲染；无效果工程与 v0.8.0 逐字节一致；验收套件更新到 v0.9.0（插件宿主抽象推迟到 v0.10.0，「宿主缺失时核心仍可构建」在无宿主实现时平凡成立） |
 | 8 | Android 音频后端 | Oboe/AAudio 后端、后台播放、生命周期适配；自动保存与崩溃恢复；CI 加 Android NDK 交叉编译 | 真机播放；NDK 交叉编译通过；切后台/回前台状态正确；恢复后工程可继续编辑 |
 
 **近期不做**：clip launcher、pattern 步进、和弦轨、完整波形编辑器、视频同步、记谱、云同步、第三方插件商店。
@@ -91,4 +91,4 @@
 - v0.6.0 已完成（2026-12-27）：阶段 4 MIDI 语义补全（`buildRenderSnapshot` 展开 CC7/CC11/CC64 与 Pitch Bend 并改为稳定排序；`Renderer` 通道增益（CC7/CC11，5ms 平滑）、CC64 延音踏板与总帧数规则（`hasRelease`/`lastRelease`、未抬起兜底合成事件）、Pitch Bend（±2 半音、分母 8192）；`locate`/快照切换恢复每通道状态；Program Change/Pressure 不消费、SysEx 不进模型；442 个测试、验收套件 2288 检查 0 失败）。
 - v0.7.0 已完成（2026-12-27）：阶段 5 编辑增强（`Marker` 模型与 `daw.project` v3、v1/v2→v3 自动迁移；marker 命令 `add/remove/set_marker` 与 `list_markers` 查询；量化 `quantize_notes`；clip 切分/合并 `split_clip`/`merge_clips`；`Editor::setUndoLimit`；验收套件更新到 v0.7.0、2505 检查；548 个测试）。
 - v0.8.0 已完成（2026-12-28）：阶段 6 音频能力（音频 clip 数据模型与 `Project.audioSources`、`daw.project` v4 与 v1/v2/v3→v4 自动迁移、音频命令 `add/remove_audio_source`/`add/set_audio_clip`/`set_clip_loop` 与 `list_audio_sources`、MIDI clip 循环（快照展开）、`io::WavReader`、基础采样器 `builtin.sampler`、CLI 音频源接线；验收套件更新到 v0.8.0、2789 检查；691 个测试）。
-- 下一阶段：阶段 7 效果与插件（内置效果 EQ/压缩/延迟/混响、插入链与发送/返回、延迟补偿、插件宿主抽象；范围见第 4 节阶段 7；需求与设计文档在立项时新增）。阶段 6 中推迟的流式磁盘读取与时间拉伸/变调留待后续版本（v0.9.0 候选）。
+- 下一阶段：阶段 7 效果与插件（v0.9.0，设计文档见 `docs/requirements.md` v0.9.0 节、`docs/data-models.md` 第 15 节、`docs/decisions/0008-effects-decisions.md`；需求、数据模型与决策均已冻结；发送/返回与总线、轨道分组、延迟补偿、插件宿主抽象推迟到 v0.10.0）。阶段 6 中推迟的流式磁盘读取与时间拉伸/变调同样留待 v0.10.0 之后。

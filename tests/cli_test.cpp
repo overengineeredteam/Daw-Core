@@ -3004,3 +3004,206 @@ TEST_CASE(cliSessionPlayMissingAudioSourceStaysInactive) {
     CHECK(run.errText ==
           "error: WAV: cannot open file: " + missingPath.string() + "\n");
 }
+
+TEST_CASE(cliEditEffectCommandsAndQueryGetTrack) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "effect_edit_in.json";
+    const auto commandsPath = dir / "effect_commands.json";
+    const auto outPath = dir / "effect_edit_out.json";
+    const auto outPath2 = dir / "effect_edit_out2.json";
+    const auto queryPath = dir / "effect_query_track.json";
+    std::filesystem::remove(outPath);
+    std::filesystem::remove(outPath2);
+    daw::io::ProjectJson::save(makeProject(), projectPath);
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"add_effect","args":{"trackId":"t1","kind":"eq","parameters":[{"name":"lowGainDb","value":3.0}]}},
+        {"op":"add_effect","args":{"trackId":"t1","kind":"delay"}},
+        {"op":"set_effect_param","args":{"effectId":"f7","name":"highGainDb","value":6.0}},
+        {"op":"move_effect","args":{"effectId":"f8","index":0}},
+        {"op":"set_effect_enabled","args":{"effectId":"f8","enabled":false}}
+    ]})");
+
+    const CapturedOutput edit = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), outPath.string()});
+    CHECK(edit.exitCode == 0);
+    CHECK(edit.stderrText.empty());
+    // The edit summary line shape is unchanged; new effect IDs appear in created=.
+    CHECK(edit.stdoutText == "tracks=1 notes=2 controlEvents=2 created=f7,f8\n");
+
+    const std::string savedText = readText(outPath);
+    CHECK(savedText.find("\"effects\": [") != std::string::npos);
+    CHECK(savedText.find("\"kind\": \"eq\"") != std::string::npos);
+    CHECK(savedText.find("\"kind\": \"delay\"") != std::string::npos);
+    CHECK(savedText.find("{ \"name\": \"highGainDb\", \"value\": 6.0 }") != std::string::npos);
+    CHECK(savedText.find("{ \"name\": \"lowGainDb\", \"value\": 3.0 }") != std::string::npos);
+    CHECK(savedText.find("\"enabled\": false") != std::string::npos);
+    // move_effect put the bypassed delay before the eq in the saved file.
+    const std::size_t delayPos = savedText.find("\"kind\": \"delay\"");
+    const std::size_t eqPos = savedText.find("\"kind\": \"eq\"");
+    CHECK(delayPos < eqPos);
+
+    const daw::core::Project saved = daw::io::ProjectJson::load(outPath);
+    CHECK(saved.nextId == 9U);
+    CHECK(saved.tracks[0].effects.size() == 2U);
+    CHECK(saved.tracks[0].effects[0].id == "f8");
+    CHECK(saved.tracks[0].effects[0].kind == daw::core::EffectKind::Delay);
+    CHECK(!saved.tracks[0].effects[0].enabled);
+    CHECK(saved.tracks[0].effects[1].id == "f7");
+    CHECK(saved.tracks[0].effects[1].kind == daw::core::EffectKind::Eq);
+    CHECK(saved.tracks[0].effects[1].enabled);
+    CHECK(saved.tracks[0].effects[1].parameters[1].name == "highGainDb");
+    CHECK(saved.tracks[0].effects[1].parameters[1].value == 6.0);
+
+    writeText(queryPath, R"({"schema":1,"queries":[{"op":"get_track","args":{"trackId":"t1"}}]})");
+    const CapturedOutput query =
+        runCliCapturingBoth({"daw_cli", "query", outPath.string(), queryPath.string()});
+    CHECK(query.exitCode == 0);
+    CHECK(query.stderrText.empty());
+    const std::string expectedQuery =
+        "[{\"id\":\"t1\",\"name\":\"Piano\",\"channel\":0,\"gain\":1.0,\"pan\":0.0,\"mute\":false,"
+        "\"solo\":false,\"route\":\"master\",\"instrument\":{\"id\":\"builtin.synth\","
+        "\"preset\":\"default\"},\"effects\":["
+        "{\"id\":\"f8\",\"kind\":\"delay\",\"enabled\":false,\"parameters\":["
+        "{\"name\":\"delayMs\",\"value\":250.0},{\"name\":\"feedback\",\"value\":0.3},"
+        "{\"name\":\"mix\",\"value\":0.5}]},"
+        "{\"id\":\"f7\",\"kind\":\"eq\",\"enabled\":true,\"parameters\":["
+        "{\"name\":\"highFreqHz\",\"value\":6000.0},{\"name\":\"highGainDb\",\"value\":6.0},"
+        "{\"name\":\"lowFreqHz\",\"value\":120.0},{\"name\":\"lowGainDb\",\"value\":3.0},"
+        "{\"name\":\"midFreqHz\",\"value\":1000.0},{\"name\":\"midGainDb\",\"value\":0.0},"
+        "{\"name\":\"midQ\",\"value\":0.70710678}]}],"
+        "\"clips\":[{\"id\":\"c2\",\"startTick\":0,\"lengthTicks\":480,"
+        "\"notes\":[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":240},"
+        "{\"id\":\"n4\",\"pitch\":64,\"velocity\":90,\"channel\":0,\"startTick\":240,\"durationTicks\":120}],"
+        "\"controlEvents\":["
+        "{\"id\":\"e5\",\"tick\":0,\"type\":\"control_change\",\"channel\":0,\"number\":7,\"value\":100},"
+        "{\"id\":\"e6\",\"tick\":10,\"type\":\"program_change\",\"channel\":0,\"program\":3}],"
+        "\"kind\":\"midi\",\"sourceId\":\"\",\"sourceOffsetTicks\":0,\"gain\":1.0,"
+        "\"fadeInTicks\":0,\"fadeOutTicks\":0,\"loopEnabled\":false,\"loopTicks\":0}],"
+        "\"automation\":[]}]\n";
+    CHECK(query.stdoutText == expectedQuery);
+
+    // A second edit removes the delay; the query output follows.
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"remove_effect","args":{"effectId":"f8"}}
+    ]})");
+    const CapturedOutput removed = runCliCapturingBoth(
+        {"daw_cli", "edit", outPath.string(), commandsPath.string(), outPath2.string()});
+    CHECK(removed.exitCode == 0);
+    CHECK(removed.stderrText.empty());
+    CHECK(removed.stdoutText == "tracks=1 notes=2 controlEvents=2 created=\n");
+    const CapturedOutput queryAgain =
+        runCliCapturingBoth({"daw_cli", "query", outPath2.string(), queryPath.string()});
+    CHECK(queryAgain.exitCode == 0);
+    CHECK(queryAgain.stderrText.empty());
+    CHECK(queryAgain.stdoutText.find("\"effects\":[{\"id\":\"f7\"") != std::string::npos);
+    CHECK(queryAgain.stdoutText.find("f8") == std::string::npos);
+    // The show line stays unchanged (no effect count).
+    const CapturedOutput show = runCliCapturingBoth({"daw_cli", "show", outPath2.string()});
+    CHECK(show.exitCode == 0);
+    CHECK(show.stderrText.empty());
+    CHECK(show.stdoutText == "ppq=960 tracks=1 clips=1 notes=2 controlEvents=2\n");
+}
+
+TEST_CASE(cliSessionBatchEffectCommands) {
+    const auto dir = tempDir();
+    const auto commandsPath = dir / "session_effect_commands.json";
+    const auto outPath = dir / "session_effect_out.json";
+    const auto queryPath = dir / "session_effect_query.json";
+    std::filesystem::remove(outPath);
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"add_effect","args":{"trackId":"t1","kind":"eq"}},
+        {"op":"set_effect_param","args":{"effectId":"f5","name":"lowGainDb","value":3.0}},
+        {"op":"move_effect","args":{"effectId":"f5","index":0}}
+    ]})");
+
+    const SessionRun run = runSessionText(makeSessionProject(),
+                                          "batch " + commandsPath.string() + "\n"
+                                          "status\n"
+                                          "save " + outPath.string() + "\n"
+                                          "quit\n");
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(run.factoryCalls == 0);
+    CHECK(run.outText ==
+          "applied: tracks=1 notes=2 controlEvents=0 created=f5\n"
+          "version=1 undoDepth=1 redoDepth=0 tracks=1 clips=1 notes=2 controlEvents=0\n"
+          "playback: inactive loop=off metronome=off\n"
+          "saved: " + outPath.string() + "\n");
+
+    const daw::core::Project saved = daw::io::ProjectJson::load(outPath);
+    CHECK(saved.nextId == 6U);
+    CHECK(saved.tracks[0].effects.size() == 1U);
+    CHECK(saved.tracks[0].effects[0].id == "f5");
+    CHECK(saved.tracks[0].effects[0].kind == daw::core::EffectKind::Eq);
+    CHECK(saved.tracks[0].effects[0].enabled);
+    CHECK(saved.tracks[0].effects[0].parameters[3].name == "lowGainDb");
+    CHECK(saved.tracks[0].effects[0].parameters[3].value == 3.0);
+
+    writeText(queryPath, R"({"schema":1,"queries":[{"op":"get_track","args":{"trackId":"t1"}}]})");
+    const CapturedOutput query =
+        runCliCapturingBoth({"daw_cli", "query", outPath.string(), queryPath.string()});
+    CHECK(query.exitCode == 0);
+    CHECK(query.stderrText.empty());
+    CHECK(query.stdoutText.find(
+              "\"instrument\":{\"id\":\"builtin.synth\",\"preset\":\"default\"},\"effects\":[{") !=
+          std::string::npos);
+    CHECK(query.stdoutText.find("\"id\":\"f5\",\"kind\":\"eq\",\"enabled\":true,\"parameters\":[{") !=
+          std::string::npos);
+    CHECK(query.stdoutText.find("{\"name\":\"lowGainDb\",\"value\":3.0}") != std::string::npos);
+}
+
+TEST_CASE(cliEditEffectErrorsDoNotWriteOutput) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "effect_error_in.json";
+    const auto commandsPath = dir / "effect_error_commands.json";
+    const auto outPath = dir / "effect_error_out.json";
+    daw::io::ProjectJson::save(makeProject(), projectPath);
+
+    // Unknown kind is reported by core through the edit command.
+    std::filesystem::remove(outPath);
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"add_effect","args":{"trackId":"t1","kind":"flanger"}}
+    ]})");
+    CapturedOutput unknownKind = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), outPath.string()});
+    CHECK(unknownKind.exitCode != 0);
+    CHECK(unknownKind.stdoutText.empty());
+    CHECK(unknownKind.stderrText == "error: unknown effect kind 'flanger'\n");
+    CHECK(!std::filesystem::exists(outPath));
+
+    // Out-of-range parameter value.
+    std::filesystem::remove(outPath);
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"add_effect","args":{"trackId":"t1","kind":"eq"}},
+        {"op":"set_effect_param","args":{"effectId":"f7","name":"lowGainDb","value":99.0}}
+    ]})");
+    CapturedOutput outOfRange = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), outPath.string()});
+    CHECK(outOfRange.exitCode != 0);
+    CHECK(outOfRange.stdoutText.empty());
+    CHECK(outOfRange.stderrText == "error: effect parameter 'lowGainDb' out of range -18..18\n");
+    CHECK(!std::filesystem::exists(outPath));
+
+    // Unknown effect ID.
+    std::filesystem::remove(outPath);
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"set_effect_param","args":{"effectId":"f99","name":"lowGainDb","value":1.0}}
+    ]})");
+    CapturedOutput unknownEffect = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), outPath.string()});
+    CHECK(unknownEffect.exitCode != 0);
+    CHECK(unknownEffect.stdoutText.empty());
+    CHECK(unknownEffect.stderrText == "error: effect 'f99' does not exist\n");
+    CHECK(!std::filesystem::exists(outPath));
+
+    // Parse-time errors (non-string kind) also fail without writing output.
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
+        {"op":"add_effect","args":{"trackId":"t1","kind":5}}
+    ]})");
+    CapturedOutput badType = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), outPath.string()});
+    CHECK(badType.exitCode != 0);
+    CHECK(badType.stdoutText.empty());
+    CHECK(badType.stderrText == "error: Command JSON: commands[0].args.kind must be a string\n");
+    CHECK(!std::filesystem::exists(outPath));
+}

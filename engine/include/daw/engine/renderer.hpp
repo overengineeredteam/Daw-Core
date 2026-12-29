@@ -38,14 +38,19 @@ public:
     // Validates config, converts ticks to samples, resets the voice pool and cursors.
     // Throws std::invalid_argument for a non-positive sampleRate/blockSize, an invalid
     // snapshot tempoMap (via core::TempoMap), an event with an out-of-range track,
-    // channel, controller or value (docs/data-models.md 12.2), or an audio clip / sampler
+    // channel, controller or value (docs/data-models.md 12.2), an audio clip / sampler
     // source that violates docs/data-models.md 14.6 (only referenced audio sources are
-    // checked); any throw leaves the previous prepared state untouched.
+    // checked), or an effect whose kind or parameter table violates docs/data-models.md
+    // 15.5 (checked after the audio rules; each track's chain is built for the config
+    // sample rate); any throw leaves the previous prepared state untouched.
     void prepare(const RenderConfig& config);
 
     // Renders min(frames, blockSize, totalFrames - currentSample) stereo frames into
-    // interleaved and returns how many frames were written. The span must hold at least
-    // 2 * that count floats. Returns 0 once totalFrames is reached.
+    // interleaved and returns how many frames were written. Each track's post-fader
+    // signal runs through its ordered effect chain before the master sum, with state
+    // sitting at its prepared initial values (docs/data-models.md 15.5). Effects do not
+    // extend totalFrames. The span must hold at least 2 * that count floats. Returns 0
+    // once totalFrames is reached.
     std::size_t renderBlock(std::span<float> interleaved, std::size_t frames);
 
     // Valid after prepare(): total frames the render will produce. Follows the NoteOff/
@@ -58,12 +63,13 @@ public:
 
     // Jumps the render position to min(frame, totalFrames): clears the voice pool (including
     // filter state), moves the event cursor to the first event at or after the new position,
-    // resets the automation cursors and restores each channel's CC7/CC11 state from the last
+    // resets the automation cursors, restores each channel's CC7/CC11 state from the last
     // gain point, its CC64 sustain state from the last pedal point and its pitch-bend ratio
     // from the last bend point, all strictly before the position (channelGain set directly
-    // to the target, no smoothing history; docs/data-models.md 12.5). No note chase, no fade.
-    // Requires prepare(); before prepare() it is a defensive no-op. Audio thread: no
-    // allocation, no throw.
+    // to the target, no smoothing history; docs/data-models.md 12.5), and resets every
+    // effect processor to its prepared initial state without reallocating (docs/data-models.md
+    // 15.5). No note chase, no fade. Requires prepare(); before prepare() it is a defensive
+    // no-op. Audio thread: no allocation, no throw.
     void locate(std::uint64_t frame);
 
     // Converts a tick to an absolute frame with the TempoMap saved by prepare().

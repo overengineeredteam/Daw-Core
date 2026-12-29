@@ -1,5 +1,7 @@
 #include "test_framework.hpp"
 
+#include "allocation_hook.hpp"
+
 #include "daw/core/document.hpp"
 #include "daw/engine/click_track.hpp"
 #include "daw/engine/render_snapshot.hpp"
@@ -19,18 +21,19 @@
 #include <utility>
 #include <vector>
 
-namespace {
+namespace daw::test {
 
 // Counts global allocations so reset()/mix() can be asserted allocation-free. Only the
-// daw_tests binary defines this hook; library targets are unaffected.
+// daw_tests binary defines this hook; library targets are unaffected. Declared extern in
+// tests/allocation_hook.hpp so other test files reuse the same counters.
 std::atomic<std::size_t> gAllocations{0};
 std::atomic<bool> gCountAllocations{false};
 
-}  // namespace
+}  // namespace daw::test
 
 void* operator new(std::size_t size) {
-    if (gCountAllocations.load(std::memory_order_relaxed)) {
-        gAllocations.fetch_add(1, std::memory_order_relaxed);
+    if (daw::test::gCountAllocations.load(std::memory_order_relaxed)) {
+        daw::test::gAllocations.fetch_add(1, std::memory_order_relaxed);
     }
     void* pointer = std::malloc(size == 0 ? 1 : size);
     if (pointer == nullptr) throw std::bad_alloc();

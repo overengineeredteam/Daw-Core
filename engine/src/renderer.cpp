@@ -1,6 +1,7 @@
 #include "daw/engine/renderer.hpp"
 
 #include "daw/core/tempo_map.hpp"
+#include "daw/engine/effects.hpp"
 
 #include <algorithm>
 #include <array>
@@ -10,6 +11,7 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace daw::engine {
@@ -354,6 +356,10 @@ struct Renderer::Impl {
     std::array<std::vector<BendPoint>, kMidiChannelCount> bendPoints_;
     // Fixed POD audio clip table built in prepare(); renderSample only reads it.
     std::vector<PreparedAudioClip> audioClips_;
+    // Per-track effect chains built in prepare(); index = trackIndex and each inner vector
+    // follows RenderTrack.effects order (docs/data-models.md 15.5). Empty inner vectors
+    // keep effect-less tracks on the bit-exact v0.8.0 path.
+    std::vector<std::vector<EffectProcessor>> effects_;
 
     void startNoteOn(const ScheduledEvent& event) {
         Voice* slot = nullptr;
@@ -603,6 +609,21 @@ struct Renderer::Impl {
                 static_cast<double>(clip.data[2 * srcPos + 1]) * factor * mix.currentRight;
         }
 
+        // ⑦ Per-track effect chains run post-fader and before the master sum
+        // (docs/data-models.md 15.5). Empty chains are skipped so tracks without effects
+        // do not touch the accumulator at all.
+        for (std::size_t track = 0; track < effects_.size(); ++track) {
+            if (effects_[track].empty()) continue;
+            double left = trackLeft_[track];
+            double right = trackRight_[track];
+            for (EffectProcessor& processor : effects_[track]) {
+                processor.process(left, right);
+            }
+            trackLeft_[track] = left;
+            trackRight_[track] = right;
+        }
+
+        // ⑧ Master sum: track order fixed, no master effect chain (ADR-0008 decision 4).
         double left = 0.0;
         double right = 0.0;
         for (std::size_t track = 0; track < trackParams_.size(); ++track) {
@@ -695,6 +716,31 @@ void Renderer::prepare(const RenderConfig& config) {
     for (const RenderAudioClip& clip : snapshot.audioClips) {
         if (!std::isfinite(clip.gain) || clip.gain < 0.0) {
             throw std::invalid_argument("RenderSnapshot: audio clip gain out of range");
+        }
+    }
+
+    // Effect validation runs after every audio check and before any impl state is touched,
+    // so a failing prepare() leaves the previous prepared state intact (docs/data-models.md
+    // 15.5). Tracks then chains follow snapshot order; validateEffect reports unknown kind
+    // and parameter errors with the RenderSnapshot prefix.
+    for (const RenderTrack& track : snapshot.tracks) {
+        for (const core::Effect& effect : track.effects) {
+            validateEffect(effect, "RenderSnapshot: ");
+        }
+    }
+    // Build all effect processors into a local table; the swap at the commit point below
+    // publishes them only once every throwing step has succeeded. A processor whose prepare
+    // throws leaves impl untouched because nothing here writes into impl.
+    std::vector<std::vector<EffectProcessor>> preparedEffects;
+    preparedEffects.reserve(snapshot.tracks.size());
+    for (const RenderTrack& track : snapshot.tracks) {
+        preparedEffects.emplace_back();
+        std::vector<EffectProcessor>& chain = preparedEffects.back();
+        chain.reserve(track.effects.size());
+        for (const core::Effect& effect : track.effects) {
+            EffectProcessor processor;
+            processor.prepare(effect, config.sampleRate, "RenderSnapshot: ");
+            chain.push_back(std::move(processor));
         }
     }
 
@@ -934,6 +980,7 @@ void Renderer::prepare(const RenderConfig& config) {
     impl.trackRight_.assign(impl.trackParams_.size(), 0.0);
     // Committed after every throwing step above; renderSample only reads this table.
     impl.audioClips_.swap(preparedAudioClips);
+    impl.effects_.swap(preparedEffects);
     for (Voice& voice : impl.voices_) {
         voice = Voice{};
     }
@@ -1027,6 +1074,14 @@ void Renderer::locate(std::uint64_t frame) {
             impl.bendRatio_[channel] = 1.0;
         } else {
             impl.bendRatio_[channel] = (bendIt - 1)->ratio;
+        }
+    }
+    // Effect state restarts from its prepared initial values, matching the locate rule that
+    // nothing before the target sounds afterwards (docs/data-models.md 15.5). reset() only
+    // zeroes state and rewinds pointers, so locate stays allocation-free.
+    for (std::vector<EffectProcessor>& chain : impl.effects_) {
+        for (EffectProcessor& processor : chain) {
+            processor.reset();
         }
     }
 }

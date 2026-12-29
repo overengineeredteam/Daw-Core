@@ -15,6 +15,10 @@
 
 - `tests`：新增 `tests/engine/render_snapshot_effects_test.cpp`（32 个用例：快照拷贝顺序与校验消息/顺序/位置/非法 kind、`EffectProcessor` 各效果手写参考逐样本比对与 15.7 例子、旁路/reset/失败保留旧状态/移动）。
 
+- `engine`：`Renderer` 每轨效果链（`renderer.cpp`、`renderer.hpp` 注释）：`Impl::effects_`（`std::vector<std::vector<EffectProcessor>>`，下标 = trackIndex，内层 = `RenderTrack.effects` 顺序）；`prepare` 在全部音频校验之后、任何 `impl` 状态修改之前按 tracks → effects 顺序调 `validateEffect(effect, "RenderSnapshot: ")`（`RenderSnapshot: effect '<id>' has unknown kind`/`has invalid parameters`/`parameter '<name>' is out of range`），再用局部 `preparedEffects` 完成全部 `EffectProcessor::prepare`，成功后在 `audioClips_` 提交处换入 `impl.effects_`（失败保留旧 prepared 状态）；`renderSample` 在 ⑥ audio clip 累加之后、⑧ master 求和之前增加 ⑦ 每轨效果链（`effects_[t]` 空则 `continue`，无额外浮点运算；`enabled == false` 的效果 `process` 直接返回不更新状态）；`locate` 复位全部效果状态（`reset()`，不分配）；效果不延长 `totalFrames`；无效果工程与 v0.8.0 逐字节一致。
+
+- `tests`：`tests/allocation_hook.hpp` 把 `tests/engine/click_track_test.cpp` 的全局分配计数钩子（`daw::test::gAllocations`/`gCountAllocations`）共享给其它测试文件（`click_track_test.cpp` 既有断言未改）；新增 `tests/engine/renderer_effects_test.cpp`（16 个用例：链顺序与反序、`enabled == false` 跳过且状态不变、post-fader 位置（gain/automation/CC7 影响压缩器、muted 轨道输出 0、不影响其它轨、master 无效果）、四种效果经 Renderer 生效、`locate(0)`/`locate(f)` 复位、block size 32/64/512 一致与两次渲染一致、无效果工程逐字节一致与 `totalFrames` 不变、`prepare` 校验逐条消息/顺序与失败保留旧状态、零分配断言（自检 + `renderBlock`/`locate` 计数不增）、`PlaybackSession` 流式=离线含效果、循环回绕复位、`updateSnapshot` 切换后复位与 `liveRenderProgramCount()` 无泄漏）。
+
 ## v0.8.0 - 2026-12-28
 
 ### Added

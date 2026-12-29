@@ -1,5 +1,7 @@
 #include "daw/engine/render_snapshot.hpp"
 
+#include "daw/engine/effects.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -93,6 +95,8 @@ RenderTrack makeRenderTrack(const core::Track& track, bool anySolo) {
             result.automation.push_back(RenderAutomationLane{lane.parameter, lane.points});
         }
     }
+    // Chain order is semantic (docs/data-models.md 15.1): copy as-is, never sort here.
+    result.effects = track.effects;
     return result;
 }
 
@@ -331,6 +335,11 @@ RenderSnapshot buildSnapshot(const core::Project& project, const AudioSourceTabl
             resolveAudioSource(project, audio, track.instrument.preset, false,
                                resolvedSources);
             pendingSamplers.emplace_back(trackIndex, track.instrument.preset);
+        }
+        // Effects are validated after the track fields and sampler reference but before
+        // the track's clips (docs/data-models.md 15.5), in chain order.
+        for (const auto& effect : track.effects) {
+            validateEffectParameters(effect, "render snapshot: ");
         }
 
         for (const auto& clip : canonicalClips(track)) {

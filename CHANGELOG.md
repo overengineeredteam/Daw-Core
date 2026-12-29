@@ -11,6 +11,10 @@
 - `io`：命令 JSON 解析 5 个效果 op（`isKnownOp` 共 47 个；`add_effect` 可选 `parameters` 数组元素 `{ name, value }`，字段缺失/类型错按既有 `requireString`/`requireBool`/`requireNumber`/`requireInt` 消息）；`QueryJson::track`/`tracks`/`get_track`/`list_tracks` 输出 `effects`（Track 已有 R-1）；查询 op 仍 10 个。
 - `tests`：`tests/core/effect_test.cpp` 追加 8 个用例（5 个命令默认/部分/同名覆盖/校验顺序/覆盖非法项/未知 kind·track·effect、`move_effect` 前移后移原地与越界、undo/redo、失败批次无副作用、`remove_track` 计数、`add_track` 空 `effects`）；`tests/io/command_json_test.cpp` 追加 4 个用例（`commandJsonParsesAllFortySevenOps`（保留 42 op 用例）、5 个 op 解析与执行一致、缺字段/类型错、未知 args 忽略）；`tests/io/query_json_test.cpp` 追加 2 个用例（含 0/1/2 效果的 Track 逐字符键序断言、`run` 的 `list_tracks`/`get_track`）；`tests/cli_test.cpp` 追加 3 个用例（`edit` 效果命令与 `query` `get_track`、`session` `batch`、`edit` 错误不写输出）。
 
+- `engine`：`RenderSnapshot` 效果模型与效果处理器（`render_snapshot.hpp/.cpp`、新 `effects.hpp/.cpp`）：`RenderTrack.effects`（`samplerSourceIndex` 之后追加 `std::vector<core::Effect>`）；`buildRenderSnapshot` 两个重载把 `track.effects` 按原顺序拷贝并对每个效果按 15.1 步骤 2→3→4 校验（参数名无效/重复/未排序/缺失 → `render snapshot: effect '<id>' has invalid parameters`；值非有限或越界 → `render snapshot: effect '<id>' parameter '<name>' is out of range`），位置在轨道校验（gain/pan/instrument）之后、该轨 clips 之前；`validateEffectParameters(effect, prefix)`/`validateEffect(effect, prefix)`（`has unknown kind` 仅后者，供 `Renderer::prepare`）；`EffectProcessor`（可移动不可拷贝、默认空状态、`prepare(effect, sampleRate, prefix)` 局部构建后提交、`reset()` 复位状态不分配、`process(left, right)` 原地处理、`kind()`/`bypassed()`）：`eq` 三段 RBJ biquad（低架→峰值→高架，恒等段 `gainDb == 0` 置 `b0=1` 其余 0 不更新历史）、`compressor`（峰值检测 + dB 域 attack/release 一阶平滑 + makeup）、`delay`（每声道环形缓冲 `maxFrames = max(1, ceil(2.0*Fs))`、`D = clamp(llround(delayMs*0.001*Fs), 1, maxFrames)`、先读后写）、`reverb`（每声道 4 comb + 2 allpass，长度 `max(1, floor(base*Fs/44100))`，右声道 base +23，comb 低通 `damping` 直接作系数，`roomFeedback = 0.7 + 0.28*roomSize`，width 混合）；全部 `double` 运算按 15.3 顺序。
+
+- `tests`：新增 `tests/engine/render_snapshot_effects_test.cpp`（32 个用例：快照拷贝顺序与校验消息/顺序/位置/非法 kind、`EffectProcessor` 各效果手写参考逐样本比对与 15.7 例子、旁路/reset/失败保留旧状态/移动）。
+
 ## v0.8.0 - 2026-12-28
 
 ### Added

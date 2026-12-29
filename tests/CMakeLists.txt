@@ -19,6 +19,7 @@ add_executable(daw_tests
     engine/renderer_mix_test.cpp
     engine/renderer_locate_test.cpp
     engine/render_snapshot_control_test.cpp
+    engine/render_snapshot_effects_test.cpp
     engine/render_snapshot_audio_test.cpp
     engine/render_snapshot_test.cpp
     engine/synth_preset_test.cpp

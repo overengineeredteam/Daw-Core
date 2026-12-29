@@ -92,6 +92,16 @@
 | O-6 | CLI 接线：`render`/`play`/`session`（含播放中快照更新）通过 `WavReader` 读取被引用音频源（相对路径相对工程文件目录）并构造 `AudioSourceTable`；读取/不匹配错误 `error: ...` 退出 1；无音频工程行为不变；`tests/cli_test.cpp` 追加 | v0.8.0 FR-5, FR-6 | O-3, O-4, O-5 | 完成 |
 | O-7 | 独立黑盒验收套件更新到 v0.8.0：夹具改 v4（`audioSources` 空数组、clip 8 个新字段）、`topKeys` 加 `audioSources`（10 项）、版本/迁移/未知版本断言、clip 键列表；新增 v0.8.0 用例（`add_audio_source`/`add_audio_clip`/`set_audio_clip`/`set_clip_loop`、`list_audio_sources`、`get_clip` 新字段、v3→v4 迁移提示、含音频 clip 与采样器的 `render` WAV）；`testV07ListMarkersQueryOp` 的 9-op 查询逐字符期望输出同步 clip 新字段；只改 `tests/acceptance/acceptance_test.cpp` | v0.8.0 FR-6 | O-1, O-2, O-3, O-4, O-5, O-6 | 完成 |
 
+## v0.9.0：效果与插件（草案，待冻结）
+
+| 编号 | 任务 | 需求 | 依赖 | 状态 |
+|---|---|---|---|---|
+| R-1 | `Effect` 模型、参数表与 `daw.project` v5：`EffectKind`/`effectKindName`/`parseEffectKind`、`EffectParameter`、`Effect { id, kind, enabled, parameters }`、`IdKind::Effect = 'f'`、`Track.effects`（`automation` 之后，不排序）、`EffectParameterSpec`/`effectParameterSpecs(EffectKind)`（15.2 参数表）、`validateProject`（15.1 的 5 步校验与消息/路径）；`kProjectVersion = 5`、`ProjectJson::kVersion = 5`、v5 写出（Track 键序 `instrument` → `effects` → `clips`，空 `"effects": [],`、效果对象与参数文本）、v5 解析（`effects` 可省略、类型错误消息）、v1–v4 不解析 `effects`、v4→v5 等迁移、`parseV5`、只写 v5、CLI 迁移提示 `to version 5`；`QueryJson::track`/`tracks` 输出 `effects`（`instrument` 与 `clips` 之间）；更新 `project_json_test`/`project_json_v3_test`/`project_json_v4_test`/`roundtrip_test`/`query_json_test`/`command_json_test`/`cli_test` 的版本、迁移与 Track 文本断言；新增 `tests/core/effect_test.cpp`、`tests/io/project_json_v5_test.cpp` | v0.9.0 FR-1, FR-4 | — | 待开始 |
+| R-2 | 效果命令与命令 JSON：`add_effect`/`remove_effect`/`set_effect_enabled`/`set_effect_param`/`move_effect`（`CommandResult.affectedEffects`、`createdIds`、默认参数、参数覆盖、错误文本、`remove_track` 计数）；`isKnownOp` 共 47 个 op；`commandJsonParsesAllFortySevenOps`（保留 42 op 用例）与 5 个新 op 解析/执行一致性/缺字段/类型错；`audio_clip_test`/`effect_test` 追加；`command_json_test`/`cli_test` 追加 | v0.9.0 FR-2 | R-1 | 待开始 |
+| R-3 | `RenderSnapshot` 效果模型与 `effects.hpp/.cpp`：`RenderTrack.effects`（末尾）、`buildRenderSnapshot` 拷贝与校验（`render snapshot: effect '<id>' has invalid parameters`/`parameter '<name>' is out of range`）；新 `engine/include/daw/engine/effects.hpp`、`engine/src/effects.cpp`（4 个效果参数结构与按 15.3 的状态机、`prepare` 系数/缓冲预分配、状态初值/复位）；`tests/engine/render_snapshot_effects_test.cpp` | v0.9.0 FR-3 | R-1 | 待开始 |
+| R-4 | `Renderer` 效果链：`prepare` 校验（`RenderSnapshot: effect ...` 前缀含 `has unknown kind`）、效果状态初始化与预分配、每采样点 ⑦ 每轨效果链（post-fader、按 `trackIndex` 升序、`enabled == false` 旁路）、`locate` 复位效果状态、无效果轨道恒等（无效果工程与 v0.8.0 逐字节一致）、`PlaybackSession` 流式=离线与循环/快照切换复位；`tests/engine/renderer_effects_test.cpp` | v0.9.0 FR-3 | R-3 | 待开始 |
+| R-5 | 独立黑盒验收套件更新到 v0.9.0：夹具版本 5、Track `effects` 文本/键列表、迁移提示 `to version 5`、未知版本 6、`query` Track 输出 `"effects":[]`；新增 v0.9.0 用例（效果命令与错误、`get_track`/`list_tracks` 输出 `effects`、v4→v5 迁移提示、含 `delay`/`eq` 的 `render` 与干声比较及 `enabled:false` 等于干声）；只改 `tests/acceptance/acceptance_test.cpp` | v0.9.0 FR-4, FR-1, FR-2, FR-3 | R-1, R-2, R-3, R-4 | 待开始 |
+
 ## 后续版本
 
 见 `docs/roadmap.md` 第 4 节阶段 1–8（1 离线引擎、2 实时播放、3 命令/查询入口完善、4 MIDI 语义补全、5 编辑增强、6 音频能力、7 效果与插件、8 Android 音频后端）；NDK 交叉编译与 Android 后端在阶段 8 一起做。阶段 6 的音频能力已在 v0.8.0 发布（音频 clip、MIDI clip 循环、WAV 读取、基础采样器，ADR-0007 决策 1）；流式磁盘读取与时间拉伸/变调推迟到后续版本（v0.9.0 候选）。

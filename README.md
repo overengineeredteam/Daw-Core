@@ -4,6 +4,8 @@
 
 ## 当前版本
 
+**v0.9.0：效果与插件**（设计草案，2026-12-29：`Effect` 模型与 `Track.effects` 插入链、内置效果 `eq`/`compressor`/`delay`/`reverb`、`daw.project` v5（v1–v4 自动迁移）、效果命令 `add/remove_effect`/`set_effect_enabled`/`set_effect_param`/`move_effect`、Track JSON 输出 `effects`、`Renderer` 每轨效果链渲染；发送/返回与总线、轨道分组、延迟补偿、插件宿主抽象推迟到 v0.10.0；待实现）
+
 **v0.8.0：音频能力**（已发布，2026-12-28：音频 clip 数据模型（`Clip.kind`、源引用、源偏移、增益、淡入淡出、循环）与 `Project.audioSources`；`daw.project` v4（v1/v2/v3 自动迁移）；音频命令 `add/remove_audio_source`/`add/set_audio_clip`/`set_clip_loop` 与查询 `list_audio_sources`；MIDI clip 循环；`io::WavReader`；基础采样器 `builtin.sampler`；CLI 音频源接线；验收套件更新到 v0.8.0、2789 检查；流式磁盘读取与时间拉伸/变调推迟到后续版本）
 
 **v0.7.0：编辑增强**（已发布，2026-12-27：`Marker` 模型与 `daw.project` v3（v1/v2 自动迁移）；marker 命令 `add/remove/set_marker` 与查询 `list_markers`；量化命令 `quantize_notes`；clip 切分/合并 `split_clip`/`merge_clips`；`Editor::setUndoLimit`；验收套件更新到 v0.7.0、2505 检查）
@@ -63,6 +65,7 @@ build/dev/bin/daw_cli.exe play project.json --seconds 5   # 实时播放（Windo
 - [ADR-0005：MIDI 语义补全决策](docs/decisions/0005-midi-semantics-decisions.md)
 - [ADR-0006：编辑增强决策](docs/decisions/0006-editing-enhancement-decisions.md)
 - [ADR-0007：音频能力决策](docs/decisions/0007-audio-capability-decisions.md)
+- [ADR-0008：效果与插件决策](docs/decisions/0008-effects-decisions.md)
 - [Backlog](docs/backlog.md)
 - [开发约束](CLAUDE.md)
 

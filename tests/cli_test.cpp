@@ -3184,7 +3184,7 @@ TEST_CASE(cliEditEffectErrorsDoNotWriteOutput) {
     CHECK(outOfRange.stderrText == "error: effect parameter 'lowGainDb' out of range -18..18\n");
     CHECK(!std::filesystem::exists(outPath));
 
-    // Unknown parameter name and unknown effect ID.
+    // Unknown effect ID.
     std::filesystem::remove(outPath);
     writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[
         {"op":"set_effect_param","args":{"effectId":"f99","name":"lowGainDb","value":1.0}}

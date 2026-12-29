@@ -1,6 +1,6 @@
 # ADR-0008：效果与插件（v0.9.0）的关键决策
 
-- 状态：草案（2026-12-29 初稿，待评审确认后冻结）
+- 状态：已确认（2026-12-29 冻结）
 - 背景：`docs/roadmap.md` 第 4 节阶段 7「效果与插件」列出四项：内置效果（EQ/压缩/延迟/混响）、插入链与发送/返回、延迟补偿、插件宿主抽象。数据模型与命令语义见 `docs/data-models.md` 第 15 节与 `docs/requirements.md` v0.9.0 节。ADR-0006 决策 1 把「轨道分组/总线」推迟到阶段 7、并说明总线（多轨汇入公共混音通道，需要改 `Track.route`——当前固定 `"master"`——与求和）与阶段 7 的发送/返回、插入链是同一个混音架构话题；ADR-0007 决策 1 把阶段 6 的流式磁盘读取与时间拉伸/变调推迟到后续版本（v0.9.0 候选）。本 ADR 确定 v0.9.0 的范围收窄、效果模型、DSP 定义与实现规则。
 
 ## 决策 1：v0.9.0 只做「内置效果 + 每轨插入链 + `daw.project` v5 + 渲染」；发送/返回与总线、轨道分组、延迟补偿、插件宿主抽象推迟
@@ -18,7 +18,7 @@
   - **延迟补偿**：内置 EQ/压缩/延迟/混响在 v0.9.0 均按零延迟处理（`latencyFrames = 0`），延迟补偿的消费者是总线与未来的插件宿主；没有这些之前做延迟补偿没有可验证的对象，与 v0.10.0 的总线/宿主一起设计。
   - **插件宿主抽象**：`docs/roadmap.md` 第 1 节已把「第三方插件加载、扫描、宿主与授权」列为不在本仓库负责；仓库内的插件宿主只应是「效果处理器接口」，而接口形态取决于总线/延迟补偿定下来的混音图；等 v0.10.0 的混音图稳定后再定接口（内置效果在 v0.9.0 已以同一套「效果链」结构实现，宿主接口可以直接在它之上抽象）。
   - 阶段 6 推迟的流式磁盘读取与时间拉伸/变调（ADR-0007 决策 1）顺延为 v0.10.0 之后的候选，不与阶段 7 抢同一版本。
-- 理由：v0.9.0 的边界是「效果模型 + 效果 DSP + 每轨插入链」——它同时改 `core`（模型、命令、校验）、`io`（schema v5）、`engine`（快照、DSP、渲染）三件，已经是一个完整的可验收单元。发送/返回与总线改的是混音图（`route`、求和、`RenderSnapshot` 结构），延迟补偿与插件宿主的接口又依赖混音图；把这些留在 v0.10.0 一起设计，避免 v0.9.0 同时承担「DSP 算法」和「混音架构」两组独立风险。v0.3–v0.8 每个版本都只交付一组能共同验收的边界能力，这里沿用同一节奏。
+- 理由：v0.9.0 的边界是「效果模型 + 效果 DSP + 每轨插入链」——它同时改 `core`（模型、命令、校验）、`io`（schema v5）、`engine`（快照、DSP、渲染）三件，已经是一个完整的可验收单元。阶段 7 的退出标准「宿主缺失时核心仍可构建」在没有任何宿主实现时平凡成立（本仓库不包含第三方插件加载/宿主，见路线图第 1 节）。发送/返回与总线改的是混音图（`route`、求和、`RenderSnapshot` 结构），延迟补偿与插件宿主的接口又依赖混音图；把这些留在 v0.10.0 一起设计，避免 v0.9.0 同时承担「DSP 算法」和「混音架构」两组独立风险。v0.3–v0.8 每个版本都只交付一组能共同验收的边界能力，这里沿用同一节奏。
 - 被否方案：阶段 7 四项全做（同一版本改效果 DSP + 混音图 + 延迟补偿 + 宿主抽象，范围过大）；先做总线不做效果（总线没有效果可挂，无法独立验收「发送/返回」）；把插件宿主抽象放进 v0.9.0（没有总线/延迟信息，接口只能猜）。
 
 ## 决策 2：`Effect` 由 `id`/`kind`/`enabled`/`parameters` 组成，参数是 `name` 到 `value` 的有序表；`Track.effects` 顺序即链顺序
@@ -35,7 +35,7 @@
 
 - `daw.project` `version` 从 4 升为 5（`kProjectVersion = 5`、`ProjectJson::kVersion = 5`）。
 - v5 相对 v4 只有一处变化：Track 对象在 `instrument` 与 `clips` 之间增加 `effects` 数组；元素键序 `id`、`kind`、`enabled`、`parameters`，`parameters` 元素键序 `name`、`value`，数组按 `name` 字典序排好；空数组写作 `"effects": [],`（与 `clips` 空数组写法一致）。顶层字段顺序不变（`audioSources` 仍在 `markers` 与 `tracks` 之间）。
-- 解析：v5 的 Track 解析 `effects`（可省略，等价空数组；存在时必须是数组、元素必须是对象；`id` 字符串、`kind` 必须是 `"eq"`/`"compressor"`/`"delay"`/`"reverb"`、`enabled` 布尔、`parameters` 数组元素为 `{name, value}` 对象，`value` 有限数；未知字段忽略；`validateProject` 校验参数集合、顺序、范围与 ID）；v4 及更早版本的 Track 解析**不**解析 `effects`（按旧规则的未知字段丢弃，迁移后 `effects` 为空）；全部读入后调用一次 `validateProject`（沿用 v0.8.0 的推迟校验方式：v1–v4 的解析各自不校验、由外层统一校验一次）。
+- 解析：v5 的 Track 解析 `effects`（可省略，等价空数组；存在时必须是数组、元素必须是对象，元素字段 `id`/`kind`/`enabled`/`parameters` 必填；`id` 字符串、`kind` 必须是字符串且为 `"eq"`/`"compressor"`/`"delay"`/`"reverb"`（非字符串报 `kind must be a string`，未知字符串报 `kind is not a known effect kind: <kind>`）、`enabled` 布尔、`parameters` 数组元素为 `{name, value}` 对象，`value` 有限数；未知字段忽略；`validateProject` 校验参数集合、顺序、范围与 ID）；v4 及更早版本的 Track 解析**不**解析 `effects`（按旧规则的未知字段丢弃，迁移后 `effects` 为空）；全部读入后调用一次 `validateProject`（沿用 v0.8.0 的推迟校验方式：v1–v4 的解析各自不校验、由外层统一校验一次）。
 - 加载器分支：版本 5 → `parseV5`（`sourceVersion = 5`）；版本 4 → `parseV4`（Track 无 `effects`，`sourceVersion = 4`）；版本 3/2/1 → 既有迁移链，`sourceVersion = 3/2/1`；其他 → `unsupported version N`。只写 v5。
 - `LoadResult::sourceVersion` 仍为读入的 `version`（1..5）；CLI 迁移提示 `note: migrated project from version <源版本> to version 5`。
 - 理由：Track 增加一个带类型的对象数组（每项有稳定 ID 与参数表），v4 无法无损表达；沿用 v0.2.0/v0.7.0/v0.8.0 已确立的方式：读旧版本自动迁移、只写当前版本、CLI 提示。`effects` 总是写出（空时 `[]`）让文本唯一、可逐字符断言。
@@ -51,7 +51,7 @@
 
 ## 决策 5：四个内置效果的 DSP 按 15.3 的精确公式实现（零延迟）；状态在 `prepare` 初始化、`locate` 复位；尾音不延长 `totalFrames`
 
-- 四个效果都不引入延迟（零延迟），`EQ` 为 RBJ biquad 三频段（低架 120 Hz、峰值、高架 6000 Hz）；`compressor` 为 `max(|L|, |R|)` 峰值检测 + dB 域起音/释放一阶平滑 + 补偿增益；`delay` 为每声道环形缓冲（`feedback` 与 `mix`）；`reverb` 为 Freeverb 风格：每声道 4 个并联 comb + 2 个串联 allpass（右声道按立体声扩散偏移）。参数、默认值、范围与公式见 15.2/15.3；所有系数与缓冲长度在 `prepare` 中按 `sampleRate` 预计算/预分配（环形缓冲按 `delayMs` 上限 2000 ms 预分配），`renderBlock` 不分配、不加锁、不做 I/O、不抛异常。
+- 四个效果都不引入延迟（零延迟），`EQ` 为 RBJ biquad 三频段（低架 120 Hz、峰值、高架 6000 Hz；`gainDb == 0` 的段为精确恒等段，避免直接 I 型递推的浮点尾数误差）；`compressor` 为 `max(|L|, |R|)` 峰值检测 + dB 域起音/释放一阶平滑 + 补偿增益；`delay` 为每声道环形缓冲（`feedback` 与 `mix`）；`reverb` 为 Freeverb 风格：每声道 4 个并联 comb + 2 个串联 allpass（右声道按立体声扩散偏移；allpass 输出 `out = −in + bufout` 有输入直通项）。参数、默认值、范围与公式见 15.2/15.3；所有系数与缓冲长度在 `prepare` 中按 `sampleRate` 预计算/预分配（环形缓冲按 `delayMs` 上限 2000 ms 预分配），`renderBlock` 不分配、不加锁、不做 I/O、不抛异常。
 - 状态的初值与复位：`prepare` 把全部效果状态置为初值（EQ biquad 历史 0、压缩器 `gainDb = 0`（0 dB 衰减；`makeupGainDb` 只计入输出增益）、延迟/混响缓冲全 0、写指针 0）；`locate(frame)` 与 `prepare` 一样把全部效果状态复位到初值（不追尾音、不重建缓冲内容），清空声部池的既有语义不变；`PlaybackSession::updateSnapshot` 切换时新程序从 `locate(position)` 开始，效果状态同样从初值开始。
 - 尾音：效果的延迟/混响尾音**不**延长 `totalFrames`；`totalFrames` 规则与 v0.8.0 相同，效果输出在 `totalFrames` 处被截断。模型里没有「尾音长度」字段（需要时留到后续版本增加效果参数或全局尾音设置）。
 - 效果参数不支持 automation（`AutomationLane.parameter` 仍只允许 `gain`/`pan`）；参数在 `prepare` 时确定，渲染期间不变。

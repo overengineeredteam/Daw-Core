@@ -92,7 +92,7 @@
 | O-6 | CLI 接线：`render`/`play`/`session`（含播放中快照更新）通过 `WavReader` 读取被引用音频源（相对路径相对工程文件目录）并构造 `AudioSourceTable`；读取/不匹配错误 `error: ...` 退出 1；无音频工程行为不变；`tests/cli_test.cpp` 追加 | v0.8.0 FR-5, FR-6 | O-3, O-4, O-5 | 完成 |
 | O-7 | 独立黑盒验收套件更新到 v0.8.0：夹具改 v4（`audioSources` 空数组、clip 8 个新字段）、`topKeys` 加 `audioSources`（10 项）、版本/迁移/未知版本断言、clip 键列表；新增 v0.8.0 用例（`add_audio_source`/`add_audio_clip`/`set_audio_clip`/`set_clip_loop`、`list_audio_sources`、`get_clip` 新字段、v3→v4 迁移提示、含音频 clip 与采样器的 `render` WAV）；`testV07ListMarkersQueryOp` 的 9-op 查询逐字符期望输出同步 clip 新字段；只改 `tests/acceptance/acceptance_test.cpp` | v0.8.0 FR-6 | O-1, O-2, O-3, O-4, O-5, O-6 | 完成 |
 
-## v0.9.0：效果与插件（草案，待冻结）
+## v0.9.0：效果与插件（已冻结，待实现）
 
 | 编号 | 任务 | 需求 | 依赖 | 状态 |
 |---|---|---|---|---|

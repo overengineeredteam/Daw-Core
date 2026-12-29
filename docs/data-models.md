@@ -1,6 +1,6 @@
 # 数据模型说明
 
-- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 冻结；已实现并发布 v0.5.0）；第 12 节为 v0.6.0 MIDI 语义补全模型（2026-12-26 冻结；已实现并发布 v0.6.0）；第 13 节为 v0.7.0 编辑增强模型（2026-12-27 冻结；已实现并发布 v0.7.0）；第 14 节为 v0.8.0 音频能力模型（2026-12-28 冻结；已实现并发布 v0.8.0）；第 15 节为 v0.9.0 效果与插件模型（2026-12-29 草案）
+- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 冻结；已实现并发布 v0.5.0）；第 12 节为 v0.6.0 MIDI 语义补全模型（2026-12-26 冻结；已实现并发布 v0.6.0）；第 13 节为 v0.7.0 编辑增强模型（2026-12-27 冻结；已实现并发布 v0.7.0）；第 14 节为 v0.8.0 音频能力模型（2026-12-28 冻结；已实现并发布 v0.8.0）；第 15 节为 v0.9.0 效果与插件模型（2026-12-29 冻结）
 - 日期：2026-12-22（第 9 节 2026-12-24；第 10 节 2026-12-25；第 11 节 2026-12-26；第 12 节 2026-12-26；第 13 节 2026-12-27；第 14 节 2026-12-28；第 15 节 2026-12-29）
 - 说明：v0.2.0 的模型与 JSON 见第 8 节；v0.3.0 离线引擎的模型见第 9 节；v0.4.0 实时播放的模型见第 10 节；v0.5.0 命令/查询入口的请求/响应模型见第 11 节；v0.8.0 音频能力的模型见第 14 节；v0.9.0 效果与插件的模型见第 15 节；第 2、3 节保留为 v0.1.0 的历史格式（`version 1`），并可由 8.5 节迁移。
 
@@ -1959,7 +1959,7 @@ WavReader（静态方法）
 
 ---
 
-## 15. v0.9.0：效果与插件数据模型（2026-12-29 草案）
+## 15. v0.9.0：效果与插件数据模型（2026-12-29 冻结）
 
 本节描述 v0.9.0「效果与插件」对权威文档模型与引擎模型的增量：`Track` 增加有序的效果插入链、`Effect` 模型与 4 个内置效果的参数表与 DSP 定义、`daw.project` schema v5、5 个效果命令、Track JSON 输出增加 `effects`、`RenderSnapshot` 携带效果、`Renderer` 的每轨效果链渲染。第 8 节的 `Project`/`Track`/`Clip` 与第 9–12 节的引擎模型、第 13 节的 marker/v3、第 14 节的 v4 音频模型是输入与渲染核心；第 11 节的查询/命令入口模型按本节增量扩展（`CommandResult.affectedEffects`、Track JSON 增加 `effects`；不新增查询 op）。发送/返回与总线、轨道分组、延迟补偿、插件宿主抽象不在本版本（ADR-0008 决策 1）。
 
@@ -2003,12 +2003,12 @@ WavReader（静态方法）
 
 - `Track` 在 `automation` 之后追加 `std::vector<Effect> effects;`（带默认值；`Track.effects` 的数组顺序即插入链顺序，第 0 个最先处理；`sortProject` **不**排序 `effects`；既有 `Track{...}` 聚合初始化继续合法——`effects` 位置在最后）。
 - 参数表是 `core` 的公开常量函数：`struct EffectParameterSpec { std::string_view name; double defaultValue; double minValue; double maxValue; };` 与 `const std::vector<EffectParameterSpec>& effectParameterSpecs(EffectKind kind);`（每个 kind 的列表按 `name` 字典序升序）。15.2 的表是该函数的权威内容。
-- 校验（`validateProject`，路径 `/tracks/<ti>/effects/<ei>/...`，按 tracks 顺序 → `effects` 数组顺序）：
+- 校验（`validateProject`，路径 `/tracks/<ti>/effects/<ei>/...`；**唯一规范顺序**，FR-1 直接引用本节）：
   1. `checkId(effect.id, IdKind::Effect, base + "/id")`：空 ID `ID must not be empty`；非空但非法 `invalid ID '<id>'`；序号重复 `duplicate ID sequence in '<id>'`；共享全局 `nextId` 与 `maxSequence_`。
-  2. 逐参数（`pi` 从 0 递增）：`name` 不在该 `kind` 的参数表中（含空名）→ `effect parameter '<name>' is not valid for <kind>`（`base + "/parameters/" + pi + "/name"`）。
-  3. 逐参数：`!std::isfinite(value)` → `effect parameter '<name>' must be finite`（`.../value`）；否则 `value < min || value > max` → `effect parameter '<name>' out of range <min>..<max>`（`.../value`；`<min>`/`<max>` 用最短往返形式写出，如 `0..0.95`、`-18..18`、`0.1..10`）。
-  4. 顺序与重复（`pi` 从 1 递增）：`parameters[pi].name == parameters[pi-1].name` → `effect parameter '<name>' is duplicated`（`base + "/parameters/" + pi`）；`parameters[pi].name < parameters[pi-1].name` → `effect parameters must be sorted by name`（`base + "/parameters/" + pi`）。
-  5. 缺失（按该 `kind` 参数表的 `name` 字典序逐个检查）：参数表中存在而 `parameters` 中没有的名字 → `effect parameter '<name>' is missing`（`base + "/parameters"`）。
+  2. 逐参数（`pi` 从 0 递增）的检查按下列顺序对每个参数做：先名字有效性（`name` 不在该 `kind` 参数表中，含空名 → `effect parameter '<name>' is not valid for <kind>`，`base + "/parameters/" + pi + "/name"`），再数值（`!std::isfinite(value)` → `effect parameter '<name>' must be finite`；否则 `value < min || value > max` → `effect parameter '<name>' out of range <min>..<max>`，`.../value`；`<min>`/`<max>` 用最短往返形式写出，如 `0..0.95`、`-18..18`、`0.1..10`）。
+  3. 顺序与重复（`pi` 从 1 递增，在参数表为空的边界下不执行）：`parameters[pi].name == parameters[pi-1].name` → `effect parameter '<name>' is duplicated`（`base + "/parameters/" + pi`）；否则 `parameters[pi].name < parameters[pi-1].name` → `effect parameters must be sorted by name`（`base + "/parameters/" + pi`）。
+  4. 缺失（按该 `kind` 参数表的 `name` 字典序逐个检查）：参数表中存在而 `parameters` 中没有的名字 → `effect parameter '<name>' is missing`（`base + "/parameters"`）。
+  - `checkTrack` 内的位置：`effects` 排在 `instrument` 之后、`clips` 之前（与 Track JSON 键序一致）；`checkTrack` 顺序为 `checkId` → name → channel → gain/pan → route → instrument（含采样器源引用）→ `effects` → `clips` → `automation`。
   - `effects` 不要求按 ID 排序（链顺序即数组顺序）；`Track.effects` 可为空。
 - 命令与查询：5 个效果命令（`docs/requirements.md` v0.9.0 FR-2）；`QueryJson::track`/`tracks` 输出 Track 的 `effects` 数组；`core::query` 不新增函数；`ProjectSummary` 不增加效果计数。
 
@@ -2070,7 +2070,7 @@ y[n] = b0·x[n] + b1·x[n−1] + b2·x[n−2] − a1·y[n−1] − a2·y[n−2] 
   a2 = 1 − alpha/A
 归一化：b0 /= a0; b1 /= a0; b2 /= a0; a1 /= a0; a2 /= a0。
 ```
-`g = 0` 时对应段有 `b0/a0 = 1`、`b1/a0 = a1/a0`、`b2/a0 = a2/a0`，从零状态起输出等于输入（三段全 0 dB 时整条 EQ 为恒等）。
+**恒等段规则**：`gainDb == 0`（`A == 1.0`）的段在 `prepare` 中按恒等段处理（`b0 = 1`、`b1 = b2 = a1 = a2 = 0`，`y = x`，不更新该段历史），避免直接 I 型递推在 `b1/a0 == a1/a0` 时因浮点结合顺序产生尾数级误差；三段全为恒等段时整条 EQ 精确旁通（输出逐位等于输入）。
 
 **`compressor`**：状态只有每轨一个 `gainDb`（初值 0.0）。每采样点：
 ```text
@@ -2097,7 +2097,7 @@ w = (w + 1) % maxFrames
 
 **`reverb`**（Freeverb 风格）：每声道 4 个并联 comb 后接 2 个串联 allpass。
 - comb 长度（帧）：`base = {1116, 1188, 1277, 1356}`，左声道 `L_i = max(1, floor(base_i·Fs/44100))`，右声道 `L_i = max(1, floor((base_i + 23)·Fs/44100))`；allpass 长度：`base = {556, 441}`，右声道同样 +23 帧。
-- 每声道 4 个 comb 与 2 个 allpass 各有缓冲（初值全 0）、指针 `idx`（初值 0）；comb 另有低通状态 `store`（初值 0）。
+- 每声道 4 个 comb 与 2 个 allpass 各有缓冲（初值全 0）、指针 `idx`（初值 0）；comb 另有低通状态 `store`（初值 0）。`damping` 直接作为 15.3 公式里的系数使用（不额外乘 Freeverb 原实现的 0.4 缩放）；缓冲元素为 `double`。
 - 每采样点：
 ```text
 inL = xL·0.015;  inR = xR·0.015
@@ -2149,7 +2149,7 @@ yR = (1 − mix)·xR + mix·outR
         }
   ```
   `value` 用 `formatNumber`（最短往返）；`enabled` 写 `true`/`false`；`kind` 写 `"eq"`/`"compressor"`/`"delay"`/`"reverb"`；参数按 `name` 字典序。
-- 解析（v5）：Track 的 `effects` 可省略（空）；存在时必须为数组（`tracks[<ti>].effects must be an array`），元素必须为对象（`tracks[<ti>].effects[<ei>] must be an object`）；`id` 字符串（`...effects[<ei>].id must be a string`）；`kind` 字符串且为四个枚举之一（`...effects[<ei>].kind is not a known effect kind: <kind>`，非字符串同样报此消息）；`enabled` 布尔（`...enabled must be a boolean`）；`parameters` 数组（`...parameters must be an array`），元素对象（`...parameters[<pi>] must be an object`）、`name` 字符串（`...parameters[<pi>].name must be a string`）、`value` 有限数（`...parameters[<pi>].value must be a number` / `must be a finite number`）；未知字段忽略；全部读入后统一 `validateProject` 校验（参数集合/顺序/范围、ID）。
+- 解析（v5）：Track 的 `effects` 可省略（空）；存在时必须为数组（`tracks[<ti>].effects must be an array`），元素必须为对象（`tracks[<ti>].effects[<ei>] must be an object`），元素字段 `id`/`kind`/`enabled`/`parameters` 必填：`id` 字符串（`...effects[<ei>].id must be a string`，缺失同）；`kind` 字符串且为四个枚举之一（非字符串报 `...effects[<ei>].kind must be a string`；字符串但不在四个枚举中报 `...effects[<ei>].kind is not a known effect kind: <kind>`）；`enabled` 布尔（`...enabled must be a boolean`）；`parameters` 数组（`...parameters must be an array`），元素对象（`...parameters[<pi>] must be an object`）、`name` 字符串（`...parameters[<pi>].name must be a string`，缺失同）、`value` 有限数（`...parameters[<pi>].value must be a number` / `must be a finite number`）；未知字段忽略；全部读入后统一 `validateProject` 校验（参数集合/顺序/范围、ID）。
 - 解析（v1–v4）：Track 不解析 `effects`（旧文档中若出现 `effects` 按未知字段丢弃、迁移后为空数组）；其余按各版本原规则；v2/v3/v4 各自的解析路径在末尾调用一次 `validateProject`（v1 走 `migrateV1` 后校验）。
 - 加载器分支：`version == 5` → `parseV5`（`sourceVersion = 5`）；`version == 4` → `parseV4`（`sourceVersion = 4`，Track 无 `effects`）；`version == 3/2/1` → 既有分支（`sourceVersion = 3/2/1`）；其他 → `unsupported version N`。只写 v5。
 - `kProjectVersion = 5`、`ProjectJson::kVersion = 5`；`LoadResult::sourceVersion` 为读入的 `version`（1..5）；CLI 迁移提示 `note: migrated project from version <sourceVersion> to version 5`。
@@ -2201,8 +2201,8 @@ v5 例子（Track 节选，`nextId = 14`）：一首轨道带一个 `eq`（`f12`
 ### 15.5 `RenderSnapshot` 与 `Renderer` 的效果模型
 
 - `RenderTrack` 末尾追加 `std::vector<core::Effect> effects;`（在 `samplerSourceIndex` 之后；`operator==` 仍 `= default`）。
-- `buildRenderSnapshot`（两个重载）：把 `track.effects` 按原顺序拷贝进 `RenderTrack.effects`；对每个效果按 15.1 同一套规则校验（不要求已校验工程；参数名无效/缺/多/重复/未排序 → `std::invalid_argument("render snapshot: effect '<id>' has invalid parameters")`；值非有限或越界 → `std::invalid_argument("render snapshot: effect '<id>' parameter '<name>' is out of range")`）。校验顺序：按 `tracks` 顺序 → 每轨 `effects` 顺序，每效果先 id 形式不做校验（ID 仅用于消息）、再参数名/顺序/缺失、再数值。
-- `Renderer::prepare` 校验（`std::invalid_argument`，失败保留旧的 prepared 状态）：对每个 `RenderTrack.effects` 的效果重复 15.1 校验，消息前缀为 `RenderSnapshot: `：`RenderSnapshot: effect '<id>' has invalid parameters`、`RenderSnapshot: effect '<id>' parameter '<name>' is out of range`、`RenderSnapshot: effect '<id>' has unknown kind`（`static_cast<int>(kind)` 不在 0..3 时，仅手构快照可能触发）。系数与缓冲在 `prepare` 中构建（15.3），`renderBlock` 不分配。
+- `buildRenderSnapshot`（两个重载）：把 `track.effects` 按原顺序拷贝进 `RenderTrack.effects`；对每个效果按 15.1 的规则校验，错误消息只有两条：参数名无效/重复/未排序/缺失 → `std::invalid_argument("render snapshot: effect '<id>' has invalid parameters")`（ID 仅用于消息，不校验 ID 格式）；值非有限**或**越界 → `std::invalid_argument("render snapshot: effect '<id>' parameter '<name>' is out of range")`（**非有限值在引擎层同样报 `out of range`**，与 `validateProject` 的 `must be finite` 不同；引擎只定义这两条消息）。检查顺序：按 `tracks` 顺序 → 每轨 `effects` 顺序 → 每效果按 15.1 的第 2 步顺序（逐参数先名字后数值）→ 第 3 步（重复/未排序）→ 第 4 步（缺失），即 15.1 的 2→3→4 步；遇到第一条错误立即抛出。校验放在既有轨道校验（gain/pan/instrument）之后、该轨 `clips` 展开之前（与 `checkTrack` 顺序一致）。
+- `Renderer::prepare` 校验（`std::invalid_argument`，失败保留旧的 prepared 状态）：对每个 `RenderTrack.effects` 的效果重复 15.1 的 2→3→4 步校验，消息前缀为 `RenderSnapshot: `：`RenderSnapshot: effect '<id>' has invalid parameters`（名字无效/重复/未排序/缺失）、`RenderSnapshot: effect '<id>' parameter '<name>' is out of range`（非有限或越界，同 15.5 的约定）、`RenderSnapshot: effect '<id>' has unknown kind`（`static_cast<int>(kind)` 不在 0..3 时，仅手构快照可能触发）。效果校验放在既有音频校验（`audioClips`/`audioSources`/`samplerSourceIndex`/clip 字段与 gain）**之后**、任何状态修改之前。系数与缓冲在 `prepare` 中构建（15.3），`renderBlock` 不分配；缓冲元素类型为 `double`（与 15.3 的 double 运算一致）；新效果状态在 `prepare` 中全部构建成功后才提交（失败保留旧的 prepared 状态）。
 - `renderBlock` 逐采样点（在 v0.8.0 ①–⑥ 之后）：⑦ 每轨效果链：对 `t = 0..tracks−1` 升序，`(L, R) = (trackLeft_[t], trackRight_[t])`，按 `RenderTrack.effects` 顺序执行 15.3 的状态机（`enabled == false` 旁路不更新状态），结果写回 `(trackLeft_[t], trackRight_[t])` → ⑧ 按 `trackIndex` 升序求和写出 master（与 v0.8.0 相同）。无效果轨道的值不变。
 - `totalFrames`：不加效果尾音（与 v0.8.0 相同）。
 - `locate(frame)`：既有清 voice、恢复通道状态之外，把全部效果状态复位到初值（15.3）。
@@ -2223,12 +2223,12 @@ v5 例子（Track 节选，`nextId = 14`）：一首轨道带一个 `eq`（`f12`
 工程：120 BPM、PPQ 960、48 kHz（每 tick 25 帧）；轨道 `t1` gain 1.0、pan 0、instrument `builtin.synth/default`；素材为一个音符（pitch 60，vel 100，0..480 tick）或直接给 `renderBlock` 的输入。
 
 - **delay**：`delayMs 10`（`D = llround(0.010 × 48000) = 480` 帧）、`feedback 0.5`、`mix 1.0`。输入为单位冲激（第 0 帧 `xL = xR = 1`，其余 0）：第 0 帧 `wet = buf[(0 + maxFrames − 480) % maxFrames] = 0` → 输出 0，`buf[0] = 1 + 0.5·0 = 1`；第 480 帧 `wet = buf[0] = 1` → 输出 1，`buf[480] = 0 + 0.5·1 = 0.5`；第 960 帧 `wet = buf[480] = 0.5` → 输出 0.5，`buf[960] = 0.25`；第 1440 帧输出 0.25，…… 即每隔 480 帧幅度按 `0.5^k` 衰减（1, 0.5, 0.25, 0.125, …）。`mix = 0` 时输出等于输入（干声）。
-- **compressor**：恒定输入 `xL = xR = 0.5`（`peakDb = 20·log10(0.5) ≈ −6.0206`）、`thresholdDb −18`、`ratio 4`、`makeupGainDb 0`：`over = 11.9794`、`targetDb = −11.9794·(1 − 0.25) = −8.9846 dB`；稳态 `gainDb → −8.9846`，增益 `g = 10^(−8.9846/20) ≈ 0.3556`，稳态输出约 `0.1778`。第 1 帧（`gainDb` 初值 0）：`gainDb = targetDb + attackCoef·(0 − targetDb)`，例如 `attackMs 10`、`Fs 48000` 时 `attackCoef = exp(−1/480) ≈ 0.99792`。
+- **compressor**：恒定输入 `xL = xR = 0.5`（`peakDb = 20·log10(0.5) = −6.02060`）、`thresholdDb −18`、`ratio 4`、`makeupGainDb 0`：`over = 11.97940`、`targetDb = −11.97940·(1 − 0.25) = −8.98455 dB`；稳态 `gainDb → −8.98455`，增益 `g = 10^(−8.98455/20) ≈ 0.355445`，稳态输出 `0.5·g ≈ 0.17772`（测试容差 ±1e-4）。第 1 帧（`gainDb` 初值 0）：`gainDb = targetDb + attackCoef·(0 − targetDb)`，例如 `attackMs 10`、`Fs 48000` 时 `attackCoef = exp(−1/480) ≈ 0.99792`。
 - **eq**：`lowGainDb = 6`、其余 0：对 120 Hz 以下信号有约 +6 dB 提升（稳态正弦幅度测试，容差按实现公式的逐样本参考）；`lowGainDb = midGainDb = highGainDb = 0` 时输出逐样本等于输入。
-- **reverb**：`roomSize 0.5` → `roomFeedback = 0.7 + 0.28·0.5 = 0.84`；`damping 0`；`mix 1`；`width 1`（`wet1 = 1`、`wet2 = 0`）。48 kHz 下左声道 comb 长度 `floor(1116·48000/44100) = 1214`、`floor(1188·48000/44100) = 1293`、`floor(1277·48000/44100) = 1389`、`floor(1356·48000/44100) = 1475`；allpass `floor(556·48000/44100) = 605`、`floor(441·48000/44100) = 480`；右声道各加 `floor(23·48000/44100) = 25` 帧（`1239/1318/1414/1500`、`630/505`）。整体输出在第 1214 + 605 + 480 ≈ 2299 帧之后才出现（串联延迟之和的最小值；更精确的首个非零帧按 15.3 逐行模拟得出），测试按逐行参考实现断言。
+- **reverb**：`roomSize 0.5` → `roomFeedback = 0.7 + 0.28·0.5 = 0.84`；`damping 0`；`mix 1`；`width 1`（`wet1 = 1`、`wet2 = 0`）。48 kHz 下左声道 comb 长度 `floor(1116·48000/44100) = 1214`、`floor(1188·48000/44100) = 1293`、`floor(1277·48000/44100) = 1389`、`floor(1356·48000/44100) = 1475`；allpass `floor(556·48000/44100) = 605`、`floor(441·48000/44100) = 480`；右声道各加 `floor(23·48000/44100) = 25` 帧（`1239/1318/1414/1500`、`630/505`）。allpass 的输出为 `out = −in + bufout`，输入有直通项，因此左声道首个非零输出出现在第 **1214** 帧（最短 comb 延迟处，值为 `0.015 × 0.84` 经 allpass 直通路径处理后的结果，按 15.3 逐行模拟），不是各延迟之和；测试以 15.3 的逐行参考实现断言首个非零帧与逐帧数值。
 - **链**：`delay`（`mix 1`、`delayMs 10`）→ `compressor`（`thresholdDb -60`、`ratio 20`、`attackMs 0.1`、`releaseMs 1`、`makeupGainDb 0`）：压缩器的输入是延迟器输出（下降沿与回声都被压缩），与反序不同。
 
-### 15.8 已确认的设计点（2026-12-29 草案，待冻结）
+### 15.8 已确认的设计点（2026-12-29 冻结）
 
 1. v0.9.0 只做内置效果（`eq`/`compressor`/`delay`/`reverb`）+ 每轨插入链 + `daw.project` v5 + 渲染；发送/返回与总线、轨道分组、延迟补偿、插件宿主抽象推迟到 v0.10.0（ADR-0008 决策 1）。
 2. `Effect { id, kind, enabled, parameters }`，`parameters` 是 `{ name, value }` 表，每种 `kind` 有固定参数表（名称、默认值、范围见 15.2），按 `name` 字典序严格升序、完整、无重复；`f` 前缀 ID；`Track.effects` 顺序即链顺序、不排序（ADR-0008 决策 2）。

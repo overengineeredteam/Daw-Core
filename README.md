@@ -4,7 +4,7 @@
 
 ## 当前版本
 
-**v0.9.0：效果与插件**（设计草案，2026-12-29：`Effect` 模型与 `Track.effects` 插入链、内置效果 `eq`/`compressor`/`delay`/`reverb`、`daw.project` v5（v1–v4 自动迁移）、效果命令 `add/remove_effect`/`set_effect_enabled`/`set_effect_param`/`move_effect`、Track JSON 输出 `effects`、`Renderer` 每轨效果链渲染；发送/返回与总线、轨道分组、延迟补偿、插件宿主抽象推迟到 v0.10.0；待实现）
+**v0.9.0：效果与插件**（设计已冻结，2026-12-29：`Effect` 模型与 `Track.effects` 插入链、内置效果 `eq`/`compressor`/`delay`/`reverb`、`daw.project` v5（v1–v4 自动迁移）、效果命令 `add/remove_effect`/`set_effect_enabled`/`set_effect_param`/`move_effect`、Track JSON 输出 `effects`、`Renderer` 每轨效果链渲染；发送/返回与总线、轨道分组、延迟补偿、插件宿主抽象推迟到 v0.10.0；待实现）
 
 **v0.8.0：音频能力**（已发布，2026-12-28：音频 clip 数据模型（`Clip.kind`、源引用、源偏移、增益、淡入淡出、循环）与 `Project.audioSources`；`daw.project` v4（v1/v2/v3 自动迁移）；音频命令 `add/remove_audio_source`/`add/set_audio_clip`/`set_clip_loop` 与查询 `list_audio_sources`；MIDI clip 循环；`io::WavReader`；基础采样器 `builtin.sampler`；CLI 音频源接线；验收套件更新到 v0.8.0、2789 检查；流式磁盘读取与时间拉伸/变调推迟到后续版本）
 

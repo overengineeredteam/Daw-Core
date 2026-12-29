@@ -1004,7 +1004,7 @@ void testJsonShape() {
     CHECK_TRUE("FR-3 shape", "shape project parsed", project.is_object());
     if (!project.is_object()) return;
     CHECK_EQ("FR-3 shape", "format field", project.value("format", ""), std::string("daw.project"));
-    CHECK_EQ("FR-3 shape", "version field", project.value("version", -1), 4);
+    CHECK_EQ("FR-3 shape", "version field", project.value("version", -1), 5);
     CHECK_EQ("FR-3 shape", "ppq field", project.value("ppq", -1), 960);
     CHECK_EQ("FR-3 shape", "nextId field", project.value("nextId", -1), 6);
 
@@ -1019,7 +1019,8 @@ void testJsonShape() {
              (std::vector<std::string>{"tick", "numerator", "denominator"}));
 
     const std::vector<std::string> trackKeys = {
-        "id", "name", "channel", "gain", "pan", "mute", "solo", "route", "instrument", "clips", "automation"};
+        "id", "name", "channel", "gain", "pan", "mute", "solo", "route", "instrument", "effects", "clips",
+        "automation"};
     CHECK_EQ("FR-3 shape", "track key order", objectKeys(text, "tracks/0"), trackKeys);
     CHECK_EQ("FR-3 shape", "instrument key order", objectKeys(text, "tracks/0/instrument"),
              (std::vector<std::string>{"id", "preset"}));
@@ -1031,7 +1032,7 @@ void testJsonShape() {
     const json* tr = findTrack(project, "Shape");
     CHECK_TRUE("FR-3 shape", "track present", tr != nullptr);
     if (!tr) return;
-    CHECK_EQ("FR-3 shape", "track has exactly the required keys", tr->size(), 11U);
+    CHECK_EQ("FR-3 shape", "track has exactly the required keys", tr->size(), 12U);
     CHECK_EQ("FR-3 shape", "track id", tr->value("id", ""), std::string("t1"));
     CHECK_EQ("FR-3 shape", "track name", tr->value("name", ""), std::string("Shape"));
     CHECK_EQ("FR-3 shape", "track channel default", tr->value("channel", -1), 0);
@@ -1044,6 +1045,7 @@ void testJsonShape() {
              std::string("builtin.synth"));
     CHECK_EQ("FR-3 shape", "track instrument preset", tr->value("instrument", json()).value("preset", ""),
              std::string("default"));
+    CHECK_EQ("FR-3 shape", "track effects default empty", tr->value("effects", json::array()).size(), 0U);
     CHECK_EQ("FR-3 shape", "track automation default empty", tr->value("automation", json::array()).size(), 0U);
     CHECK_EQ("FR-3 shape", "track clips count", tr->value("clips", json::array()).size(), 1U);
 
@@ -1243,7 +1245,7 @@ void testRoundTripMidiJsonMidiJson() {
     const std::string text2 = readTextFile(json2);
     CHECK_EQ("FR-6 roundtrip", "MIDI->JSON->MIDI->JSON JSON text identical", text2, text1);
     const json parsed1 = parseJsonOrNull(text1);
-    CHECK_EQ("FR-6 roundtrip", "output version 4", parsed1.value("version", -1), 4);
+    CHECK_EQ("FR-6 roundtrip", "output version 5", parsed1.value("version", -1), 5);
     CHECK_EQ("FR-6 roundtrip", "two tracks (empty conductor dropped)", parsed1["tracks"].size(), 2U);
 
     // Determinism: running the same conversion on the same inputs yields byte-identical output.
@@ -1280,7 +1282,7 @@ void testRoundTripMidiJsonMidiJson() {
 const std::string kCanonicalV2 =
     "{\n"
     "  \"format\": \"daw.project\",\n"
-    "  \"version\": 4,\n"
+    "  \"version\": 5,\n"
     "  \"ppq\": 960,\n"
     "  \"nextId\": 14,\n"
     "  \"tempoMap\": [\n"
@@ -1310,6 +1312,7 @@ const std::string kCanonicalV2 =
     "      \"solo\": false,\n"
     "      \"route\": \"master\",\n"
     "      \"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"default\" },\n"
+    "      \"effects\": [],\n"
     "      \"clips\": [\n"
     "        {\n"
     "          \"id\": \"c2\",\n"
@@ -1349,6 +1352,7 @@ const std::string kCanonicalV2 =
     "      \"solo\": false,\n"
     "      \"route\": \"master\",\n"
     "      \"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"default\" },\n"
+    "      \"effects\": [],\n"
     "      \"clips\": [\n"
     "        {\n"
     "          \"id\": \"c12\",\n"
@@ -1376,7 +1380,7 @@ const std::string kCanonicalV2 =
 const std::string kEmptyV2 =
     "{\n"
     "  \"format\": \"daw.project\",\n"
-    "  \"version\": 4,\n"
+    "  \"version\": 5,\n"
     "  \"ppq\": 960,\n"
     "  \"nextId\": 1,\n"
     "  \"tempoMap\": [\n"
@@ -1502,7 +1506,7 @@ const std::string kMigrationV1 =
 const std::string kMigrationV3 =
     "{\n"
     "  \"format\": \"daw.project\",\n"
-    "  \"version\": 4,\n"
+    "  \"version\": 5,\n"
     "  \"ppq\": 960,\n"
     "  \"nextId\": 10,\n"
     "  \"tempoMap\": [\n"
@@ -1532,6 +1536,7 @@ const std::string kMigrationV3 =
     "      \"solo\": false,\n"
     "      \"route\": \"master\",\n"
     "      \"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"default\" },\n"
+    "      \"effects\": [],\n"
     "      \"clips\": [\n"
     "        {\n"
     "          \"id\": \"c2\",\n"
@@ -1567,6 +1572,7 @@ const std::string kMigrationV3 =
     "      \"solo\": false,\n"
     "      \"route\": \"master\",\n"
     "      \"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"default\" },\n"
+    "      \"effects\": [],\n"
     "      \"clips\": [\n"
     "        {\n"
     "          \"id\": \"c8\",\n"
@@ -1601,7 +1607,7 @@ void testV1MigrationViaCli() {
     const RunResult run = runEdit("mig_empty", inJson, json::array(), outJson);
     CHECK_EQ("FR-7 migration", "edit v1 file exit 0", run.exitCode, 0);
     CHECK_TRUE("FR-7 migration", "edit v1 file prints migration notice to stderr",
-               run.err.find("migrated project from version 1 to version 4") != std::string::npos);
+               run.err.find("migrated project from version 1 to version 5") != std::string::npos);
     CHECK_EQ("FR-7 migration", "edit v1 stdout summary", run.out,
              std::string("tracks=2 notes=3 controlEvents=2 created=\n"));
     CHECK_TRUE("FR-7 migration", "migrated output written", fs::exists(outJson));
@@ -1610,7 +1616,7 @@ void testV1MigrationViaCli() {
     CHECK_EQ("FR-7 migration", "migrated v2 text matches expected", migrated, kMigrationV3);
 
     const json parsed = parseJsonOrNull(migrated);
-    CHECK_EQ("FR-7 migration", "migrated version 4", parsed.value("version", -1), 4);
+    CHECK_EQ("FR-7 migration", "migrated version 5", parsed.value("version", -1), 5);
     CHECK_EQ("FR-7 migration", "migrated nextId 10", parsed.value("nextId", -1), 10);
     CHECK_EQ("FR-7 migration", "migratedFromV1 is not written to JSON", parsed.contains("migratedFromV1"), false);
     CHECK_EQ("FR-7 migration", "timeline tempo preserved", parsed["tempoMap"].size(), 2U);
@@ -1658,12 +1664,12 @@ void testV1MigrationViaCli() {
     CHECK_EQ("FR-7 migration", "show v1 summary", showRun.out,
              std::string("ppq=960 tracks=2 clips=2 notes=3 controlEvents=2\n"));
     CHECK_TRUE("FR-7 migration", "show v1 prints migration notice",
-               showRun.err.find("migrated project from version 1 to version 4") != std::string::npos);
+               showRun.err.find("migrated project from version 1 to version 5") != std::string::npos);
 
     const RunResult notesRun = runCli({"notes", inJson.string(), "c2"});
     CHECK_EQ("FR-7 migration", "notes v1 exit 0", notesRun.exitCode, 0);
     CHECK_TRUE("FR-7 migration", "notes v1 prints migration notice",
-               notesRun.err.find("migrated project from version 1 to version 4") != std::string::npos);
+               notesRun.err.find("migrated project from version 1 to version 5") != std::string::npos);
     CHECK_EQ("FR-7 migration", "notes v1 uses migrated relative ticks and ids", notesRun.out,
              std::string("[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":480},"
                          "{\"id\":\"n4\",\"pitch\":62,\"velocity\":90,\"channel\":1,\"startTick\":480,\"durationTicks\":480}]\n"));
@@ -1671,7 +1677,7 @@ void testV1MigrationViaCli() {
     const RunResult controlsRun = runCli({"controls", inJson.string(), "c2"});
     CHECK_EQ("FR-7 migration", "controls v1 exit 0", controlsRun.exitCode, 0);
     CHECK_TRUE("FR-7 migration", "controls v1 prints migration notice",
-               controlsRun.err.find("migrated project from version 1 to version 4") != std::string::npos);
+               controlsRun.err.find("migrated project from version 1 to version 5") != std::string::npos);
     CHECK_EQ("FR-7 migration", "controls v1 uses migrated events", controlsRun.out,
              std::string("[{\"id\":\"e5\",\"tick\":0,\"type\":\"program_change\",\"channel\":2,\"program\":5},"
                          "{\"id\":\"e6\",\"tick\":240,\"type\":\"control_change\",\"channel\":2,\"number\":7,\"value\":100}]\n"));
@@ -1695,7 +1701,7 @@ void testV1MigrationViaCli() {
     const RunResult direct = runCli({"json2midi", inJson.string(), midDirect.string()});
     CHECK_EQ("FR-7 migration", "json2midi v1 exit 0", direct.exitCode, 0);
     CHECK_TRUE("FR-7 migration", "json2midi v1 prints migration notice",
-               direct.err.find("migrated project from version 1 to version 4") != std::string::npos);
+               direct.err.find("migrated project from version 1 to version 5") != std::string::npos);
     CHECK_EQ("FR-7 migration", "json2midi on v1 produces same bytes as migrated export",
              fs::exists(midDirect) ? readTextFile(midDirect) : std::string("<missing>"),
              fs::exists(mid1) ? readTextFile(mid1) : std::string("<missing>"));
@@ -1808,7 +1814,7 @@ void testV1MigrationEdgeCases() {
 const std::string kBaseV2 =
     "{\n"
     "  \"format\": \"daw.project\",\n"
-    "  \"version\": 4,\n"
+    "  \"version\": 5,\n"
     "  \"ppq\": 960,\n"
     "  \"nextId\": 10,\n"
     "  \"tempoMap\": [\n"
@@ -1836,6 +1842,7 @@ const std::string kBaseV2 =
     "      \"solo\": false,\n"
     "      \"route\": \"master\",\n"
     "      \"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"default\" },\n"
+    "      \"effects\": [],\n"
     "      \"clips\": [\n"
     "        {\n"
     "          \"id\": \"c2\",\n"
@@ -1871,6 +1878,7 @@ const std::string kBaseV2 =
     "      \"solo\": false,\n"
     "      \"route\": \"master\",\n"
     "      \"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"default\" },\n"
+    "      \"effects\": [],\n"
     "      \"clips\": [\n"
     "        {\n"
     "          \"id\": \"c8\",\n"
@@ -1912,8 +1920,8 @@ void testV1JsonValidationErrors() {
          "{\"format\":\"other\",\"version\":1,\"ppq\":960,"
          "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
          "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
-        {"unsupported version 5",
-         "{\"format\":\"daw.project\",\"version\":5,\"ppq\":960,"
+        {"unsupported version 6",
+         "{\"format\":\"daw.project\",\"version\":6,\"ppq\":960,"
          "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
          "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],\"tracks\":[]}"},
         {"unsupported version 0",
@@ -2109,7 +2117,7 @@ void testV2JsonValidationErrors() {
         Mutator mutate;
     };
     const std::vector<Case> invalid = {
-        {"unknown version 5", [](json& o) { o["version"] = 5; }},
+        {"unknown version 6", [](json& o) { o["version"] = 6; }},
         {"version non-integer", [](json& o) { o["version"] = "2"; }},
         {"missing version", [](json& o) { o.erase("version"); }},
         {"wrong format", [](json& o) { o["format"] = "other"; }},
@@ -2544,7 +2552,7 @@ void testCliEditEmptyBatchAndSummary() {
     if (!fs::exists(outPath)) return;
     const json out = parseJsonOrNull(readTextFile(outPath));
     CHECK_EQ("FR-5 edit", "output track renamed", out["tracks"][0].value("name", ""), std::string("Keys"));
-    CHECK_EQ("FR-5 edit", "output version 4", out.value("version", -1), 4);
+    CHECK_EQ("FR-5 edit", "output version 5", out.value("version", -1), 5);
     CHECK_EQ("FR-5 edit", "nextId unchanged when no created ids", out.value("nextId", -1), 10);
     const RunResult showRun = runCli({"show", outPath.string()});
     CHECK_EQ("FR-5 show", "show edited output", showRun.out,
@@ -3292,7 +3300,7 @@ void testRealMidiFileRoundTrip() {
     if (!fs::exists(json1)) return;
     const std::string text1 = readTextFile(json1);
     const json parsed1 = parseJsonOrNull(text1);
-    CHECK_EQ("FR-8 real file", "real file JSON version 4", parsed1.value("version", -1), 4);
+    CHECK_EQ("FR-8 real file", "real file JSON version 5", parsed1.value("version", -1), 5);
     CHECK_EQ("FR-8 real file", "real file three tracks", parsed1["tracks"].size(), 3U);
     CHECK_EQ("FR-8 real file", "real file three clips (one per track)", [&]() {
                  size_t n = 0;
@@ -3666,7 +3674,7 @@ void testMidiImportExportRoundTripStability() {
     CHECK_EQ("FR-8 stability", "midi2json #1 counts", r1.out.substr(0, r1.out.find('\n')),
              std::string("tracks=2 notes=3 controlEvents=3"));
     const json parsed = parseJsonOrNull(fs::exists(j1) ? readTextFile(j1) : "");
-    CHECK_EQ("FR-8 stability", "project version 4", parsed.value("version", -1), 4);
+    CHECK_EQ("FR-8 stability", "project version 5", parsed.value("version", -1), 5);
     CHECK_EQ("FR-8 stability", "nextId = 11", parsed.value("nextId", -1), 11);
     if (parsed.is_object() && parsed["tracks"].size() == 2U) {
         const json* leadClip = firstClipOfTrack(parsed, "Lead");
@@ -3867,12 +3875,12 @@ std::int64_t expectedSampleForTick(std::int64_t tick, int ppq, int sampleRate,
     return static_cast<std::int64_t>(frames >= 0 ? frames + 0.5L : frames - 0.5L);
 }
 
-// A minimal v4 project JSON with one or more tracks supplied by the caller.
+// A minimal v5 project JSON with one or more tracks supplied by the caller.
 json v2Project(const json& tracks, const json& tempoMap = json::array(),
                const json& timeSignatures = json::array()) {
     json project;
     project["format"] = "daw.project";
-    project["version"] = 4;
+    project["version"] = 5;
     project["ppq"] = 960;
     project["nextId"] = 1000;
     project["tempoMap"] = tempoMap.empty()
@@ -3900,7 +3908,7 @@ json v2Track(const std::string& id, const json& clips, double gain = 1.0, double
     return json{{"id", id}, {"name", id}, {"channel", 0}, {"gain", gain}, {"pan", pan},
                 {"mute", mute}, {"solo", solo}, {"route", "master"},
                 {"instrument", {{"id", instrumentId}, {"preset", preset}}},
-                {"clips", clips}, {"automation", automation}};
+                {"effects", json::array()}, {"clips", clips}, {"automation", automation}};
 }
 
 json v2Clip(const std::string& id, std::int64_t startTick, std::int64_t lengthTicks,
@@ -4096,7 +4104,7 @@ void testRenderV1Migration() {
     const RenderFile rendered = renderProjectText("v3_mig_v1", kMigrationV1);
     CHECK_EQ("v0.3 v1 migration", "render v1 exit 0", rendered.run.exitCode, 0);
     CHECK_TRUE("v0.3 v1 migration", "render v1 prints migration notice to stderr",
-               rendered.run.err.find("note: migrated project from version 1 to version 4") != std::string::npos);
+               rendered.run.err.find("note: migrated project from version 1 to version 5") != std::string::npos);
     CHECK_TRUE("v0.3 v1 migration", "stdout summary printed",
                rendered.run.out.rfind("rendered: ", 0) == 0);
     CHECK_TRUE("v0.3 v1 migration", "WAV file written", fs::exists(rendered.wavPath));
@@ -4564,7 +4572,7 @@ void testRenderErrorHandling() {
     // Unknown project version.
     {
         json project = dataModelExampleProject();
-        project["version"] = 5;
+        project["version"] = 6;
         expectNoWav("v3_err_version", project, 1, "unsupported version");
     }
     // Missing input file.
@@ -4697,7 +4705,7 @@ void testRenderPerformance60s() {
 const std::string kMarkersV3 =
     "{\n"
     "  \"format\": \"daw.project\",\n"
-    "  \"version\": 4,\n"
+    "  \"version\": 5,\n"
     "  \"ppq\": 960,\n"
     "  \"nextId\": 7,\n"
     "  \"tempoMap\": [\n"
@@ -4725,6 +4733,7 @@ const std::string kMarkersV3 =
     "      \"solo\": false,\n"
     "      \"route\": \"master\",\n"
     "      \"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"default\" },\n"
+    "      \"effects\": [],\n"
     "      \"clips\": [\n"
     "        {\n"
     "          \"id\": \"c2\",\n"
@@ -4761,11 +4770,11 @@ void testV07V3RoundTripAndSourceVersionHidden() {
     RunResult importRun;
     const json imported = midiToJson("v07_roundtrip", smf(0, 480, {track}), &importRun);
     CHECK_EQ("v0.7.0 roundtrip", "midi2json exit 0", importRun.exitCode, 0);
-    CHECK_EQ("v0.7.0 roundtrip", "midi2json output version 4", imported.value("version", -1), 4);
+    CHECK_EQ("v0.7.0 roundtrip", "midi2json output version 5", imported.value("version", -1), 5);
     if (fs::exists(gTmpDir / "v07_roundtrip.json")) {
         const std::string importedText = readTextFile(gTmpDir / "v07_roundtrip.json");
-        CHECK_TRUE("v0.7.0 roundtrip", "midi2json text has version 4 marker",
-                   importedText.find("\"version\": 4,") != std::string::npos);
+        CHECK_TRUE("v0.7.0 roundtrip", "midi2json text has version 5 marker",
+                   importedText.find("\"version\": 5,") != std::string::npos);
         CHECK_TRUE("v0.7.0 roundtrip", "midi2json text has empty audioSources array",
                    importedText.find("\"audioSources\": [\n  ],\n") != std::string::npos);
         CHECK_TRUE("v0.7.0 roundtrip", "midi2json text has empty markers array",
@@ -4825,13 +4834,13 @@ void testV07V3RoundTripAndSourceVersionHidden() {
                    fs::exists(outPath) && text.find("sourceVersion") == std::string::npos);
         CHECK_TRUE("v0.7.0 roundtrip", std::string(label) + " edit output has no migratedFromV1",
                    fs::exists(outPath) && text.find("migratedFromV1") == std::string::npos);
-        CHECK_TRUE("v0.7.0 roundtrip", std::string(label) + " edit output is version 4",
-                   fs::exists(outPath) && parseJsonOrNull(text).value("version", -1) == 4);
+        CHECK_TRUE("v0.7.0 roundtrip", std::string(label) + " edit output is version 5",
+                   fs::exists(outPath) && parseJsonOrNull(text).value("version", -1) == 5);
     }
 }
 
 void testV07V2ToV3Migration() {
-    const std::string notice = "note: migrated project from version 2 to version 4\n";
+    const std::string notice = "note: migrated project from version 2 to version 5\n";
     const fs::path v2Path = gTmpDir / "v07_v2_mig.json";
     const fs::path v2Out = gTmpDir / "v07_v2_mig_out.json";
     const fs::path queryPath = gTmpDir / "v07_v2_mig_query.json";
@@ -4856,7 +4865,7 @@ void testV07V2ToV3Migration() {
              std::string("tracks=2 notes=3 controlEvents=2 created=\n"));
     const std::string saved = fs::exists(v2Out) ? readTextFile(v2Out) : std::string("<missing>");
     const json parsed = parseJsonOrNull(saved);
-    CHECK_EQ("FR-7 migration", "v2 migrated output version 4", parsed.value("version", -1), 4);
+    CHECK_EQ("FR-7 migration", "v2 migrated output version 5", parsed.value("version", -1), 5);
     CHECK_EQ("FR-7 migration", "v2 migrated output empty markers", parsed.contains("markers") ? parsed["markers"].size() : 99U, 0U);
     CHECK_TRUE("FR-7 migration", "v2 migrated output has empty markers text",
                saved.find("\"markers\": [\n  ],\n") != std::string::npos);
@@ -4907,7 +4916,7 @@ void testV07V1ToV3Migration() {
     const RunResult editRun = runEdit("v07_v1_mig", v1Path, json::array(), v1Out);
     CHECK_EQ("FR-7 migration", "v1->v4 edit exit 0", editRun.exitCode, 0);
     CHECK_EQ("FR-7 migration", "v1->v4 edit exact migration notice", editRun.err,
-             std::string("note: migrated project from version 1 to version 4\n"));
+             std::string("note: migrated project from version 1 to version 5\n"));
     CHECK_EQ("FR-7 migration", "v1->v4 edit summary", editRun.out,
              std::string("tracks=2 notes=3 controlEvents=2 created=\n"));
     CHECK_EQ("FR-7 migration", "v1->v4 saved text matches canonical v4 fixture",
@@ -5115,12 +5124,12 @@ void testV07ListMarkersQueryOp() {
     CHECK_EQ("v0.7.0 list_markers", "9-op query exact output", mixedRun.out,
              "[{\"ppq\":960,\"tracks\":1,\"clips\":1,\"notes\":1,\"controlEvents\":1},"
              "[{\"id\":\"t1\",\"name\":\"Piano\",\"channel\":0,\"gain\":1.0,\"pan\":0.0,\"mute\":false,\"solo\":false,"
-             "\"route\":\"master\",\"instrument\":{\"id\":\"builtin.synth\",\"preset\":\"default\"},\"clips\":[{\"id\":\"c2\","
+             "\"route\":\"master\",\"instrument\":{\"id\":\"builtin.synth\",\"preset\":\"default\"},\"effects\":[],\"clips\":[{\"id\":\"c2\","
              "\"startTick\":0,\"lengthTicks\":960,\"notes\":[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,"
              "\"startTick\":0,\"durationTicks\":480}],\"controlEvents\":[{\"id\":\"e4\",\"tick\":0,\"type\":\"control_change\","
              "\"channel\":0,\"number\":7,\"value\":100}],\"kind\":\"midi\",\"sourceId\":\"\",\"sourceOffsetTicks\":0,\"gain\":1.0,\"fadeInTicks\":0,\"fadeOutTicks\":0,\"loopEnabled\":false,\"loopTicks\":0}],\"automation\":[]}],"
              "{\"id\":\"t1\",\"name\":\"Piano\",\"channel\":0,\"gain\":1.0,\"pan\":0.0,\"mute\":false,\"solo\":false,"
-             "\"route\":\"master\",\"instrument\":{\"id\":\"builtin.synth\",\"preset\":\"default\"},\"clips\":[{\"id\":\"c2\","
+             "\"route\":\"master\",\"instrument\":{\"id\":\"builtin.synth\",\"preset\":\"default\"},\"effects\":[],\"clips\":[{\"id\":\"c2\","
              "\"startTick\":0,\"lengthTicks\":960,\"notes\":[{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,"
              "\"startTick\":0,\"durationTicks\":480}],\"controlEvents\":[{\"id\":\"e4\",\"tick\":0,\"type\":\"control_change\","
              "\"channel\":0,\"number\":7,\"value\":100}],\"kind\":\"midi\",\"sourceId\":\"\",\"sourceOffsetTicks\":0,\"gain\":1.0,\"fadeInTicks\":0,\"fadeOutTicks\":0,\"loopEnabled\":false,\"loopTicks\":0}],\"automation\":[]},"
@@ -5394,39 +5403,39 @@ void testV07SplitAndMergeClips() {
     CHECK_TRUE("v0.7.0 split/merge", "merge non-adjacent: no output written", !fs::exists(errOut));
 }
 
-void testV07UnsupportedVersion5() {
-    const fs::path inPath = gTmpDir / "v07_version5.json";
-    const fs::path outJson = gTmpDir / "v07_version5_edit_out.json";
-    const fs::path outMid = gTmpDir / "v07_version5.mid";
+void testV07UnsupportedVersion6() {
+    const fs::path inPath = gTmpDir / "v07_version6.json";
+    const fs::path outJson = gTmpDir / "v07_version6_edit_out.json";
+    const fs::path outMid = gTmpDir / "v07_version6.mid";
     json doc = parseJsonOrNull(kBaseV2);
-    doc["version"] = 5;
+    doc["version"] = 6;
     writeTextFile(inPath, doc.dump());
-    const std::string exactError = "error: Project JSON: unsupported version 5\n";
+    const std::string exactError = "error: Project JSON: unsupported version 6\n";
 
     const RunResult showRun = runCli({"show", inPath.string()});
-    CHECK_TRUE("v0.7.0 version 5", "show version 5 non-zero", showRun.exitCode != 0);
-    CHECK_EQ("v0.7.0 version 5", "show version 5 exact stderr", showRun.err, exactError);
-    CHECK_EQ("v0.7.0 version 5", "show version 5 stdout empty", showRun.out, std::string());
+    CHECK_TRUE("v0.7.0 version 6", "show version 6 non-zero", showRun.exitCode != 0);
+    CHECK_EQ("v0.7.0 version 6", "show version 6 exact stderr", showRun.err, exactError);
+    CHECK_EQ("v0.7.0 version 6", "show version 6 stdout empty", showRun.out, std::string());
 
     fs::remove(outJson);
-    const RunResult editRun = runEdit("v07_version5", inPath, json::array(), outJson);
-    CHECK_TRUE("v0.7.0 version 5", "edit version 5 non-zero", editRun.exitCode != 0);
-    CHECK_EQ("v0.7.0 version 5", "edit version 5 exact stderr", editRun.err, exactError);
-    CHECK_TRUE("v0.7.0 version 5", "edit version 5 no output written", !fs::exists(outJson));
+    const RunResult editRun = runEdit("v07_version6", inPath, json::array(), outJson);
+    CHECK_TRUE("v0.7.0 version 6", "edit version 6 non-zero", editRun.exitCode != 0);
+    CHECK_EQ("v0.7.0 version 6", "edit version 6 exact stderr", editRun.err, exactError);
+    CHECK_TRUE("v0.7.0 version 6", "edit version 6 no output written", !fs::exists(outJson));
 
     fs::remove(outMid);
     const RunResult exportRun = runCli({"json2midi", inPath.string(), outMid.string()});
-    CHECK_TRUE("v0.7.0 version 5", "json2midi version 5 non-zero", exportRun.exitCode != 0);
-    CHECK_EQ("v0.7.0 version 5", "json2midi version 5 exact stderr", exportRun.err, exactError);
-    CHECK_TRUE("v0.7.0 version 5", "json2midi version 5 no output written", !fs::exists(outMid));
+    CHECK_TRUE("v0.7.0 version 6", "json2midi version 6 non-zero", exportRun.exitCode != 0);
+    CHECK_EQ("v0.7.0 version 6", "json2midi version 6 exact stderr", exportRun.err, exactError);
+    CHECK_TRUE("v0.7.0 version 6", "json2midi version 6 no output written", !fs::exists(outMid));
 }
 
 // ---------- v0.8.0: audio sources/clips, clip loops, sampler, WAV audio render ----------
-// Builds a v4 project with the given audio sources and tracks.
+// Builds a v5 project with the given audio sources and tracks.
 json v4AudioProject(const json& audioSources, const json& tracks) {
     json project;
     project["format"] = "daw.project";
-    project["version"] = 4;
+    project["version"] = 5;
     project["ppq"] = 960;
     project["nextId"] = 1000;
     project["tempoMap"] = json::array({{{"tick", 0}, {"microsecondsPerQuarter", 500000}}});
@@ -5470,7 +5479,7 @@ void testV08AudioCommandsViaEdit() {
     CHECK_TRUE("v0.8.0 audio", "audio add batch output written", fs::exists(outPath));
     if (!fs::exists(outPath)) return;
     const json saved = parseJsonOrNull(readTextFile(outPath));
-    CHECK_EQ("v0.8.0 audio", "saved version 4", saved.value("version", -1), 4);
+    CHECK_EQ("v0.8.0 audio", "saved version 5", saved.value("version", -1), 5);
     CHECK_EQ("v0.8.0 audio", "saved nextId 14", saved.value("nextId", -1), 14);
     CHECK_EQ("v0.8.0 audio", "saved audioSources count 2", saved["audioSources"].size(), 2U);
     if (saved["audioSources"].size() == 2U) {
@@ -5830,6 +5839,7 @@ void testV08V3ToV4MigrationNotice() {
     v3Doc["version"] = 3;
     v3Doc.erase("audioSources");
     for (auto& track : v3Doc["tracks"]) {
+        track.erase("effects");
         for (auto& clip : track["clips"]) {
             for (const char* key : {"kind", "sourceId", "sourceOffsetTicks", "gain",
                                     "fadeInTicks", "fadeOutTicks", "loopEnabled", "loopTicks"}) {
@@ -5841,7 +5851,7 @@ void testV08V3ToV4MigrationNotice() {
     const fs::path editOut = gTmpDir / "v08_v3_edit_out.json";
     writeTextFile(v3Path, v3Doc.dump());
 
-    const std::string notice = "note: migrated project from version 3 to version 4\n";
+    const std::string notice = "note: migrated project from version 3 to version 5\n";
     const RunResult showRun = runCli({"show", v3Path.string()});
     CHECK_EQ("v0.8.0 migration", "show v3 exit 0", showRun.exitCode, 0);
     CHECK_EQ("v0.8.0 migration", "show v3 exact migration notice", showRun.err, notice);
@@ -5858,12 +5868,12 @@ void testV08V3ToV4MigrationNotice() {
     if (fs::exists(editOut)) {
         const std::string saved = readTextFile(editOut);
         CHECK_EQ("v0.8.0 migration", "v3 migrated output equals canonical v4 fixture", saved, kBaseV2);
-        CHECK_TRUE("v0.8.0 migration", "v3 migrated output version 4 text",
-                   saved.find("\"version\": 4,") != std::string::npos);
+        CHECK_TRUE("v0.8.0 migration", "v3 migrated output version 5 text",
+                   saved.find("\"version\": 5,") != std::string::npos);
         CHECK_TRUE("v0.8.0 migration", "v3 migrated output empty audioSources text",
                    saved.find("\"audioSources\": [\n  ],\n") != std::string::npos);
         const json parsed = parseJsonOrNull(saved);
-        CHECK_EQ("v0.8.0 migration", "v3 migrated output version 4", parsed.value("version", -1), 4);
+        CHECK_EQ("v0.8.0 migration", "v3 migrated output version 5", parsed.value("version", -1), 5);
         CHECK_EQ("v0.8.0 migration", "v3 migrated output audioSources empty",
                  parsed.contains("audioSources") ? parsed["audioSources"].size() : 99U, 0U);
         const json* clip = findClip(parsed, "c2");
@@ -6079,6 +6089,710 @@ void testV08AudioClipAndSamplerRender() {
     CHECK_TRUE("v0.8.0 audio render", "metadata mismatch writes no WAV", !fs::exists(mismatchWav));
 }
 
+// ---------- v0.9.0: per-track effects (schema v5, effect commands, query, migration, render) ----------
+
+// Exact compact Track JSON (as produced by QueryJson::track) for kBaseV2's t1 with the
+// effects [f11 delay(disabled, default parameters), f10 eq(lowGainDb 3, midQ 2.5)].
+const char* const kEffectsTrackT1Compact =
+    "{\"id\":\"t1\",\"name\":\"Piano\",\"channel\":0,\"gain\":1.0,\"pan\":0.0,\"mute\":false,\"solo\":false,"
+    "\"route\":\"master\",\"instrument\":{\"id\":\"builtin.synth\",\"preset\":\"default\"},\"effects\":["
+    "{\"id\":\"f11\",\"kind\":\"delay\",\"enabled\":false,\"parameters\":[{\"name\":\"delayMs\",\"value\":250.0},"
+    "{\"name\":\"feedback\",\"value\":0.3},{\"name\":\"mix\",\"value\":0.5}]},"
+    "{\"id\":\"f10\",\"kind\":\"eq\",\"enabled\":true,\"parameters\":[{\"name\":\"highFreqHz\",\"value\":6000.0},"
+    "{\"name\":\"highGainDb\",\"value\":0.0},{\"name\":\"lowFreqHz\",\"value\":120.0},"
+    "{\"name\":\"lowGainDb\",\"value\":3.0},{\"name\":\"midFreqHz\",\"value\":1000.0},"
+    "{\"name\":\"midGainDb\",\"value\":0.0},{\"name\":\"midQ\",\"value\":2.5}]}],"
+    "\"clips\":[{\"id\":\"c2\",\"startTick\":100,\"lengthTicks\":1000,\"notes\":["
+    "{\"id\":\"n3\",\"pitch\":60,\"velocity\":100,\"channel\":0,\"startTick\":0,\"durationTicks\":480},"
+    "{\"id\":\"n4\",\"pitch\":64,\"velocity\":90,\"channel\":1,\"startTick\":480,\"durationTicks\":200}],"
+    "\"controlEvents\":[{\"id\":\"e5\",\"tick\":0,\"type\":\"control_change\",\"channel\":0,\"number\":7,"
+    "\"value\":100},{\"id\":\"e6\",\"tick\":100,\"type\":\"program_change\",\"channel\":0,\"program\":3}],"
+    "\"kind\":\"midi\",\"sourceId\":\"\",\"sourceOffsetTicks\":0,\"gain\":1.0,\"fadeInTicks\":0,"
+    "\"fadeOutTicks\":0,\"loopEnabled\":false,\"loopTicks\":0}],\"automation\":[]}";
+
+const char* const kPlainTrackT7Compact =
+    "{\"id\":\"t7\",\"name\":\"Bass\",\"channel\":2,\"gain\":1.0,\"pan\":0.0,\"mute\":false,\"solo\":false,"
+    "\"route\":\"master\",\"instrument\":{\"id\":\"builtin.synth\",\"preset\":\"default\"},\"effects\":[],"
+    "\"clips\":[{\"id\":\"c8\",\"startTick\":0,\"lengthTicks\":500,\"notes\":["
+    "{\"id\":\"n9\",\"pitch\":36,\"velocity\":80,\"channel\":2,\"startTick\":0,\"durationTicks\":500}],"
+    "\"controlEvents\":[],\"kind\":\"midi\",\"sourceId\":\"\",\"sourceOffsetTicks\":0,\"gain\":1.0,"
+    "\"fadeInTicks\":0,\"fadeOutTicks\":0,\"loopEnabled\":false,\"loopTicks\":0}],\"automation\":[]}";
+
+json v2EffectParam(const std::string& name, double value) {
+    return json{{"name", name}, {"value", value}};
+}
+
+json v2Effect(const std::string& id, const std::string& kind, bool enabled, const json& parameters) {
+    json effect;
+    effect["id"] = id;
+    effect["kind"] = kind;
+    effect["enabled"] = enabled;
+    effect["parameters"] = parameters;
+    return effect;
+}
+
+void testV09EffectsCommandsViaEdit() {
+    const fs::path basePath = gTmpDir / "v09_effects_base.json";
+    writeTextFile(basePath, kBaseV2);
+    const fs::path outPath = gTmpDir / "v09_effects_add_out.json";
+    const fs::path outRemoved = gTmpDir / "v09_effects_removed_out.json";
+    const fs::path outTrackRemoved = gTmpDir / "v09_effects_track_removed_out.json";
+
+    // kBaseV2 has nextId 10: add_effect eq allocates f10, add_effect delay allocates f11.
+    fs::remove(outPath);
+    const json batch = listOf(
+        cmd("add_effect", json{{"trackId", "t1"}, {"kind", "eq"},
+                               {"parameters", listOf(v2EffectParam("lowGainDb", 3.0))}}),
+        cmd("add_effect", json{{"trackId", "t1"}, {"kind", "delay"}}),
+        cmd("set_effect_enabled", json{{"effectId", "f11"}, {"enabled", false}}),
+        cmd("set_effect_param", json{{"effectId", "f10"}, {"name", "midQ"}, {"value", 2.5}}),
+        cmd("move_effect", json{{"effectId", "f11"}, {"index", 0}}));
+    const RunResult run = runEdit("v09_effects_add", basePath, batch, outPath);
+    CHECK_EQ("v0.9.0 effects", "effect batch exit 0", run.exitCode, 0);
+    CHECK_EQ("v0.9.0 effects", "effect batch stderr empty", run.err, std::string());
+    CHECK_EQ("v0.9.0 effects", "effect batch summary tracks/notes/controlEvents/created", run.out,
+             std::string("tracks=2 notes=3 controlEvents=2 created=f10,f11\n"));
+    CHECK_TRUE("v0.9.0 effects", "effect batch output written", fs::exists(outPath));
+    if (!fs::exists(outPath)) return;
+
+    const std::string savedText = readTextFile(outPath);
+    const json saved = parseJsonOrNull(savedText);
+    CHECK_EQ("v0.9.0 effects", "saved version 5", saved.value("version", -1), 5);
+    CHECK_EQ("v0.9.0 effects", "saved nextId 12 after f10 f11", saved.value("nextId", -1), 12);
+    if (saved.is_object() && saved["tracks"].size() == 2U) {
+        const json& t1 = saved["tracks"][0];
+        CHECK_EQ("v0.9.0 effects", "t1 effects count 2", t1["effects"].size(), 2U);
+        const json& t7 = saved["tracks"][1];
+        CHECK_EQ("v0.9.0 effects", "t7 effects empty", t7["effects"].size(), 0U);
+        if (t1["effects"].size() == 2U) {
+            // move_effect reorders the chain: [f11, f10].
+            const json& first = t1["effects"][0];
+            const json& second = t1["effects"][1];
+            CHECK_EQ("v0.9.0 effects", "effect order first id f11", first.value("id", ""), std::string("f11"));
+            CHECK_EQ("v0.9.0 effects", "effect order second id f10", second.value("id", ""), std::string("f10"));
+            CHECK_EQ("v0.9.0 effects", "f11 kind delay", first.value("kind", ""), std::string("delay"));
+            CHECK_EQ("v0.9.0 effects", "f11 enabled false", first.value("enabled", true), false);
+            CHECK_EQ("v0.9.0 effects", "f11 parameters count 3", first["parameters"].size(), 3U);
+            if (first["parameters"].size() == 3U) {
+                CHECK_EQ("v0.9.0 effects", "f11 param 0 delayMs name",
+                         first["parameters"][0].value("name", ""), std::string("delayMs"));
+                CHECK_EQ("v0.9.0 effects", "f11 param 0 delayMs value",
+                         first["parameters"][0].value("value", -1.0), 250.0);
+                CHECK_EQ("v0.9.0 effects", "f11 param 1 feedback name",
+                         first["parameters"][1].value("name", ""), std::string("feedback"));
+                CHECK_EQ("v0.9.0 effects", "f11 param 1 feedback value",
+                         first["parameters"][1].value("value", -1.0), 0.3);
+                CHECK_EQ("v0.9.0 effects", "f11 param 2 mix name",
+                         first["parameters"][2].value("name", ""), std::string("mix"));
+                CHECK_EQ("v0.9.0 effects", "f11 param 2 mix value",
+                         first["parameters"][2].value("value", -1.0), 0.5);
+            }
+            CHECK_EQ("v0.9.0 effects", "f10 kind eq", second.value("kind", ""), std::string("eq"));
+            CHECK_EQ("v0.9.0 effects", "f10 enabled true", second.value("enabled", false), true);
+            CHECK_EQ("v0.9.0 effects", "f10 parameters count 7", second["parameters"].size(), 7U);
+            if (second["parameters"].size() == 7U) {
+                const char* names[7] = {"highFreqHz", "highGainDb", "lowFreqHz", "lowGainDb",
+                                        "midFreqHz", "midGainDb", "midQ"};
+                for (int pi = 0; pi < 7; ++pi) {
+                    CHECK_EQ("v0.9.0 effects", "f10 param " + std::to_string(pi) + " sorted name",
+                             second["parameters"][pi].value("name", ""), std::string(names[pi]));
+                }
+                CHECK_EQ("v0.9.0 effects", "f10 lowFreqHz default",
+                         second["parameters"][2].value("value", -1.0), 120.0);
+                CHECK_EQ("v0.9.0 effects", "f10 lowGainDb 3.0",
+                         second["parameters"][3].value("value", -99.0), 3.0);
+                CHECK_EQ("v0.9.0 effects", "f10 midFreqHz default",
+                         second["parameters"][4].value("value", -1.0), 1000.0);
+                CHECK_EQ("v0.9.0 effects", "f10 midQ 2.5",
+                         second["parameters"][6].value("value", -99.0), 2.5);
+            }
+        }
+    }
+    CHECK_TRUE("v0.9.0 effects", "saved text has effects array right after instrument",
+               savedText.find("\"instrument\": { \"id\": \"builtin.synth\", \"preset\": \"default\" },\n"
+                              "      \"effects\": [") != std::string::npos);
+    CHECK_TRUE("v0.9.0 effects", "saved text writes f11 block before f10 block",
+               savedText.find("\"id\": \"f11\"") != std::string::npos &&
+                   savedText.find("\"id\": \"f11\"") < savedText.find("\"id\": \"f10\""));
+
+    // remove_effect f11 leaves only f10; nextId is not rolled back.
+    fs::remove(outRemoved);
+    const RunResult removeRun = runEdit("v09_effects_remove", outPath,
+        listOf(cmd("remove_effect", json{{"effectId", "f11"}})), outRemoved);
+    CHECK_EQ("v0.9.0 effects", "remove_effect exit 0", removeRun.exitCode, 0);
+    CHECK_EQ("v0.9.0 effects", "remove_effect stderr empty", removeRun.err, std::string());
+    CHECK_EQ("v0.9.0 effects", "remove_effect summary", removeRun.out,
+             std::string("tracks=2 notes=3 controlEvents=2 created=\n"));
+    if (fs::exists(outRemoved)) {
+        const json removed = parseJsonOrNull(readTextFile(outRemoved));
+        if (removed.is_object() && removed["tracks"].size() == 2U) {
+            CHECK_EQ("v0.9.0 effects", "remove_effect leaves one effect",
+                     removed["tracks"][0]["effects"].size(), 1U);
+            if (removed["tracks"][0]["effects"].size() == 1U) {
+                CHECK_EQ("v0.9.0 effects", "remaining effect id f10",
+                         removed["tracks"][0]["effects"][0].value("id", ""), std::string("f10"));
+            }
+            CHECK_EQ("v0.9.0 effects", "remove_effect keeps nextId", removed.value("nextId", -1), 12);
+        }
+    } else {
+        CHECK_TRUE("v0.9.0 effects", "remove_effect output written", false);
+    }
+
+    // remove_track t1 removes its two effects with the track; nextId stays 12.
+    fs::remove(outTrackRemoved);
+    const RunResult trackRemoveRun = runEdit("v09_effects_track_remove", outPath,
+        listOf(cmd("remove_track", json{{"trackId", "t1"}})), outTrackRemoved);
+    CHECK_EQ("v0.9.0 effects", "remove_track with effects exit 0", trackRemoveRun.exitCode, 0);
+    CHECK_EQ("v0.9.0 effects", "remove_track with effects stderr empty", trackRemoveRun.err, std::string());
+    CHECK_EQ("v0.9.0 effects", "remove_track with effects summary", trackRemoveRun.out,
+             std::string("tracks=1 notes=1 controlEvents=0 created=\n"));
+    if (fs::exists(outTrackRemoved)) {
+        const std::string text = readTextFile(outTrackRemoved);
+        const json after = parseJsonOrNull(text);
+        CHECK_EQ("v0.9.0 effects", "remove_track leaves t7 only", after["tracks"].size(), 1U);
+        CHECK_EQ("v0.9.0 effects", "remove_track nextId kept", after.value("nextId", -1), 12);
+        CHECK_TRUE("v0.9.0 effects", "removed track effects gone from text",
+                   text.find("\"f10\"") == std::string::npos && text.find("\"f11\"") == std::string::npos);
+        if (after.is_object() && after["tracks"].size() == 1U) {
+            CHECK_EQ("v0.9.0 effects", "remaining track t7", after["tracks"][0].value("id", ""), std::string("t7"));
+            CHECK_EQ("v0.9.0 effects", "remaining track effects empty", after["tracks"][0]["effects"].size(), 0U);
+        }
+    } else {
+        CHECK_TRUE("v0.9.0 effects", "remove_track output written", false);
+    }
+
+    // All four kinds on the empty track t7: compressor (defaults), reverb (partial parameters),
+    // eq (two explicit parameters); truncated kind is the default preset.
+    const fs::path outKinds = gTmpDir / "v09_effects_kinds_out.json";
+    fs::remove(outKinds);
+    const json kindsBatch = listOf(
+        cmd("add_effect", json{{"trackId", "t7"}, {"kind", "compressor"}}),
+        cmd("add_effect", json{{"trackId", "t7"}, {"kind", "reverb"},
+                               {"parameters", listOf(v2EffectParam("roomSize", 0.3),
+                                                     v2EffectParam("damping", 0.1),
+                                                     v2EffectParam("mix", 0.25))}}),
+        cmd("add_effect", json{{"trackId", "t7"}, {"kind", "eq"},
+                               {"parameters", listOf(v2EffectParam("highGainDb", -1.5),
+                                                     v2EffectParam("lowGainDb", 2.0))}}));
+    const RunResult kindsRun = runEdit("v09_effects_kinds", basePath, kindsBatch, outKinds);
+    CHECK_EQ("v0.9.0 effects", "add compressor/reverb/eq exit 0", kindsRun.exitCode, 0);
+    CHECK_EQ("v0.9.0 effects", "add compressor/reverb/eq stderr empty", kindsRun.err, std::string());
+    CHECK_EQ("v0.9.0 effects", "add compressor/reverb/eq summary", kindsRun.out,
+             std::string("tracks=2 notes=3 controlEvents=2 created=f10,f11,f12\n"));
+    if (fs::exists(outKinds)) {
+        const json kinds = parseJsonOrNull(readTextFile(outKinds));
+        if (kinds.is_object() && kinds["tracks"].size() == 2U) {
+            const json& effs = kinds["tracks"][1]["effects"];
+            CHECK_EQ("v0.9.0 effects", "t7 chain has 3 effects in append order", effs.size(), 3U);
+            if (effs.size() == 3U) {
+                CHECK_EQ("v0.9.0 effects", "t7 chain 0 compressor", effs[0].value("kind", ""),
+                         std::string("compressor"));
+                CHECK_EQ("v0.9.0 effects", "t7 chain 0 id f10", effs[0].value("id", ""), std::string("f10"));
+                CHECK_EQ("v0.9.0 effects", "compressor parameters count 5", effs[0]["parameters"].size(), 5U);
+                if (effs[0]["parameters"].size() == 5U) {
+                    CHECK_EQ("v0.9.0 effects", "compressor param 0 attackMs name",
+                             effs[0]["parameters"][0].value("name", ""), std::string("attackMs"));
+                    CHECK_EQ("v0.9.0 effects", "compressor ratio default 4",
+                             effs[0]["parameters"][2].value("value", -1.0), 4.0);
+                    CHECK_EQ("v0.9.0 effects", "compressor thresholdDb default -18",
+                             effs[0]["parameters"][4].value("value", 1.0), -18.0);
+                }
+                CHECK_EQ("v0.9.0 effects", "t7 chain 1 reverb", effs[1].value("kind", ""),
+                         std::string("reverb"));
+                CHECK_EQ("v0.9.0 effects", "reverb parameters count 4", effs[1]["parameters"].size(), 4U);
+                if (effs[1]["parameters"].size() == 4U) {
+                    CHECK_EQ("v0.9.0 effects", "reverb damping 0.1",
+                             effs[1]["parameters"][0].value("value", -1.0), 0.1);
+                    CHECK_EQ("v0.9.0 effects", "reverb mix 0.25",
+                             effs[1]["parameters"][1].value("value", -1.0), 0.25);
+                    CHECK_EQ("v0.9.0 effects", "reverb roomSize 0.3",
+                             effs[1]["parameters"][2].value("value", -1.0), 0.3);
+                    CHECK_EQ("v0.9.0 effects", "reverb width default 1.0",
+                             effs[1]["parameters"][3].value("value", -1.0), 1.0);
+                }
+                CHECK_EQ("v0.9.0 effects", "t7 chain 2 eq", effs[2].value("kind", ""), std::string("eq"));
+            }
+        }
+    } else {
+        CHECK_TRUE("v0.9.0 effects", "add compressor/reverb/eq output written", false);
+    }
+}
+
+void testV09EffectsCommandErrorsViaEdit() {
+    const fs::path basePath = gTmpDir / "v09_err_base.json";
+    writeTextFile(basePath, kBaseV2);
+    const fs::path outPath = gTmpDir / "v09_err_out.json";
+
+    struct Case {
+        const char* name;
+        json commands;
+        const char* stderrText;
+    };
+    const std::vector<Case> cases = {
+        {"add_effect unknown kind", listOf(cmd("add_effect", json{{"trackId", "t1"}, {"kind", "flanger"}})),
+         "error: unknown effect kind 'flanger'\n"},
+        {"add_effect unknown track", listOf(cmd("add_effect", json{{"trackId", "t99"}, {"kind", "eq"}})),
+         "error: track 't99' does not exist\n"},
+        {"add_effect unknown parameter name",
+         listOf(cmd("add_effect", json{{"trackId", "t1"}, {"kind", "eq"},
+                                       {"parameters", listOf(v2EffectParam("bogus", 1.0))}})),
+         "error: effect parameter 'bogus' is not valid for eq\n"},
+        {"add_effect out of range parameter",
+         listOf(cmd("add_effect", json{{"trackId", "t1"}, {"kind", "delay"},
+                                       {"parameters", listOf(v2EffectParam("mix", 1.5))}})),
+         "error: effect parameter 'mix' out of range 0..1\n"},
+        {"add_effect huge out-of-range parameter",
+         listOf(cmd("add_effect", json{{"trackId", "t1"}, {"kind", "delay"},
+                                       {"parameters", listOf(v2EffectParam("mix", 1e308))}})),
+         "error: effect parameter 'mix' out of range 0..1\n"},
+        {"add_effect delayMs below range",
+         listOf(cmd("add_effect", json{{"trackId", "t1"}, {"kind", "delay"},
+                                       {"parameters", listOf(v2EffectParam("delayMs", 0.0))}})),
+         "error: effect parameter 'delayMs' out of range 1..2000\n"},
+        {"remove_effect unknown id", listOf(cmd("remove_effect", json{{"effectId", "f99"}})),
+         "error: effect 'f99' does not exist\n"},
+        {"set_effect_enabled unknown id",
+         listOf(cmd("set_effect_enabled", json{{"effectId", "f99"}, {"enabled", false}})),
+         "error: effect 'f99' does not exist\n"},
+        {"set_effect_param unknown effect",
+         listOf(cmd("set_effect_param", json{{"effectId", "f99"}, {"name", "lowGainDb"}, {"value", 1.0}})),
+         "error: effect 'f99' does not exist\n"},
+        {"move_effect unknown effect",
+         listOf(cmd("move_effect", json{{"effectId", "f99"}, {"index", 0}})),
+         "error: effect 'f99' does not exist\n"},
+        {"set_effect_param invalid parameter name",
+         listOf(cmd("add_effect", json{{"trackId", "t1"}, {"kind", "eq"}}),
+                cmd("set_effect_param", json{{"effectId", "f10"}, {"name", "bogus"}, {"value", 1.0}})),
+         "error: effect parameter 'bogus' is not valid for eq\n"},
+        {"set_effect_param parameter of another kind",
+         listOf(cmd("add_effect", json{{"trackId", "t1"}, {"kind", "eq"}}),
+                cmd("set_effect_param", json{{"effectId", "f10"}, {"name", "delayMs"}, {"value", 100.0}})),
+         "error: effect parameter 'delayMs' is not valid for eq\n"},
+        {"set_effect_param out of range",
+         listOf(cmd("add_effect", json{{"trackId", "t1"}, {"kind", "eq"}}),
+                cmd("set_effect_param", json{{"effectId", "f10"}, {"name", "lowGainDb"}, {"value", 19.0}})),
+         "error: effect parameter 'lowGainDb' out of range -18..18\n"},
+        {"move_effect index out of range (1 effect)",
+         listOf(cmd("add_effect", json{{"trackId", "t1"}, {"kind", "eq"}}),
+                cmd("move_effect", json{{"effectId", "f10"}, {"index", 1}})),
+         "error: effect index out of range 0..0\n"},
+        {"move_effect negative index",
+         listOf(cmd("add_effect", json{{"trackId", "t1"}, {"kind", "eq"}}),
+                cmd("move_effect", json{{"effectId", "f10"}, {"index", -1}})),
+         "error: effect index out of range 0..0\n"},
+        {"move_effect index out of range (2 effects)",
+         listOf(cmd("add_effect", json{{"trackId", "t1"}, {"kind", "eq"}}),
+                cmd("add_effect", json{{"trackId", "t1"}, {"kind", "delay"}}),
+                cmd("move_effect", json{{"effectId", "f10"}, {"index", 2}})),
+         "error: effect index out of range 0..1\n"},
+    };
+    for (const auto& c : cases) {
+        fs::remove(outPath);
+        const RunResult run = runEdit("v09_effect_err", basePath, c.commands, outPath);
+        CHECK_TRUE("v0.9.0 effects errors", std::string(c.name) + ": non-zero exit", run.exitCode != 0);
+        CHECK_EQ("v0.9.0 effects errors", std::string(c.name) + ": exact stderr", run.err,
+                 std::string(c.stderrText));
+        CHECK_EQ("v0.9.0 effects errors", std::string(c.name) + ": stdout empty", run.out, std::string());
+        CHECK_TRUE("v0.9.0 effects errors", std::string(c.name) + ": no output written", !fs::exists(outPath));
+    }
+
+    // Batch atomicity: a failing effect command midway must not persist earlier effect changes.
+    {
+        fs::remove(outPath);
+        const json batch = listOf(
+            cmd("add_effect", json{{"trackId", "t1"}, {"kind", "eq"}}),
+            cmd("set_effect_enabled", json{{"effectId", "f10"}, {"enabled", false}}),
+            cmd("set_effect_param", json{{"effectId", "f10"}, {"name", "lowGainDb"}, {"value", 99.0}}));
+        const RunResult run = runEdit("v09_effect_rollback", basePath, batch, outPath);
+        CHECK_EQ("v0.9.0 effects errors", "failing effect batch exits 1", run.exitCode, 1);
+        CHECK_EQ("v0.9.0 effects errors", "failing effect batch exact stderr", run.err,
+                 std::string("error: effect parameter 'lowGainDb' out of range -18..18\n"));
+        CHECK_TRUE("v0.9.0 effects errors", "failing effect batch writes nothing", !fs::exists(outPath));
+    }
+
+    // Command JSON schema errors for the 5 effect ops.
+    struct SchemaCase {
+        const char* name;
+        json commands;
+    };
+    const std::vector<SchemaCase> schemaCases = {
+        {"add_effect missing trackId", listOf(cmd("add_effect", json{{"kind", "eq"}}))},
+        {"add_effect missing kind", listOf(cmd("add_effect", json{{"trackId", "t1"}}))},
+        {"add_effect kind not string", listOf(cmd("add_effect", json{{"trackId", "t1"}, {"kind", 7}}))},
+        {"add_effect parameters not array",
+         listOf(cmd("add_effect", json{{"trackId", "t1"}, {"kind", "eq"}, {"parameters", json::object()}}))},
+        {"add_effect parameter entry not object",
+         listOf(cmd("add_effect", json{{"trackId", "t1"}, {"kind", "eq"}, {"parameters", json::array({1})}}))},
+        {"add_effect parameter name not string",
+         listOf(cmd("add_effect", json{{"trackId", "t1"}, {"kind", "eq"},
+                                       {"parameters", json::array({json{{"name", 1}, {"value", 1.0}}})}}))},
+        {"add_effect parameter value not number",
+         listOf(cmd("add_effect", json{{"trackId", "t1"}, {"kind", "eq"},
+                                       {"parameters", json::array({json{{"name", "lowGainDb"}, {"value", "x"}}})}}))},
+        {"remove_effect missing effectId", listOf(cmd("remove_effect", json::object()))},
+        {"set_effect_enabled missing enabled",
+         listOf(cmd("set_effect_enabled", json{{"effectId", "f10"}}))},
+        {"set_effect_enabled enabled not bool",
+         listOf(cmd("set_effect_enabled", json{{"effectId", "f10"}, {"enabled", 1}}))},
+        {"set_effect_param missing name",
+         listOf(cmd("set_effect_param", json{{"effectId", "f10"}, {"value", 1.0}}))},
+        {"set_effect_param missing value",
+         listOf(cmd("set_effect_param", json{{"effectId", "f10"}, {"name", "lowGainDb"}}))},
+        {"set_effect_param value not number",
+         listOf(cmd("set_effect_param", json{{"effectId", "f10"}, {"name", "lowGainDb"}, {"value", "x"}}))},
+        {"move_effect missing index",
+         listOf(cmd("move_effect", json{{"effectId", "f10"}}))},
+        {"move_effect index not integer",
+         listOf(cmd("move_effect", json{{"effectId", "f10"}, {"index", 0.5}}))},
+    };
+    for (const auto& c : schemaCases) {
+        fs::remove(outPath);
+        const RunResult run = runEdit("v09_effect_schema", basePath, c.commands, outPath);
+        CHECK_TRUE("v0.9.0 effects errors", std::string(c.name) + ": schema error non-zero",
+                   run.exitCode != 0);
+        CHECK_TRUE("v0.9.0 effects errors", std::string(c.name) + ": schema error mentions Command JSON",
+                   run.err.find("error: Command JSON:") != std::string::npos);
+        CHECK_EQ("v0.9.0 effects errors", std::string(c.name) + ": stdout empty", run.out, std::string());
+        CHECK_TRUE("v0.9.0 effects errors", std::string(c.name) + ": no output written",
+                   !fs::exists(outPath));
+    }
+
+    // Non-finite numbers cannot be written in JSON; the parser rejects an overflowing literal
+    // (1e400) as a Command JSON error and writes nothing.
+    {
+        fs::remove(outPath);
+        const std::string overflowCommands =
+            R"({"schema":1,"baseVersion":0,"commands":[{"op":"add_effect","args":{"trackId":"t1","kind":"delay","parameters":[{"name":"mix","value":1e400}]}}]})";
+        const RunResult run = runEditText("v09_effect_overflow", basePath, overflowCommands, outPath);
+        CHECK_EQ("v0.9.0 effects errors", "add_effect 1e400 literal exit 1", run.exitCode, 1);
+        CHECK_TRUE("v0.9.0 effects errors", "add_effect 1e400 literal Command JSON error",
+                   run.err.rfind("error: Command JSON:", 0) == 0 &&
+                       run.err.find("1e400") != std::string::npos);
+        CHECK_EQ("v0.9.0 effects errors", "add_effect 1e400 literal stdout empty", run.out, std::string());
+        CHECK_TRUE("v0.9.0 effects errors", "add_effect 1e400 literal no output written",
+                   !fs::exists(outPath));
+    }
+}
+
+void testV09EffectsQueryOutput() {
+    const fs::path basePath = gTmpDir / "v09_query_base.json";
+    const fs::path projectPath = gTmpDir / "v09_query_project.json";
+    const fs::path queryPath = gTmpDir / "v09_query.json";
+    writeTextFile(basePath, kBaseV2);
+    fs::remove(projectPath);
+    const json batch = listOf(
+        cmd("add_effect", json{{"trackId", "t1"}, {"kind", "eq"},
+                               {"parameters", listOf(v2EffectParam("lowGainDb", 3.0))}}),
+        cmd("add_effect", json{{"trackId", "t1"}, {"kind", "delay"}}),
+        cmd("set_effect_enabled", json{{"effectId", "f11"}, {"enabled", false}}),
+        cmd("set_effect_param", json{{"effectId", "f10"}, {"name", "midQ"}, {"value", 2.5}}),
+        cmd("move_effect", json{{"effectId", "f11"}, {"index", 0}}));
+    const RunResult editRun = runEdit("v09_query_build", basePath, batch, projectPath);
+    CHECK_EQ("v0.9.0 effects query", "query fixture edit exit 0", editRun.exitCode, 0);
+    if (!fs::exists(projectPath)) {
+        CHECK_TRUE("v0.9.0 effects query", "query fixture written", false);
+        return;
+    }
+
+    // get_track exact output with non-empty effects (key order id/kind/enabled/parameters).
+    writeTextFile(queryPath, R"({"schema":1,"queries":[{"op":"get_track","args":{"trackId":"t1"}}]})");
+    const RunResult getRun = runCli({"query", projectPath.string(), queryPath.string()});
+    CHECK_EQ("v0.9.0 effects query", "get_track exit 0", getRun.exitCode, 0);
+    CHECK_EQ("v0.9.0 effects query", "get_track stderr empty", getRun.err, std::string());
+    CHECK_EQ("v0.9.0 effects query", "get_track exact output", getRun.out,
+             std::string("[") + kEffectsTrackT1Compact + "]\n");
+    CHECK_EQ("v0.9.0 effects query", "get_track key order",
+             objectKeys(getRun.out, "0"),
+             (std::vector<std::string>{"id", "name", "channel", "gain", "pan", "mute", "solo", "route",
+                                       "instrument", "effects", "clips", "automation"}));
+    CHECK_EQ("v0.9.0 effects query", "get_track effect key order",
+             objectKeys(getRun.out, "0/effects/0"),
+             (std::vector<std::string>{"id", "kind", "enabled", "parameters"}));
+    CHECK_EQ("v0.9.0 effects query", "get_track parameter key order",
+             objectKeys(getRun.out, "0/effects/1/parameters/0"),
+             (std::vector<std::string>{"name", "value"}));
+
+    // list_tracks exact output: t1 carries effects, t7 has "effects":[].
+    writeTextFile(queryPath, R"({"schema":1,"queries":[{"op":"list_tracks"}]})");
+    const RunResult listRun = runCli({"query", projectPath.string(), queryPath.string()});
+    CHECK_EQ("v0.9.0 effects query", "list_tracks exit 0", listRun.exitCode, 0);
+    CHECK_EQ("v0.9.0 effects query", "list_tracks stderr empty", listRun.err, std::string());
+    CHECK_EQ("v0.9.0 effects query", "list_tracks exact output", listRun.out,
+             std::string("[[") + kEffectsTrackT1Compact + "," + kPlainTrackT7Compact + "]]\n");
+    CHECK_TRUE("v0.9.0 effects query", "list_tracks second track has empty effects before clips",
+               listRun.out.find("\"effects\":[],\"clips\":[{\"id\":\"c8\"") != std::string::npos);
+
+    // get_track on the empty-effects track: effects is [] between instrument and clips.
+    writeTextFile(queryPath, R"({"schema":1,"queries":[{"op":"get_track","args":{"trackId":"t7"}}]})");
+    const RunResult emptyRun = runCli({"query", projectPath.string(), queryPath.string()});
+    CHECK_EQ("v0.9.0 effects query", "get_track empty effects exit 0", emptyRun.exitCode, 0);
+    CHECK_EQ("v0.9.0 effects query", "get_track empty effects exact output", emptyRun.out,
+             std::string("[") + kPlainTrackT7Compact + "]\n");
+}
+
+void testV09V4ToV5Migration() {
+    // A genuine v4 document: version 4 and no Track effects.
+    json v4Doc = parseJsonOrNull(kBaseV2);
+    v4Doc["version"] = 4;
+    for (auto& track : v4Doc["tracks"]) track.erase("effects");
+    const fs::path v4Path = gTmpDir / "v09_v4_in.json";
+    const fs::path editOut = gTmpDir / "v09_v4_edit_out.json";
+    writeTextFile(v4Path, v4Doc.dump());
+
+    const std::string notice = "note: migrated project from version 4 to version 5\n";
+    const RunResult showRun = runCli({"show", v4Path.string()});
+    CHECK_EQ("v0.9.0 migration", "show v4 exit 0", showRun.exitCode, 0);
+    CHECK_EQ("v0.9.0 migration", "show v4 exact migration notice", showRun.err, notice);
+    CHECK_EQ("v0.9.0 migration", "show v4 summary", showRun.out,
+             std::string("ppq=960 tracks=2 clips=2 notes=3 controlEvents=2\n"));
+
+    fs::remove(editOut);
+    const RunResult editRun = runEdit("v09_v4_mig", v4Path, json::array(), editOut);
+    CHECK_EQ("v0.9.0 migration", "edit v4 exit 0", editRun.exitCode, 0);
+    CHECK_EQ("v0.9.0 migration", "edit v4 exact migration notice", editRun.err, notice);
+    CHECK_EQ("v0.9.0 migration", "edit v4 summary", editRun.out,
+             std::string("tracks=2 notes=3 controlEvents=2 created=\n"));
+    CHECK_TRUE("v0.9.0 migration", "edit v4 output written", fs::exists(editOut));
+    if (fs::exists(editOut)) {
+        const std::string saved = readTextFile(editOut);
+        CHECK_TRUE("v0.9.0 migration", "v4 migrated output has version 5 text",
+                   saved.find("\"version\": 5,") != std::string::npos);
+        CHECK_EQ("v0.9.0 migration", "v4 migrated output equals canonical v5 fixture", saved, kBaseV2);
+        const json parsed = parseJsonOrNull(saved);
+        CHECK_EQ("v0.9.0 migration", "v4 migrated output version 5", parsed.value("version", -1), 5);
+        if (parsed.is_object() && parsed["tracks"].size() == 2U) {
+            for (std::size_t ti = 0; ti < 2U; ++ti) {
+                CHECK_EQ("v0.9.0 migration", "migrated track " + std::to_string(ti) + " effects empty",
+                         parsed["tracks"][ti]["effects"].size(), 0U);
+            }
+        }
+        int effectsLines = 0;
+        const std::string needle = "\"effects\": [],\n";
+        for (std::size_t pos = saved.find(needle); pos != std::string::npos;
+             pos = saved.find(needle, pos + needle.size())) {
+            ++effectsLines;
+        }
+        CHECK_EQ("v0.9.0 migration", "v4 migrated output has two empty effects lines", effectsLines, 2);
+        const RunResult reread = runCli({"show", editOut.string()});
+        CHECK_EQ("v0.9.0 migration", "re-read saved v5 exit 0", reread.exitCode, 0);
+        CHECK_EQ("v0.9.0 migration", "re-read saved v5 no notice", reread.err, std::string());
+    }
+
+    // A v4 document carrying a stray effects array still loads (v4 ignores effects), then
+    // migrates to empty effects; the output is the same canonical v5 text.
+    json strayDoc = parseJsonOrNull(kBaseV2);
+    strayDoc["version"] = 4;
+    strayDoc["tracks"][0].erase("effects");
+    strayDoc["tracks"][1].erase("effects");
+    strayDoc["tracks"][0]["effects"] = json::array({
+        v2Effect("f20", "delay", true,
+                 json::array({v2EffectParam("delayMs", 250.0), v2EffectParam("feedback", 0.3),
+                              v2EffectParam("mix", 0.5)}))});
+    const fs::path strayPath = gTmpDir / "v09_v4_stray_in.json";
+    const fs::path strayOut = gTmpDir / "v09_v4_stray_out.json";
+    writeTextFile(strayPath, strayDoc.dump());
+    fs::remove(strayOut);
+    const RunResult strayRun = runEdit("v09_v4_stray", strayPath, json::array(), strayOut);
+    CHECK_EQ("v0.9.0 migration", "v4 stray effects exit 0", strayRun.exitCode, 0);
+    CHECK_EQ("v0.9.0 migration", "v4 stray effects exact migration notice", strayRun.err, notice);
+    if (fs::exists(strayOut)) {
+        const std::string straySaved = readTextFile(strayOut);
+        CHECK_TRUE("v0.9.0 migration", "v4 stray effects dropped from output",
+                   straySaved.find("\"f20\"") == std::string::npos &&
+                       straySaved.find("\"delay\"") == std::string::npos);
+        CHECK_EQ("v0.9.0 migration", "v4 stray effects output equals canonical v5 fixture",
+                 straySaved, kBaseV2);
+    } else {
+        CHECK_TRUE("v0.9.0 migration", "v4 stray effects output written", false);
+    }
+
+    // v5 input is read directly with no migration notice.
+    const fs::path v5Path = gTmpDir / "v09_v5_in.json";
+    writeTextFile(v5Path, kBaseV2);
+    const RunResult v5Show = runCli({"show", v5Path.string()});
+    CHECK_EQ("v0.9.0 migration", "show v5 exit 0", v5Show.exitCode, 0);
+    CHECK_EQ("v0.9.0 migration", "show v5 no migration notice", v5Show.err, std::string());
+    const RunResult v5Notes = runCli({"notes", v5Path.string(), "c2"});
+    CHECK_EQ("v0.9.0 migration", "notes v5 exit 0", v5Notes.exitCode, 0);
+    CHECK_EQ("v0.9.0 migration", "notes v5 no migration notice", v5Notes.err, std::string());
+}
+
+void testV09EffectsRender() {
+    // Dry project: one track t1, clip c2 with one note pitch 60 vel 100 0..480 (120 BPM, PPQ 960).
+    const json dryProject = dataModelExampleProject();
+    const RenderFile dry = renderProject("v09_dry", dryProject);
+    CHECK_EQ("v0.9.0 render", "dry render exit 0", dry.run.exitCode, 0);
+    CHECK_EQ("v0.9.0 render", "dry render stderr empty", dry.run.err, std::string());
+    CHECK_EQ("v0.9.0 render", "dry render summary", dry.run.out,
+             std::string("rendered: sampleRate=48000 channels=2 frames=14400 duration=0.300s\n"));
+    CHECK_TRUE("v0.9.0 render", "dry WAV parses", dry.wav.valid);
+    if (!dry.wav.valid) return;
+    CHECK_EQ("v0.9.0 render", "dry frame count 14400", dry.wav.frameCount, 14400U);
+
+    auto withEffects = [&](const json& effects) {
+        json project = dryProject;
+        project["tracks"][0]["effects"] = effects;
+        return project;
+    };
+    const json delayParams = listOf(v2EffectParam("delayMs", 10.0), v2EffectParam("feedback", 0.0),
+                                    v2EffectParam("mix", 1.0));
+    const json eqParams = listOf(v2EffectParam("highFreqHz", 6000.0), v2EffectParam("highGainDb", 0.0),
+                                 v2EffectParam("lowFreqHz", 120.0), v2EffectParam("lowGainDb", 6.0),
+                                 v2EffectParam("midFreqHz", 1000.0), v2EffectParam("midGainDb", 0.0),
+                                 v2EffectParam("midQ", 0.70710678));
+
+    // delay enabled (delayMs 10 -> D = 480 frames at 48 kHz, feedback 0, mix 1): the output is the
+    // dry signal shifted by 480 frames (the dry first non-zero frame is 2, so 2 + 480 = 482).
+    const RenderFile delayOn = renderProject("v09_delay_on",
+        withEffects(json::array({v2Effect("f10", "delay", true, delayParams)})));
+    CHECK_EQ("v0.9.0 render", "delay render exit 0", delayOn.run.exitCode, 0);
+    CHECK_EQ("v0.9.0 render", "delay render stderr empty", delayOn.run.err, std::string());
+    CHECK_EQ("v0.9.0 render", "delay render frames unchanged", delayOn.run.out, dry.run.out);
+    CHECK_TRUE("v0.9.0 render", "delay WAV parses", delayOn.wav.valid);
+    CHECK_TRUE("v0.9.0 render", "delay enabled WAV differs from dry",
+               !delayOn.bytes.empty() && delayOn.bytes != dry.bytes);
+    if (delayOn.wav.valid) {
+        CHECK_EQ("v0.9.0 render", "delay WAV frame count same as dry",
+                 delayOn.wav.frameCount, dry.wav.frameCount);
+        CHECK_EQ("v0.9.0 render", "delay first non-zero frame 482", firstNonZeroLeft(delayOn.wav), 482);
+        bool silentBefore = true;
+        for (std::size_t i = 0; i < 480 && i < delayOn.wav.left.size(); ++i) {
+            if (delayOn.wav.left[i] != 0 || delayOn.wav.right[i] != 0) silentBefore = false;
+        }
+        CHECK_TRUE("v0.9.0 render", "delay output frames 0..479 silent", silentBefore);
+        CHECK_TRUE("v0.9.0 render", "delay echo appears at frame 482",
+                   delayOn.wav.left.size() > 482 && delayOn.wav.left[482] != 0 &&
+                       delayOn.wav.right[482] != 0);
+        // mix 1, feedback 0: frames 480..14399 equal dry frames 0..13919.
+        bool shifted = delayOn.wav.left.size() == dry.wav.left.size() &&
+                       delayOn.wav.frameCount == dry.wav.frameCount;
+        for (std::size_t i = 480; shifted && i < dry.wav.left.size(); ++i) {
+            if (delayOn.wav.left[i] != dry.wav.left[i - 480] ||
+                delayOn.wav.right[i] != dry.wav.right[i - 480]) {
+                shifted = false;
+            }
+        }
+        CHECK_TRUE("v0.9.0 render", "delay (mix 1, feedback 0) is dry shifted by 480 frames", shifted);
+    }
+
+    // Same delay disabled is a bypass: byte-identical to the dry render, same summary.
+    const RenderFile delayOff = renderProject("v09_delay_off",
+        withEffects(json::array({v2Effect("f10", "delay", false, delayParams)})));
+    CHECK_EQ("v0.9.0 render", "delay disabled render exit 0", delayOff.run.exitCode, 0);
+    CHECK_EQ("v0.9.0 render", "delay disabled render stderr empty", delayOff.run.err, std::string());
+    CHECK_EQ("v0.9.0 render", "delay disabled render frames unchanged", delayOff.run.out, dry.run.out);
+    CHECK_TRUE("v0.9.0 render", "delay disabled WAV byte-identical to dry",
+               !delayOff.bytes.empty() && delayOff.bytes == dry.bytes);
+
+    // eq (low shelf +6 dB) enabled changes the WAV; frames= unchanged; disabled equals dry.
+    const RenderFile eqOn = renderProject("v09_eq_on",
+        withEffects(json::array({v2Effect("f10", "eq", true, eqParams)})));
+    CHECK_EQ("v0.9.0 render", "eq render exit 0", eqOn.run.exitCode, 0);
+    CHECK_EQ("v0.9.0 render", "eq render stderr empty", eqOn.run.err, std::string());
+    CHECK_EQ("v0.9.0 render", "eq render frames unchanged", eqOn.run.out, dry.run.out);
+    CHECK_TRUE("v0.9.0 render", "eq enabled WAV differs from dry",
+               !eqOn.bytes.empty() && eqOn.bytes != dry.bytes);
+    CHECK_TRUE("v0.9.0 render", "eq render WAV parses", eqOn.wav.valid);
+    if (eqOn.wav.valid) {
+        CHECK_EQ("v0.9.0 render", "eq WAV frame count same as dry", eqOn.wav.frameCount, dry.wav.frameCount);
+    }
+    const RenderFile eqOff = renderProject("v09_eq_off",
+        withEffects(json::array({v2Effect("f10", "eq", false, eqParams)})));
+    CHECK_EQ("v0.9.0 render", "eq disabled render exit 0", eqOff.run.exitCode, 0);
+    CHECK_EQ("v0.9.0 render", "eq disabled render summary", eqOff.run.out, dry.run.out);
+    CHECK_TRUE("v0.9.0 render", "eq disabled WAV byte-identical to dry",
+               !eqOff.bytes.empty() && eqOff.bytes == dry.bytes);
+
+    // Identity eq (all gains 0) and delay mix 0 both render the dry signal.
+    const json identityEqParams = listOf(v2EffectParam("highFreqHz", 6000.0), v2EffectParam("highGainDb", 0.0),
+                                         v2EffectParam("lowFreqHz", 120.0), v2EffectParam("lowGainDb", 0.0),
+                                         v2EffectParam("midFreqHz", 1000.0), v2EffectParam("midGainDb", 0.0),
+                                         v2EffectParam("midQ", 0.70710678));
+    const RenderFile identityEq = renderProject("v09_eq_identity",
+        withEffects(json::array({v2Effect("f10", "eq", true, identityEqParams)})));
+    CHECK_EQ("v0.9.0 render", "identity eq render exit 0", identityEq.run.exitCode, 0);
+    CHECK_EQ("v0.9.0 render", "identity eq frames unchanged", identityEq.run.out, dry.run.out);
+    CHECK_TRUE("v0.9.0 render", "identity eq WAV byte-identical to dry",
+               !identityEq.bytes.empty() && identityEq.bytes == dry.bytes);
+
+    const RenderFile delayMix0 = renderProject("v09_delay_mix0",
+        withEffects(json::array({v2Effect("f10", "delay", true,
+                                          listOf(v2EffectParam("delayMs", 10.0),
+                                                 v2EffectParam("feedback", 0.3),
+                                                 v2EffectParam("mix", 0.0)))})));
+    CHECK_EQ("v0.9.0 render", "delay mix 0 render exit 0", delayMix0.run.exitCode, 0);
+    CHECK_EQ("v0.9.0 render", "delay mix 0 frames unchanged", delayMix0.run.out, dry.run.out);
+    CHECK_TRUE("v0.9.0 render", "delay mix 0 WAV byte-identical to dry",
+               !delayMix0.bytes.empty() && delayMix0.bytes == dry.bytes);
+
+    // enabled: false set through edit (set_effect_enabled) on a saved v5 delay project renders dry.
+    const fs::path delayOnProject = gTmpDir / "v09_delay_on_project.json";
+    writeTextFile(delayOnProject, withEffects(json::array({v2Effect("f10", "delay", true, delayParams)})).dump());
+    const fs::path delayBypassOut = gTmpDir / "v09_delay_bypass_proj.json";
+    fs::remove(delayBypassOut);
+    const RunResult bypassEdit = runEdit("v09_delay_bypass", delayOnProject,
+        listOf(cmd("set_effect_enabled", json{{"effectId", "f10"}, {"enabled", false}})), delayBypassOut);
+    CHECK_EQ("v0.9.0 render", "disable delay via edit exit 0", bypassEdit.exitCode, 0);
+    if (fs::exists(delayBypassOut)) {
+        const RenderFile bypassRender = renderProjectText("v09_delay_bypass_render",
+                                                          readTextFile(delayBypassOut));
+        CHECK_EQ("v0.9.0 render", "disabled-via-edit delay render exit 0", bypassRender.run.exitCode, 0);
+        CHECK_EQ("v0.9.0 render", "disabled-via-edit delay frames unchanged", bypassRender.run.out, dry.run.out);
+        CHECK_TRUE("v0.9.0 render", "disabled-via-edit delay WAV byte-identical to dry",
+                   !bypassRender.bytes.empty() && bypassRender.bytes == dry.bytes);
+    } else {
+        CHECK_TRUE("v0.9.0 render", "disable delay via edit output written", false);
+    }
+
+    // Chain order changes the render. delay (linear time shift with echoes) and eq (LTI) commute,
+    // so the non-linear compressor is used: [delay(feedback 0.5), compressor] and the reverse
+    // order differ; frames= is unchanged in both orders.
+    const json fxDelay = v2Effect("f10", "delay", true,
+        listOf(v2EffectParam("delayMs", 10.0), v2EffectParam("feedback", 0.5), v2EffectParam("mix", 1.0)));
+    const json fxComp = v2Effect("f11", "compressor", true,
+        listOf(v2EffectParam("attackMs", 0.1), v2EffectParam("makeupGainDb", 0.0),
+               v2EffectParam("ratio", 10.0), v2EffectParam("releaseMs", 1.0),
+               v2EffectParam("thresholdDb", -40.0)));
+    const RenderFile chainA = renderProject("v09_chain_a",
+        withEffects(json::array({fxDelay, fxComp})));
+    const RenderFile chainB = renderProject("v09_chain_b",
+        withEffects(json::array({fxComp, fxDelay})));
+    CHECK_EQ("v0.9.0 render", "chain A render exit 0", chainA.run.exitCode, 0);
+    CHECK_EQ("v0.9.0 render", "chain B render exit 0", chainB.run.exitCode, 0);
+    CHECK_EQ("v0.9.0 render", "chain A stderr empty", chainA.run.err, std::string());
+    CHECK_EQ("v0.9.0 render", "chain B stderr empty", chainB.run.err, std::string());
+    CHECK_EQ("v0.9.0 render", "chain A frames unchanged", chainA.run.out, dry.run.out);
+    CHECK_EQ("v0.9.0 render", "chain B frames unchanged", chainB.run.out, dry.run.out);
+    CHECK_TRUE("v0.9.0 render", "delay->compressor WAV differs from dry",
+               !chainA.bytes.empty() && chainA.bytes != dry.bytes);
+    CHECK_TRUE("v0.9.0 render", "compressor->delay WAV differs from dry",
+               !chainB.bytes.empty() && chainB.bytes != dry.bytes);
+    CHECK_TRUE("v0.9.0 render", "delay->compressor and compressor->delay WAVs differ",
+               !chainA.bytes.empty() && !chainB.bytes.empty() && chainA.bytes != chainB.bytes);
+
+    // Invalid effect data is rejected before rendering and writes no WAV.
+    {
+        json bad = withEffects(json::array({v2Effect("f10", "flanger", true, json::array())}));
+        const RenderFile badRender = renderProject("v09_bad_kind", bad);
+        CHECK_TRUE("v0.9.0 render", "unknown effect kind render non-zero", badRender.run.exitCode != 0);
+        CHECK_TRUE("v0.9.0 render", "unknown effect kind no WAV", !fs::exists(badRender.wavPath));
+        CHECK_TRUE("v0.9.0 render", "unknown effect kind stderr mentions kind",
+                   badRender.run.err.find("flanger") != std::string::npos);
+    }
+    {
+        json bad = withEffects(json::array({v2Effect("f10", "eq", true,
+            listOf(v2EffectParam("highFreqHz", 6000.0), v2EffectParam("highGainDb", 0.0),
+                   v2EffectParam("lowFreqHz", 120.0), v2EffectParam("lowGainDb", 99.0),
+                   v2EffectParam("midFreqHz", 1000.0), v2EffectParam("midGainDb", 0.0),
+                   v2EffectParam("midQ", 0.70710678)))}));
+        const RenderFile badRender = renderProject("v09_bad_param", bad);
+        CHECK_TRUE("v0.9.0 render", "out of range eq param render non-zero", badRender.run.exitCode != 0);
+        CHECK_TRUE("v0.9.0 render", "out of range eq param no WAV", !fs::exists(badRender.wavPath));
+        CHECK_TRUE("v0.9.0 render", "out of range eq param stderr mentions parameter",
+                   badRender.run.err.find("lowGainDb") != std::string::npos);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -6155,13 +6869,18 @@ int main(int argc, char** argv) {
     testV07ListMarkersQueryOp();
     testV07QuantizeNotes();
     testV07SplitAndMergeClips();
-    testV07UnsupportedVersion5();
+    testV07UnsupportedVersion6();
     testV08AudioCommandsViaEdit();
     testV08AudioCommandErrorsViaEdit();
     testV08ListAudioSourcesQuery();
     testV08V3ToV4MigrationNotice();
     testV08MidiLoopRender();
     testV08AudioClipAndSamplerRender();
+    testV09EffectsCommandsViaEdit();
+    testV09EffectsCommandErrorsViaEdit();
+    testV09EffectsQueryOutput();
+    testV09V4ToV5Migration();
+    testV09EffectsRender();
 
     std::cout << "\nchecks=" << gChecks << " failures=" << gFailures << "\n";
     return gFailures == 0 ? 0 : 1;

@@ -100,7 +100,7 @@
 | R-2 | 效果命令与命令 JSON：`add_effect`/`remove_effect`/`set_effect_enabled`/`set_effect_param`/`move_effect`（`CommandResult.affectedEffects`、`createdIds`、默认参数、参数覆盖、错误文本、`remove_track` 计数）；`isKnownOp` 共 47 个 op；`commandJsonParsesAllFortySevenOps`（保留 42 op 用例）与 5 个新 op 解析/执行一致性/缺字段/类型错；`effect_test` 追加；`command_json_test`/`cli_test` 追加 | v0.9.0 FR-2 | R-1 | 完成 |
 | R-3 | `RenderSnapshot` 效果模型与 `effects.hpp/.cpp`：`RenderTrack.effects`（末尾）、`buildRenderSnapshot` 拷贝与校验（`render snapshot: effect '<id>' has invalid parameters`/`parameter '<name>' is out of range`）；新 `engine/include/daw/engine/effects.hpp`、`engine/src/effects.cpp`（4 个效果系数与按 15.3 的状态机、`prepare` 系数/缓冲预分配、状态初值/复位）；`tests/engine/render_snapshot_effects_test.cpp` | v0.9.0 FR-3 | R-1 | 完成 |
 | R-4 | `Renderer` 效果链：`prepare` 校验（`RenderSnapshot: effect ...` 前缀含 `has unknown kind`）、效果状态初始化与预分配、每采样点 ⑦ 每轨效果链（post-fader、按 `trackIndex` 升序、`enabled == false` 旁路）、`locate` 复位效果状态、无效果轨道恒等（无效果工程与 v0.8.0 逐字节一致）、`PlaybackSession` 流式=离线与循环/快照切换复位；`tests/engine/renderer_effects_test.cpp` | v0.9.0 FR-3 | R-3 | 完成 |
-| R-5 | 独立黑盒验收套件更新到 v0.9.0：夹具版本 5、Track `effects` 文本/键列表、迁移提示 `to version 5`、未知版本 6、`query` Track 输出 `"effects":[]`；新增 v0.9.0 用例（效果命令与错误、`get_track`/`list_tracks` 输出 `effects`、v4→v5 迁移提示、含 `delay`/`eq` 的 `render` 与干声比较及 `enabled:false` 等于干声）；只改 `tests/acceptance/acceptance_test.cpp` | v0.9.0 FR-4, FR-1, FR-2, FR-3 | R-1, R-2, R-3, R-4 | 待开始 |
+| R-5 | 独立黑盒验收套件更新到 v0.9.0：夹具版本 5、Track `effects` 文本/键列表、迁移提示 `to version 5`、未知版本 6、`query` Track 输出 `"effects":[]`；新增 v0.9.0 用例（效果命令与错误、`get_track`/`list_tracks` 输出 `effects`、v4→v5 迁移提示、含 `delay`/`eq` 的 `render` 与干声比较及 `enabled:false` 等于干声）；只改 `tests/acceptance/acceptance_test.cpp` | v0.9.0 FR-4, FR-1, FR-2, FR-3 | R-1, R-2, R-3, R-4 | 完成 |
 
 ## 后续版本
 

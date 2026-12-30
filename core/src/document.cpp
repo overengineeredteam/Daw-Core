@@ -191,7 +191,9 @@ private:
         for (std::size_t ai = 0; ai < track.automation.size(); ++ai) {
             const std::string laneBase = base + "/automation/" + std::to_string(ai);
             const AutomationLane& lane = track.automation[ai];
-            if (ai > 0 && lane.parameter < track.automation[ai - 1].parameter) {
+            if (ai > 0 && lane.parameter == track.automation[ai - 1].parameter) {
+                add("automation parameter '" + lane.parameter + "' is duplicated", laneBase);
+            } else if (ai > 0 && lane.parameter < track.automation[ai - 1].parameter) {
                 add("automation must be sorted by parameter", laneBase);
             }
             checkAutomationLane(lane, laneBase);

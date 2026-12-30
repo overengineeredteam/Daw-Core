@@ -8,6 +8,12 @@
 
 - `tests`：`tests/allocation_hook.hpp` 增加分配失败注入（`failAllocationsAfter(allowed)`/`clearAllocationFailure()`，`operator new` 在抛 `std::bad_alloc` 前先清除注入开关），`tests/engine/click_track_test.cpp` 的全局 `operator new` 读取注入开关（既有计数与断言不变）；新增 `tests/engine/renderer_prepare_exception_test.cpp`（5 个用例：钩子自检、校验错误路径的旧状态保持与未准备态保持、全新 `Renderer` 首次 prepare 分配失败保持未准备、已有旧状态时 `allowed = 0,1,2,...` 逐分配点注入失败后旧状态与输出逐字节不变）。
 
+- `engine`：`PlaybackSession` 状态发布内存序（`playback.cpp`）：构造函数与 `render()` 内对 `playing_`/`finished_`/`positionFrames_`/`totalFrames_` 的全部 `.store` 改为 `std::memory_order_release`（22 处），与 getter 的 `acquire` 配对；其他原子量内存序不变，行为不变。
+
+- `core`：`validateProject` 拒绝同一轨道中重复 `parameter` 的 `automation` lane（`document.cpp` 的 `Validator::checkTrack`）：`ai > 0` 时 `lane.parameter == track.automation[ai - 1].parameter` 报 `automation parameter '<parameter>' is duplicated`（路径 `/tracks/<ti>/automation/<ai>`，下标从 0 起），`lane.parameter <` 仍报 `automation must be sorted by parameter`；检查位置不变（`checkAutomationLane` 之前）；`sortAutomation` 不变。
+
+- `tests`：`tests/core/document_test.cpp` 追加 `documentRejectsDuplicateAutomationParameter`（两条 `gain`/两条 `pan`/`gain` 后 `pan` 合法/`pan` 后 `gain` 只报排序/三条 `gain` 报两条重复/重复 lane 的其它错误照常报告）；`tests/io/project_json_test.cpp` 追加 `v2JsonRejectsDuplicateAutomationParameter`（v2 与 v5 文本中重复 `gain` lane 读取抛 `ProjectJsonError`，消息全等；`gain` + `pan` 合法）。
+
 ## v0.9.0 - 2026-12-29
 
 ### Added

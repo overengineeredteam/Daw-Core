@@ -1005,7 +1005,6 @@ void Renderer::prepare(const RenderConfig& config) {
     impl.prepared_ = true;
 }
 
-
 std::size_t Renderer::renderBlock(std::span<float> interleaved, std::size_t frames) {
     Impl& impl = *impl_;
     if (impl.currentSample_ >= impl.totalFrames_) {

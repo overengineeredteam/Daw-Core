@@ -28,6 +28,14 @@ using namespace daw::test;
 
 constexpr int kSampleRate = 48000;
 
+// A single allocation the compiler cannot elide: a paired new/delete of a constant-size
+// object is optimized away under -O2, which would hide the injected failure in Release
+// builds. The volatile size keeps the allocation unpredictable at compile time.
+void* allocateOne() {
+    volatile std::size_t size = 1;
+    return ::operator new(static_cast<std::size_t>(size));
+}
+
 // Clears any active allocation-failure injection when leaving scope, so a failing CHECK
 // (which throws) cannot leak an enabled hook into later test cases.
 struct AllocationFailureGuard {
@@ -333,8 +341,7 @@ TEST_CASE(allocationHookFailAfterZeroOneAndClear) {
         AllocationFailureGuard guard;
         failAllocationsAfter(0);
         try {
-            char* probe = new char(1);
-            delete probe;
+            ::operator delete(allocateOne());
         } catch (const std::bad_alloc&) {
             switchClearedBeforeThrow = !gFailAllocations.load(std::memory_order_relaxed);
             threw = true;
@@ -346,8 +353,7 @@ TEST_CASE(allocationHookFailAfterZeroOneAndClear) {
     CHECK(!gFailAllocations.load(std::memory_order_relaxed));
     {
         // Injection is off again: a plain allocation succeeds.
-        char* probe = new char(1);
-        delete probe;
+        ::operator delete(allocateOne());
     }
 
     // allowed = 1: the first allocation succeeds, the second throws.
@@ -357,12 +363,10 @@ TEST_CASE(allocationHookFailAfterZeroOneAndClear) {
         AllocationFailureGuard guard;
         failAllocationsAfter(1);
         try {
-            char* first = new char(1);
+            ::operator delete(allocateOne());
             ++succeeded;
-            delete first;
-            char* second = new char(1);
+            ::operator delete(allocateOne());
             ++succeeded;
-            delete second;
         } catch (const std::bad_alloc&) {
             secondThrew = true;
             clearAllocationFailure();
@@ -375,8 +379,7 @@ TEST_CASE(allocationHookFailAfterZeroOneAndClear) {
     failAllocationsAfter(0);
     clearAllocationFailure();
     {
-        char* probe = new char(1);
-        delete probe;
+        ::operator delete(allocateOne());
     }
     CHECK(!gFailAllocations.load(std::memory_order_relaxed));
 }

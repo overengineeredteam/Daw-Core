@@ -1,8 +1,8 @@
 # 数据模型说明
 
-- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 冻结；已实现并发布 v0.5.0）；第 12 节为 v0.6.0 MIDI 语义补全模型（2026-12-26 冻结；已实现并发布 v0.6.0）；第 13 节为 v0.7.0 编辑增强模型（2026-12-27 冻结；已实现并发布 v0.7.0）；第 14 节为 v0.8.0 音频能力模型（2026-12-28 冻结；已实现并发布 v0.8.0）；第 15 节为 v0.9.0 效果与插件模型（2026-12-29 冻结；已实现并发布 v0.9.0）
-- 日期：2026-12-22（第 9 节 2026-12-24；第 10 节 2026-12-25；第 11 节 2026-12-26；第 12 节 2026-12-26；第 13 节 2026-12-27；第 14 节 2026-12-28；第 15 节 2026-12-29）
-- 说明：v0.2.0 的模型与 JSON 见第 8 节；v0.3.0 离线引擎的模型见第 9 节；v0.4.0 实时播放的模型见第 10 节；v0.5.0 命令/查询入口的请求/响应模型见第 11 节；v0.8.0 音频能力的模型见第 14 节；v0.9.0 效果与插件的模型见第 15 节；第 2、3 节保留为 v0.1.0 的历史格式（`version 1`），并可由 8.5 节迁移。
+- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 冻结；已实现并发布 v0.5.0）；第 12 节为 v0.6.0 MIDI 语义补全模型（2026-12-26 冻结；已实现并发布 v0.6.0）；第 13 节为 v0.7.0 编辑增强模型（2026-12-27 冻结；已实现并发布 v0.7.0）；第 14 节为 v0.8.0 音频能力模型（2026-12-28 冻结；已实现并发布 v0.8.0）；第 15 节为 v0.9.0 效果与插件模型（2026-12-29 冻结；已实现并发布 v0.9.0）；第 16 节为 v0.9.1 审计修复模型（2026-12-30 冻结）
+- 日期：2026-12-22（第 9 节 2026-12-24；第 10 节 2026-12-25；第 11 节 2026-12-26；第 12 节 2026-12-26；第 13 节 2026-12-27；第 14 节 2026-12-28；第 15 节 2026-12-29；第 16 节 2026-12-30）
+- 说明：v0.2.0 的模型与 JSON 见第 8 节；v0.3.0 离线引擎的模型见第 9 节；v0.4.0 实时播放的模型见第 10 节；v0.5.0 命令/查询入口的请求/响应模型见第 11 节；v0.8.0 音频能力的模型见第 14 节；v0.9.0 效果与插件的模型见第 15 节；v0.9.1 审计修复的模型见第 16 节；第 2、3 节保留为 v0.1.0 的历史格式（`version 1`），并可由 8.5 节迁移。
 
 > 阅读约定：本文中每个英文术语或字段名第一次出现前，都先用中文说明它是什么；后文再次出现时不再重复解释。代码块里的示例保持英文原样。
 
@@ -2238,3 +2238,98 @@ v5 例子（Track 节选，`nextId = 14`）：一首轨道带一个 `eq`（`f12`
 6. `buildRenderSnapshot` 与 `Renderer::prepare` 双层校验（`render snapshot: effect '<id>' has invalid parameters` / `... parameter '<name>' is out of range`；`RenderSnapshot: ...` 前缀 + `has unknown kind`）；引擎只拷贝效果进快照（ADR-0008 决策 6）。
 7. 5 个命令（`add_effect`/`remove_effect`/`set_effect_enabled`/`set_effect_param`/`move_effect`）、`CommandResult.affectedEffects`、命令 JSON 47 个 op；不新增查询 op（Track JSON 增加 `effects`）；`show`/`summary`/`session` 协议与 `help` 不变（ADR-0008 决策 7）。
 8. 既有测试只允许因 schema v5、迁移提示、Track JSON 增加 `effects`、未知版本 5→6 而更新；独立黑盒验收套件更新到 v0.9.0。
+
+---
+
+## 16. v0.9.1：审计修复数据模型（2026-12-30 冻结）
+
+本节是 v0.9.1「审计修复」对已冻结文档的第 8、9、10、11、14、15 节的修订。v0.9.1 不改 `Project`、`Clip`、`Effect` 等任何数据结构，不改 `daw.project` schema（仍为 v5）、命令 JSON（仍 47 个 op）与查询 op（仍 10 个）；只修正实现与冻结文档不一致的 6 处契约（来源：GitHub issue #111）：`PlaybackSession` 状态发布内存序、`Renderer::prepare` 强异常安全、`automation` lane 唯一性、文件读写的目录路径、`WavWriter` 的 `sampleRate` 上限、CLI `play` 对设备退出的观察。issue #111 其余条目的回应见 `docs/requirements.md` v0.9.1 节的逐条回应表与 `docs/decisions/0009-audit-fix-decisions.md`。
+
+### 16.0 对第 8、9、10、11、14、15 节冻结条款的修订（v0.9.1 起生效）
+
+| 位置 | 原冻结条款 | v0.9.1 起 |
+|---|---|---|
+| 8.4「v2 校验规则」中 `automation` 排序条款 | 「`automation` 按 `parameter` 升序」 | 「`automation` 按 `parameter` 严格升序（同一轨道中每个 `parameter` 至多一条 lane）」；新增错误 `automation parameter '<parameter>' is duplicated`（16.3） |
+| 9.3 `Renderer::prepare` 的抛错语义 | 只在 `renderer.hpp` 注释写「any throw leaves the previous prepared state untouched」 | 提升为数据模型条款：任何抛错（含 `std::bad_alloc`）后保持调用前的 prepared 状态（16.2） |
+| 9.4 `WavWriter` 校验 | `bitsPerSample != 16`、`channels != 2`、`sampleRate <= 0`、RIFF chunk size 溢出 | 增加 `sampleRate > 0x3FFFFFFF` 抛 `std::invalid_argument("WavWriter: sampleRate exceeds 32-bit byteRate limit")`（16.5） |
+| 9.4 / 10.2 / 11.5 / 14.4 文件读写路径 | 各入口各自处理路径错误 | 所有文件读取入口对已存在的目录路径报与「不存在」相同的 `cannot open file: <path>`；写出入口对目录目标报错且保留目录（16.4） |
+| 10.4 会话原子量的内存序 | 只规定控制线程 `release`、音频线程 `exchange(acq_rel)` 取走请求；音频线程对状态原子的 store 未写内存序 | 音频线程对 `playing_`/`finished_`/`positionFrames_`/`totalFrames_` 的每次 store 必须是 `release`，与控制线程 getter 的 `acquire` 配对（16.1） |
+| 10.2/10.4 的 COM 约束 | 未规定 | 设备对象必须在 MTA（`COINIT_MULTITHREADED`）控制线程创建与调用，音频线程不再依赖 STA 对象的跨公寓调用（16.6 说明） |
+| 11.5 CLI `play` 结束路径 | 「三条结束路径（`--seconds` 到时、播完、Ctrl+C）都先 `device.stop()` 再销毁会话与设备，退出码 0」 | 增加第 4 条：设备线程先退出（`device->running()` 变为 false）时也停止会话与设备并返回 0；新增可测试入口 `daw::cli::runPlay`（16.6） |
+
+原文在第 8、9、10、11、14、15 节保持不动（作为历史描述）；本节是 v0.9.1 起生效的增量定义，冲突处以本节为准。
+
+### 16.1 `PlaybackSession` 状态发布的内存序（10.4 修订）
+
+10.4 的会话原子状态表与「内存序记号」段补充如下规则（实现见 `engine/src/playback.cpp`）：
+
+- 音频线程（`render`）与构造函数对 **`playing_`、`finished_`、`positionFrames_`、`totalFrames_`** 的每一次 `.store` 都使用 `std::memory_order_release`；控制线程的 `playing()`、`finished()`、`positionFrames()`、`totalFrames()` 保持 `std::memory_order_acquire`。
+- 因此控制线程读到 `finished() == true`（或在同一线程先前读到过任意一个状态的 acquire 读）后，读到的是与该次 `render` 写入配对的 `positionFrames_` 值；ARM64 等弱内存序目标上不再依赖未定义顺序的普通原子读。
+- 构造函数的 `totalFrames_` 初值写入同样用 `release`（与后续 `acquire` 读配对；对象构造完成后才发布给其他线程，不依赖该配对也成立，写 `release` 只为统一规则）。
+- `sampleRate_` 构造后不再写，保持 `relaxed`。请求标志 `playRequested_`/`stopRequested_`/`locateRequest_`/`metronomeResetRequest_`、`pending_`、`retiredHead_`、循环与节拍器开关的既有内存序不变（10.4 与 ADR-0003 决策 5）。
+- 10.4 关于 `setLoop`/`clearLoop` 三原子量可能被读到混合区间的文字**不变**（已明确为「允许的、下一个块边界自愈」）。
+- 可观察行为不变：本次修订只改内存序，不改任何数值、位置、输出或状态转换。
+
+### 16.2 `Renderer::prepare` 强异常安全（9.3 修订）
+
+`Renderer::prepare(const RenderConfig& config)`（`engine/include/daw/engine/renderer.hpp`）的异常保证提升为数据模型条款：
+
+- **保证**：`prepare` 抛任何异常（`std::invalid_argument`、`std::bad_alloc` 或 `TempoMap` 构造抛错）之后，`Renderer` 的全部已准备状态与调用前完全相同：`prepare` 成功过则保持上一次成功的 prepared 状态（`positionFrames()`、`totalFrames()`、`renderBlock()` 的行为与输出、`locate`/`frameForTick` 均按旧状态），此前从未成功 prepare 则保持「未准备」（`frameForTick` 仍抛 `std::logic_error`、`totalFrames() == 0`、`renderBlock` 返回 0、`positionFrames() == 0`、`ignoredNoteOns() == 0`）。
+- **实现方式**：`prepare` 内所有可能抛出的步骤（配置校验、事件/音频/效果校验、构造 `TempoMap`、构建 `TrackVoiceParams`/`TrackMix`、`PreparedAudioClip` 表、`EffectProcessor` 表、`scheduled_` 及其兜底合成事件与排序、`totalFrames_` 计算、pedal/gain/bend 点表、`trackLeft_`/`trackRight_` 分配、`tempoMap_` 拷贝）先在局部变量中完成；全部成功后再以不抛出的移动/交换/赋值一次性写入 `Impl`。旧的「先改 `impl` 再分配」的提交顺序废弃。
+- 校验顺序、校验消息、`prepare` 成功后的行为与输出与 v0.9.0 逐字节一致；公开 API 不变。
+- 测试支持：`tests/allocation_hook.hpp` 提供分配失败注入（`failAllocationsAfter(std::size_t allowed)` / `clearAllocationFailure()`），仅测试使用；`tests/engine/renderer_prepare_exception_test.cpp` 对每个分配点逐一注入验证本条款（见 `docs/requirements.md` v0.9.1 FR-2）。
+
+### 16.3 `automation` lane 唯一性（8.4 修订）
+
+- 同一轨道内，每个 `parameter`（当前允许值为 `gain`、`pan`）至多一条 `AutomationLane`；`automation` 数组按 `parameter` **严格升序**（`gain` 在 `pan` 之前）。
+- `validateProject`（`core/src/document.cpp` 的 `Validator::checkTrack`）对轨道 `automation` 的检查（路径 `/tracks/<ti>/automation/<ai>`，`aiEnumerated` 从 1 起）：
+  - `lane.parameter == track.automation[ai - 1].parameter` → 新增错误 **`automation parameter '<parameter>' is duplicated`**（路径 `/tracks/<ti>/automation/<ai>`；`<parameter>` 为该重复的参数名）；
+  - 否则 `lane.parameter < track.automation[ai - 1].parameter` → 既有错误 `automation must be sorted by parameter`（路径 `/tracks/<ti>/automation/<ai>`）；
+  - 两项检查仍在 `checkAutomationLane(lane, laneBase)` 之前；`checkAutomationLane` 自身不变。
+- 依据：命令 `add_automation_points`/`set_automation_point` 按 `parameter` 查找 lane、`remove_automation_lane` 按 `parameter` 删除；`core::findAutomationLane` 返回首条；`Renderer` 的 `makeTrackMix` 对同名 parameter 后条覆盖前条。三者只有在「每 parameter 唯一」时才语义一致。`sortAutomation`/`automationLaneLess` 不变。
+- 影响：`daw.project` 的 v1–v5 全部经 `validateProject`，重复 lane 的文档在读取时被拒绝（错误进入 `validateProject` 的错误列表首条或经 `ProjectJsonError` 报告）。
+
+### 16.4 文件读写的目录路径（9.4 / 11.5 / 14.4 修订）
+
+规则：当显式给出的文件路径是一个已存在的目录时：
+
+- **读取**（`ProjectJson::loadFile`、`CommandJson::loadFile`、`SmfReader::readFile`、CLI `query` 读查询文件）在打开文件之前用 `std::filesystem::is_directory(path, ec)` 检查，为真则报与「文件不存在」相同的消息：
+  - `ProjectJsonError`：`Project JSON: cannot open file: <path>`；
+  - `CommandJsonError`：`Command JSON: cannot open file: <path>`；
+  - `SmfParseError`：`SMF: cannot open file: <path>`；
+  - CLI `query`：`error: cannot open file: <path>`（`docs/data-models.md` 11.5 既有消息，不带前缀）。
+  - 用途：Linux 的 `std::ifstream` 打开目录会成功、读到空内容并报解析错误；统一检查后两平台报同一条 `cannot open file` 消息（与 `io::WavReader::readFile` 的既有规则一致：14.4「打不开报 `WAV: cannot open file: <path>`」）。
+- **写出**（`ProjectJson::save`、CLI `writeBytesAtomically` 即 `json2midi` 输出）在创建 `.tmp` 临时文件之前用 `is_directory(path, ec)` 检查，为真则：
+  - `ProjectJson::save` 抛 `ProjectJsonError("Project JSON: output path is a directory: <path>")`；
+  - CLI `writeBytesAtomically` 抛 `std::runtime_error("output path is a directory: <path>")`（顶层 CLI 输出 `error: output path is a directory: <path>`、退出码 1）；
+  - 两种情况下目录保持原样（不创建 `.tmp`、不调用 `remove(path)`、不删除/改写目录内容）。
+  - 用途：`std::filesystem::remove(path)` 在目标为空目录时会把目录删掉（Windows 替换失败后的清理路径），这是 v0.3.0 `WavWriter::save` 已修复（「output path is a directory」）而 `ProjectJson::save`/CLI 原子写遗漏的情况（v0.3.0 评审 commit 只改了 `WavWriter::save`）。
+- `WavWriter::save` 的目录行为与消息（`output path is a directory: <path>`，`std::runtime_error`）**不变**；`WavReader::readFile` 的目录行为（`WAV: cannot open file: <path>`）**不变**。
+- 其他 IO 失败（父目录不存在、无权限等）的既有消息不变。三处原子写/读取实现保持独立（本次不重构为公共 helper，只统一行为）。
+
+### 16.5 `WavWriter` 的 `sampleRate` 上限（9.4 修订）
+
+- 9.4 `WavWriter` 校验补一项：`sampleRate > 0x3FFFFFFF` 抛 `std::invalid_argument("WavWriter: sampleRate exceeds 32-bit byteRate limit")`。原因：WAV `fmt ` 块的 `byteRate` 是 32 位字段，`byteRate = sampleRate × channels × 2`（`channels == 2` 时 `sampleRate × 4`），`sampleRate > 0x3FFFFFFF` 时该乘积在 `uint32_t` 中回绕，写出的 `byteRate` 与 9.4 公式不符。
+- 校验顺序（`io/src/wav_writer.cpp` 的 `validate`）：`bitsPerSample != 16` → `channels != 2` → `sampleRate <= 0` → `sampleRate > 0x3FFFFFFF` → `frameCount` 溢出检查；仍全部在读取 `interleaved` 缓冲之前（`frameCount == 0` 不解引用）。
+- 边界：`sampleRate == 0x3FFFFFFF` 合法（`byteRate = 0xFFFFFFFC`）。`sampleRate` 合法范围内的既有输出逐字节不变。
+
+### 16.6 CLI `play` 的设备退出与 `runPlay` 入口（10.2 / 11.5 修订）
+
+- `docs/data-models.md` 10.2：`running()` 在设备线程因错误退出（如 `AUDCLNT_E_DEVICE_INVALIDATED`）后为 false。CLI `play` 的等待循环条件为 `!session.finished() && gStopRequested == 0 && device->running()`；因设备线程先退出（`running()` 变为 false）离开循环时，仍执行 `session.stop()` 与 `device->stop()`，恢复信号处理并返回退出码 0（与播完路径相同；不额外打印错误）。
+- 可测试入口（`cli/cli_app.hpp` 声明）：`int daw::cli::runPlay(const std::filesystem::path& projectPath, bool hasSeconds, double seconds, AudioDeviceFactory deviceFactory);`。行为等价于顶层 `play <project.json> [--seconds N]` 参数解析后的流程：加载工程（输出迁移提示）→ 读被引用音频源（相对工程文件目录）→ `buildRenderSnapshot` → `device = deviceFactory()`（返回空指针时输出 `error: audio device factory returned null` 返回 1）→ 读取设备 `info()` → `RenderConfig` 与 `PlaybackSession` → `device->start` → `session.play` → stdout 两行 `device:`/`playback:` 摘要 → 等待循环 → 停止 → 返回 0。任何一步抛异常时在 `runPlay` 内捕获并输出 `error: <message>` 到 `std::cerr`、返回 1（不输出 `device:`/`playback:` 行，已创建设备时先 `device->stop()` 再销毁，与 `playProject` 既有规则一致）。`run()` 的 `play` 分支在参数解析成功后调用 `runPlay(路径, hasSeconds, seconds, &daw::platform::createDefaultAudioDevice)`；命令行语法、摘要行与既有三条结束路径不变。
+- COM 约束记录（不改 WASAPI 实现）：`platform` 的 WASAPI 设备对象必须在 MTA（`COINIT_MULTITHREADED`）控制线程创建并调用 `start`/`stop`；设备线程自身也以 MTA 初始化 COM。当前 CLI 主线程为 MTA，满足该约束；STA 控制线程（未来 UI）不在支持范围，需要时另行设计。
+- `10.5` `ClickTrack`、循环、节拍器、快照切换规则不变。
+
+### 16.7 issue #111 回应索引
+
+issue #111 各条的逐条结论见 `docs/requirements.md` v0.9.1 节「对 issue #111 各条的回应」表（已修复：P0-2、P0-4b、P1-1、P1-4、P1-5、P1-9，对应 FR-1..FR-6；已解决：README v4 笔误；设计：P0-1、P0-3、P0-4a、P0-4c、P1-2、P1-3、P1-6a、P1-6b、P1-7、P1-8a、P1-8b、P1-8c、P2 多变速时长、P2 fadeOut 末帧、P2 SMF 同 tick 顺序、P2 CI；规格缺口：P2 split/merge 与循环 clip；工程建议：性能、LICENSE）。决策记录见 `docs/decisions/0009-audit-fix-decisions.md`。
+
+### 16.8 已确认的设计点（2026-12-30 冻结）
+
+1. v0.9.1 只修「实现与冻结文档不一致」的 6 项（FR-1..FR-6），不改数据结构、schema、命令/查询接口、正常输入的输出；issue #111 的其余条目保持原设计或另行立项（ADR-0009 决策 1）。
+2. `PlaybackSession` 音频线程对 `playing_`/`finished_`/`positionFrames_`/`totalFrames_` 的写入为 `release`、getter 为 `acquire`；循环区间的三个独立原子量与混合区间读取保留（10.4 已明示允许）（ADR-0009 决策 2）。
+3. `Renderer::prepare` 局部构建、成功后一次提交；任何抛错保留旧的 prepared 状态或未准备状态；公开 API 不变，测试通过分配失败注入逐点验证（ADR-0009 决策 3）。
+4. 同一轨道每个 `parameter` 至多一条 `automation` lane；`validateProject` 用严格升序并新增 `automation parameter '<parameter>' is duplicated at /tracks/<ti>/automation/<ai>`（ADR-0009 决策 4）。
+5. 显式目录路径：读取入口报 `cannot open file: <path>`（各前缀同现有）；写出入口报 `output path is a directory: <path>` 并保留目录、不创建 `.tmp`；不改其他 IO 失败消息，不重构原子写/读实现（ADR-0009 决策 5）。
+6. `WavWriter` 要求 `sampleRate <= 0x3FFFFFFF`（超出抛 `WavWriter: sampleRate exceeds 32-bit byteRate limit`）；校验顺序在 `sampleRate <= 0` 之后、`frameCount` 溢出检查之前（ADR-0009 决策 5）。
+7. CLI `play` 等待循环观察 `device->running()`，设备线程退出按播完路径返回 0；新增 `daw::cli::runPlay` 测试入口；WASAPI COM 约束写进文档但不改实现（ADR-0009 决策 6）。

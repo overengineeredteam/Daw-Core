@@ -24,4 +24,21 @@ inline void resetAllocationCount() noexcept {
     gAllocations.store(0, std::memory_order_relaxed);
 }
 
+// Allocation-failure injection for the same global operator new. Disabled by default;
+// while enabled, `gAllocationsUntilFailure` successful allocations are allowed and the
+// next one clears the switch before throwing std::bad_alloc (so allocations on the
+// unwinding path cannot throw again). Defined in tests/engine/click_track_test.cpp.
+extern std::atomic<std::size_t> gAllocationsUntilFailure;
+extern std::atomic<bool> gFailAllocations;
+
+inline void failAllocationsAfter(std::size_t allowed) noexcept {
+    gAllocationsUntilFailure.store(allowed, std::memory_order_relaxed);
+    gFailAllocations.store(true, std::memory_order_relaxed);
+}
+
+inline void clearAllocationFailure() noexcept {
+    gFailAllocations.store(false, std::memory_order_relaxed);
+    gAllocationsUntilFailure.store(0, std::memory_order_relaxed);
+}
+
 }  // namespace daw::test

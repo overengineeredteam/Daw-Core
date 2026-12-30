@@ -9,6 +9,7 @@
 #include "daw/io/query_json.hpp"
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -1887,4 +1888,19 @@ TEST_CASE(commandJsonEffectOpsIgnoreUnknownArgsFields) {
     CHECK(!editor.project().tracks[0].effects[1].enabled);
     CHECK(editor.project().tracks[0].effects[1].parameters[3].value == 2.0);
     CHECK(validateProject(editor.project()).empty());
+}
+
+TEST_CASE(commandJsonLoadFileRejectsDirectory) {
+    const auto dir = std::filesystem::temp_directory_path() / "daw_command_json_load_dir";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir);
+    std::string message = "<no error>";
+    try {
+        (void)CommandJson::loadFile(dir);
+    } catch (const CommandJsonError& error) {
+        message = error.what();
+    }
+    CHECK(message == "Command JSON: cannot open file: " + dir.string());
+    CHECK(std::filesystem::is_directory(dir));
 }

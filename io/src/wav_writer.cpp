@@ -60,6 +60,10 @@ void validate(std::size_t frameCount, const WavFormat& format) {
     if (format.sampleRate <= 0) {
         throw std::invalid_argument("WavWriter: sampleRate must be positive");
     }
+    // byteRate is a 32-bit field: sampleRate * 2 channels * 2 bytes must not wrap.
+    if (format.sampleRate > 0x3FFFFFFF) {
+        throw std::invalid_argument("WavWriter: sampleRate exceeds 32-bit byteRate limit");
+    }
     // Compare against the max representable frame count instead of computing
     // 36 + frameCount * bytesPerFrame, which would overflow uint32/size_t at the limit.
     const std::size_t bytesPerFrame = static_cast<std::size_t>(format.channels) * 2U;

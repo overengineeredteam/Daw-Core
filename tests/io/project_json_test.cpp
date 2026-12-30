@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <string>
 #include <utility>
@@ -1680,4 +1681,95 @@ TEST_CASE(v2JsonRejectsDuplicateAutomationParameter) {
     CHECK(loaded.project.tracks[0].automation.size() == 2U);
     CHECK(loaded.project.tracks[0].automation[0].parameter == "gain");
     CHECK(loaded.project.tracks[0].automation[1].parameter == "pan");
+}
+
+namespace {
+
+// Fresh ASCII-only temp directory so message comparisons against .string() hold on Windows.
+std::filesystem::path freshDirectory(const std::string& name) {
+    const auto dir = std::filesystem::temp_directory_path() / name;
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir);
+    return dir;
+}
+
+void writeTextFile(const std::filesystem::path& path, const std::string& text) {
+    std::ofstream output(path, std::ios::binary);
+    output << text;
+}
+
+template <typename Fn>
+std::string projectError(Fn&& fn) {
+    try {
+        fn();
+    } catch (const ProjectJsonError& error) {
+        return error.what();
+    }
+    return "<no error>";
+}
+
+}  // namespace
+
+TEST_CASE(v3ProjectJsonSaveRejectsDirectoryTargets) {
+    const auto root = freshDirectory("daw_project_json_directory_save");
+    const Project project = makeProject();
+
+    // Empty directory target: fail before any temp file is created and keep the directory.
+    const auto emptyDir = root / "empty_dir.json";
+    std::filesystem::create_directories(emptyDir);
+    CHECK(projectError([&] { ProjectJson::save(project, emptyDir); }) ==
+          "Project JSON: output path is a directory: " + emptyDir.string());
+    CHECK(std::filesystem::is_directory(emptyDir));
+    CHECK(std::filesystem::is_empty(emptyDir));
+    CHECK(!std::filesystem::exists(std::filesystem::path(emptyDir.string() + ".tmp")));
+
+    // Non-empty directory target: contents stay untouched.
+    const auto occupiedDir = root / "occupied_dir.json";
+    std::filesystem::create_directories(occupiedDir);
+    writeTextFile(occupiedDir / "keep.txt", "keep");
+    CHECK(projectError([&] { ProjectJson::save(project, occupiedDir); }) ==
+          "Project JSON: output path is a directory: " + occupiedDir.string());
+    CHECK(std::filesystem::is_directory(occupiedDir));
+    CHECK(std::filesystem::is_regular_file(occupiedDir / "keep.txt"));
+    CHECK(!std::filesystem::exists(std::filesystem::path(occupiedDir.string() + ".tmp")));
+}
+
+TEST_CASE(v3ProjectJsonSaveDirectoryCheckRunsAfterSerialization) {
+    // An invalid project still reports the serialization error first (requirements FR-4).
+    const auto root = freshDirectory("daw_project_json_directory_serialize");
+    Project project = makeProject();
+    project.tracks[0].pan = 2.0;
+    const auto dir = root / "invalid_project.json";
+    std::filesystem::create_directories(dir);
+    bool threw = false;
+    std::string message;
+    try {
+        ProjectJson::save(project, dir);
+    } catch (const ProjectJsonError& error) {
+        threw = true;
+        message = error.what();
+    }
+    CHECK(threw);
+    CHECK(message.rfind("Project JSON: ", 0) == 0);
+    CHECK(message.find("output path is a directory") == std::string::npos);
+    CHECK(std::filesystem::is_directory(dir));
+    CHECK(std::filesystem::is_empty(dir));
+    CHECK(!std::filesystem::exists(std::filesystem::path(dir.string() + ".tmp")));
+}
+
+TEST_CASE(v3ProjectJsonLoadRejectsDirectory) {
+    const auto root = freshDirectory("daw_project_json_directory_load");
+    const auto dir = root / "project_dir.json";
+    std::filesystem::create_directories(dir);
+    CHECK(projectError([&] { (void)ProjectJson::loadFile(dir); }) ==
+          "Project JSON: cannot open file: " + dir.string());
+    CHECK(projectError([&] { (void)ProjectJson::load(dir); }) ==
+          "Project JSON: cannot open file: " + dir.string());
+
+    // Missing paths keep the same message.
+    const auto missing = root / "missing_project.json";
+    CHECK(!std::filesystem::exists(missing));
+    CHECK(projectError([&] { (void)ProjectJson::loadFile(missing); }) ==
+          "Project JSON: cannot open file: " + missing.string());
 }

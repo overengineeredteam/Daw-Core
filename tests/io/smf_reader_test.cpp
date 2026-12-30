@@ -4,7 +4,9 @@
 #include "daw/io/smf_reader.hpp"
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
+#include <string>
 
 using namespace daw::test;
 using namespace daw::io;
@@ -316,4 +318,19 @@ TEST_CASE(smfReaderRejectsMalformedTrackData) {
     appendVlq(badMeta, 5);
     badMeta.push_back(0x07);
     CHECK(parseThrows(smf(0, 480, {badMeta})));
+}
+
+TEST_CASE(smfReaderReadFileRejectsDirectory) {
+    const auto dir = std::filesystem::temp_directory_path() / "daw_smf_read_dir";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir);
+    std::string message = "<no error>";
+    try {
+        (void)SmfReader::readFile(dir);
+    } catch (const SmfParseError& error) {
+        message = error.what();
+    }
+    CHECK(message == "SMF: cannot open file: " + dir.string());
+    CHECK(std::filesystem::is_directory(dir));
 }

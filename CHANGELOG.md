@@ -14,6 +14,12 @@
 
 - `tests`：`tests/core/document_test.cpp` 追加 `documentRejectsDuplicateAutomationParameter`（两条 `gain`/两条 `pan`/`gain` 后 `pan` 合法/`pan` 后 `gain` 只报排序/三条 `gain` 报两条重复/重复 lane 的其它错误照常报告）；`tests/io/project_json_test.cpp` 追加 `v2JsonRejectsDuplicateAutomationParameter`（v2 与 v5 文本中重复 `gain` lane 读取抛 `ProjectJsonError`，消息全等；`gain` + `pan` 合法）。
 
+- `io`：文件入口对目录路径的统一处理（`project_json.cpp`、`command_json.cpp`、`smf_reader.cpp`）：`ProjectJson::save` 在 `serialize(project)` 之后、创建 `.tmp` 之前检查 `is_directory(path, ec)`，目录目标抛 `ProjectJsonError("Project JSON: output path is a directory: <path>")`（不创建 `.tmp`、不改动/删除目录，修复 Windows 替换失败清理路径经 `remove(path)` 删除空目录的问题；非法工程仍先报序列化错误）；`ProjectJson::loadFile`、`CommandJson::loadFile`、`SmfReader::readFile` 在打开前检查 `is_directory`，目录输入报与不存在文件相同的 `cannot open file: <path>`（前缀分别为 `Project JSON: `、`Command JSON: `、`SMF: `）；`WavWriter::validate` 在 `sampleRate <= 0` 之后增加 `sampleRate > 0x3FFFFFFF` → `std::invalid_argument("WavWriter: sampleRate exceeds 32-bit byteRate limit")`（`byteRate = sampleRate × 2 × 2` 为 32 位字段，不回绕）。
+
+- `cli`：`writeBytesAtomically`（`json2midi` 输出）在创建 `.tmp` 之前检查 `is_directory(path, ec)`，目录目标抛 `std::runtime_error("output path is a directory: <path>")`（顶层输出 `error: output path is a directory: <path>`、退出码 1，目录保留、无 `.tmp`）；`runQueryFile` 在打开查询文件前检查 `is_directory(queryPath, ec)`，目录输入抛 `std::runtime_error("cannot open file: <path>")`（与不存在时一致）。
+
+- `tests`：`tests/io/project_json_test.cpp` 追加 `v3ProjectJsonSaveRejectsDirectoryTargets`（空目录/非空目录目标抛错、目录与内容保留、无 `.tmp`）、`v3ProjectJsonSaveDirectoryCheckRunsAfterSerialization`（非法工程仍先报序列化错误）、`v3ProjectJsonLoadRejectsDirectory`（`loadFile`/`load` 目录报错、不存在路径消息不变）；`tests/io/command_json_test.cpp` 追加 `commandJsonLoadFileRejectsDirectory`；`tests/io/smf_reader_test.cpp` 追加 `smfReaderReadFileRejectsDirectory`；`tests/io/wav_writer_test.cpp` 追加 `wavWriterAcceptsMaximumSampleRate`（`0x3FFFFFFF`：`byteRate == 0xFFFFFFFC`）与 `wavWriterRejectsSampleRateAboveByteRateLimit`（`0x40000000`/`0x7FFFFFFF`、`channels` 与 `sampleRate <= 0` 先报、`save` 不留文件/`.tmp`）；`tests/cli_test.cpp` 追加 `cliDirectoryTargetsReportConsistentErrors`（`json2midi`/`edit` 目录输出、`query`/`show`/`midi2json`/`edit` 目录输入的消息与目录保留）。
+
 ## v0.9.0 - 2026-12-29
 
 ### Added

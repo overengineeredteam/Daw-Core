@@ -367,3 +367,47 @@ TEST_CASE(wavWriterSaveFailureLeavesNoPartialFile) {
     CHECK(!std::filesystem::exists(nestedOut));
     CHECK(!std::filesystem::exists(std::filesystem::path(nestedOut.string() + ".tmp")));
 }
+
+TEST_CASE(wavWriterAcceptsMaximumSampleRate) {
+    // byteRate is a 32-bit field; sampleRate == 0x3FFFFFFF is the largest value that fits.
+    const WavFormat maxRate{0x3FFFFFFF, 2, 16};
+    const std::vector<std::uint8_t> empty = WavWriter::serialize(nullptr, 0, maxRate);
+    const ParsedHeader emptyHeader = parseHeader(empty);
+    CHECK(empty.size() == 44U);
+    CHECK(emptyHeader.sampleRate == 0x3FFFFFFFU);
+    CHECK(emptyHeader.byteRate == 0xFFFFFFFCU);
+
+    const std::vector<float> samples = {0.25f, -0.25f, 0.5f, -0.5f};
+    const std::vector<std::uint8_t> body = WavWriter::serialize(samples.data(), 2, maxRate);
+    const ParsedHeader bodyHeader = parseHeader(body);
+    CHECK(bodyHeader.sampleRate == 0x3FFFFFFFU);
+    CHECK(bodyHeader.byteRate == 0xFFFFFFFCU);
+    CHECK(bodyHeader.dataLength == 8U);
+}
+
+TEST_CASE(wavWriterRejectsSampleRateAboveByteRateLimit) {
+    const float samples[] = {0.0f, 0.0f};
+    CHECK(invalidArgumentMessage(
+              [&] { (void)WavWriter::serialize(samples, 1, WavFormat{0x40000000, 2, 16}); }) ==
+          "WavWriter: sampleRate exceeds 32-bit byteRate limit");
+    CHECK(invalidArgumentMessage(
+              [&] { (void)WavWriter::serialize(samples, 1, WavFormat{0x7FFFFFFF, 2, 16}); }) ==
+          "WavWriter: sampleRate exceeds 32-bit byteRate limit");
+    // Validation order: channels and non-positive sampleRate are reported first.
+    CHECK(invalidArgumentMessage(
+              [&] { (void)WavWriter::serialize(samples, 1, WavFormat{0x40000000, 1, 16}); }) ==
+          "WavWriter: channels must be 2");
+    CHECK(invalidArgumentMessage(
+              [&] { (void)WavWriter::serialize(samples, 1, WavFormat{-1, 2, 16}); }) ==
+          "WavWriter: sampleRate must be positive");
+
+    const auto dir = tempDir("daw_wav_writer_sample_rate_limit");
+    const auto outPath = dir / "too_fast.wav";
+    std::filesystem::remove(outPath);
+    std::filesystem::remove(std::filesystem::path(outPath.string() + ".tmp"));
+    CHECK(invalidArgumentMessage(
+              [&] { WavWriter::save(outPath, samples, 1, WavFormat{0x40000000, 2, 16}); }) ==
+          "WavWriter: sampleRate exceeds 32-bit byteRate limit");
+    CHECK(!std::filesystem::exists(outPath));
+    CHECK(!std::filesystem::exists(std::filesystem::path(outPath.string() + ".tmp")));
+}

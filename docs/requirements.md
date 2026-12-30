@@ -1623,13 +1623,13 @@
 - 状态：已确认（2026-12-30 冻结；实现以此为准，变更需先改文档并说明原因）
 - 日期：2026-12-30
 - 设计依据：`docs/decisions/0009-audit-fix-decisions.md`、`docs/data-models.md` 第 16 节。
-- 来源：GitHub issue #111（代码审计，基于 `main` `9f9dde5`）。本版本**只修复实现与已冻结文档不一致**（实现违反冻结文档写明、或由冻结模型唯一推出的契约/承诺）的问题；issue 中属于已冻结设计取舍、规格缺口、未实现功能与工程建议的条目只在本文档逐条回应，不在 v0.9.1 修改。
+- 来源：GitHub issue #111（代码审计，基于 `main` `9f9dde5`）。本版本**只修复「实现与已冻结文档不一致」**的问题（实现违反冻结文档写明的规则/承诺，或因冻结模型内部不一致而需要本版补规格并同步实现）；issue 中属于已冻结设计取舍、规格缺口、未实现功能与工程建议的条目只在本文档逐条回应，不在 v0.9.1 修改。
 
-本节术语：契约违背（implementation contradicts a frozen contract，指实现行为与已冻结文档写明的规则/承诺不一致）、规格缺口（spec gap，冻结文档没有规定该行为，或两节冻结条款互相覆盖不全）、已冻结设计取舍（intentional design，冻结文档明确选择并写明理由的行为）、工程建议（engineering suggestion，不改变契约的正确性/性能/工程卫生建议）。
+本节术语：契约违背（implementation contradicts a frozen contract，指实现行为与已冻结文档写明的规则/承诺不一致）、规格缺口（spec gap，冻结文档没有规定该行为，或两节冻结条款互相覆盖不全）、已冻结设计取舍（intentional design，冻结文档明确选择并写明理由的行为）、未实现（not implemented，数据结构已定义但冻结版本范围不含其语义/行为，属后续功能）、工程建议（engineering suggestion，不改变契约的正确性/性能/工程卫生建议）。
 
 ## 目标
 
-修复 issue #111 中属于契约违背的 6 个问题：`PlaybackSession` 状态发布缺少 release/acquire 配对；`Renderer::prepare` 在抛错前已改写已准备状态；`validateProject` 允许同轨重复 `automation` lane；文件读写与 CLI 的目录路径处理不一致（存在误删空目录与平台间错误消息不一致）；`WavWriter` 对过大 `sampleRate` 的 `byteRate` 计算回绕；CLI `play` 等待循环不观察 `device->running()`。不改变 `Project` JSON 格式、命令/查询接口与正常输入下的渲染结果。
+修复 issue #111 中的 6 个问题：`PlaybackSession` 状态发布缺少 release/acquire 配对（契约违背）；`Renderer::prepare` 在抛错前已改写已准备状态（契约违背）；`validateProject` 允许同轨重复 `automation` lane（8.4 的「升序」未区分重复，而命令/查询/`Renderer` 对同 parameter 多 lane 行为不一致——本版在 16.3 补规格并修实现）；文件读写与 CLI 的目录路径处理不一致（读侧与 `cannot open file` 约定不符；写侧目标为空目录时可能被 `remove(path)` 删除——本版在 16.4 首次写入目录规则，并把 `WavWriter::save` 的既有实现行为推广到其余入口）；`WavWriter` 对过大 `sampleRate` 的 `byteRate` 计算回绕（契约违背）；CLI `play` 等待循环不观察 `device->running()`（契约违背）。不改变 `Project` JSON 格式、命令/查询接口与正常输入下的渲染结果。
 
 ## 范围
 
@@ -1647,8 +1647,8 @@
 ### 不做（v0.9.1 非目标）
 
 - 不改 `PlaybackSession` 循环区间的三个独立原子量与混合区间读取（`docs/data-models.md` 10.4 明示允许）；不改快照切换后 `positionFrames()` 不截断（v0.4.0 FR-7 明示）；不改 `render()` 请求标志的既有内存序。
-- 不改 WASAPI 的组合/公寓模型、混音格式限制（仍只支持 float32 双声道）；不修复 `Waveform` 非正弦值（`docs/data-models.md` 9.3 公式固定 `sin(phase)`，v0.3.0 只内置 `default` 正弦预设）；不改 `renderBlock` 不校验 `span` 长度（9.5 写明调用方前置条件）；不改 `TempoMap::tickForSeconds` 对无穷大/超大秒数的行为（`tempo_map.hpp` 注明无穷大输入不支持）；不改 32 位目标下的 `size_t`/`uint64_t` 混用（冻结目标平台为 64 位 Linux CI 与 Windows MinGW）。
-- 不改 `track.gain` 负值语义、automation 的 gain clamp、audio clip gain 禁负（8.3/9.3/14.1 冻结文本）；不改多 tempo 下 audio clip 时长口径（v0.8.0 FR-5 与 14.3 明示「有意口径」）；不改 `fadeOut` 末帧公式（14.3 冻结公式）；不改 SMF 同 tick 导出优先级（8.6 冻结规则）；不改 `session` 相对路径按进程 CWD 解析、`startPlayback` 先建设备、`refreshSnapshot` 之后立即 `collectRetired()`（v0.8.0 FR-5 与 11.5 冻结顺序/规则）。
+- 不改 WASAPI 的 COM 公寓模型、混音格式限制（仍只支持 float32 双声道）；不实现 `Waveform` 的 `Triangle`/`Saw`/`Square` 合成（`docs/data-models.md` 9.5 的波形公式写为 `x = sin(phase) × envelope × amplitude`，v0.3.0 只内置 `default` 正弦预设，其余枚举值的语义未规定，属未实现功能）；不改 `renderBlock` 不校验 `span` 长度（9.5 写明调用方前置条件）；不改 `TempoMap::tickForSeconds` 对无穷大/超大秒数的行为（`tempo_map.hpp` 注明无穷大输入不支持）；不改 32 位目标下的 `size_t`/`uint64_t` 混用（冻结目标平台为 64 位 Linux CI 与 Windows MinGW）。
+- 不改 `track.gain` 负值语义、automation 的 gain clamp、audio clip gain 禁负（8.3/9.5/14.1 冻结文本）；不改多 tempo 下 audio clip 时长口径（`docs/data-models.md` 14.3 规定的口径，`docs/requirements.md` v0.8.0 约束段说明是有意的口径）；不改 `fadeOut` 末帧公式（14.3 冻结公式）；不改 SMF 同 tick 导出优先级（8.6 冻结规则）；不改 `session` 相对路径按进程 CWD 解析、`startPlayback` 先建设备、`refreshSnapshot` 之后立即 `collectRetired()`（v0.8.0 FR-5 与 11.5 冻结顺序/规则）。
 - 不处理 `split_clip`/`merge_clips` 与循环 MIDI clip 的组合（13.5 为 v0.7.0 条款、未随 v0.8.0 的循环字段修订，属规格缺口；待后续设计决策）。
 - 不做性能优化（`WavReader`/`SmfReader` 逐字节读取、按 ID 线性查找音符、`formatNumber` 临时 JSON）；不改 CI（仍只跑 `ubuntu-latest`）；不添加 `LICENSE`；不重构三处原子写/读取的重复逻辑（只补目录保护与错误一致性）。
 - 新增命令/查询/JSON 字段/渲染行为不变（正常输入输出逐字节不变）。
@@ -1667,28 +1667,28 @@
 ### FR-2 `Renderer::prepare` 强异常安全
 
 - 依据：`engine/include/daw/engine/renderer.hpp` 注释「any throw leaves the previous prepared state untouched」；`docs/data-models.md` 14.6/15.5 与 `docs/requirements.md` v0.8.0 FR-3 / v0.9.0 FR-3 写明「失败保留旧的 prepared 状态」。
-- `engine/src/renderer.cpp`：`prepare(config)` 中所有可能抛出的工作——参数校验、构造 `TempoMap`、构建 `trackParams_`/`trackMix_`、构建 `PreparedAudioClip` 表、构建 `EffectProcessor` 表、构建并稳定排序 `scheduled_`、追加兜底合成事件、计算 `totalFrames_`、构建 pedal/gain/bend 点表、分配 `trackLeft_`/`trackRight_`、拷贝 `tempoMap_`——全部先在局部对象（局部 vector/array 与局部标量）中完成；全部成功后才把这些结果以不抛出的移动/交换/赋值一次提交到 `Impl`（`sampleRate_`、`blockSize_`、`tempoMap_`、`prepared_`、`scheduled_`、`trackParams_`、`trackMix_`、`trackLeft_`、`trackRight_`、`voices_`、`eventCursor_`、`currentSample_`、`totalFrames_`、`ignoredNoteOns_`、`volume_`、`expression_`、`channelGainTarget_`、`channelGain_`、`gainSmoothing_`、`gainPoints_`、`pedalDown_`、`pedalPoints_`、`bendRatio_`、`bendPoints_`、`audioClips_`、`effects_`、`prepared_`）。
+- `engine/src/renderer.cpp`：`prepare(config)` 中所有可能抛出的工作——参数校验、构造 `TempoMap`、构建 `trackParams_`/`trackMix_`、构建 `PreparedAudioClip` 表、构建 `EffectProcessor` 表、构建并稳定排序 `scheduled_`、追加兜底合成事件（含局部 `held` 向量）、计算 `totalFrames_`（含局部 `hasRelease`/`lastRelease`/`held` 向量）、构建 pedal/gain/bend 点表、分配 `trackLeft_`/`trackRight_`、拷贝 `tempoMap_`——全部先在局部对象（局部 vector/array 与局部标量）中完成；全部成功后才把这些结果以不抛出的移动/交换/赋值一次提交到 `Impl`（`sampleRate_`、`blockSize_`、`tempoMap_`、`prepared_`、`scheduled_`、`trackParams_`、`trackMix_`、`trackLeft_`、`trackRight_`、`voices_`、`eventCursor_`、`currentSample_`、`totalFrames_`、`ignoredNoteOns_`、`volume_`、`expression_`、`channelGainTarget_`、`channelGain_`、`gainSmoothing_`、`gainPoints_`、`pedalDown_`、`pedalPoints_`、`bendRatio_`、`bendPoints_`、`audioClips_`、`effects_`、`prepared_`）。
 - 任何抛出（校验错误、`TempoMap` 构造、`EffectProcessor::prepare`、任意分配失败 `std::bad_alloc`）后，`Impl` 的全部已准备状态与 `positionFrames()`/`totalFrames()`/`renderBlock()` 输出保持调用前不变；此前从未成功 prepare 的 `Renderer` 在抛错后保持 `prepared_ == false`（`frameForTick` 仍抛 `std::logic_error`、`totalFrames() == 0`、`renderBlock` 返回 0）。公开 API、校验顺序与消息文本不变；成功后行为与 v0.9.0 逐字节一致。
-- 测试设施：`tests/allocation_hook.hpp` 增加分配失败注入（`void failAllocationsAfter(std::size_t allowed) noexcept;` 与 `void clearAllocationFailure() noexcept;`）：启用后下一次分配起允许 `allowed` 次成功分配，之后第 `allowed+1` 次 `operator new` 抛出 `std::bad_alloc` 并自动解除；默认关闭、不影响既有分配计数断言。`tests/engine/click_track_test.cpp` 的全局 `operator new` 实现读取该开关并计数；既有断言不改。
+- 测试设施：`tests/allocation_hook.hpp` 增加分配失败注入（`void failAllocationsAfter(std::size_t allowed) noexcept;` 与 `void clearAllocationFailure() noexcept;`）：启用后下一次分配起允许 `allowed` 次成功分配，第 `allowed+1` 次 `operator new` **在抛 `std::bad_alloc` 之前先清除注入开关**（避免异常展开路径上的分配再次抛错），然后抛出 `std::bad_alloc`；默认关闭、不影响既有分配计数断言。`tests/engine/click_track_test.cpp` 的全局 `operator new` 实现读取该开关并计数；既有断言不改。
 - 新增 `tests/engine/renderer_prepare_exception_test.cpp`（加入 `tests/CMakeLists.txt`）：
   - 校验错误路径（非法 `RenderConfig`、非法快照事件/音频/效果）抛错后旧 prepared 状态与输出不变（含 `positionFrames()`/`totalFrames()` 不变）；
-  - 分配失败路径：对含多轨/事件/音频 clip/效果的目标快照，逐次以 `allowed = 0,1,2,...` 注入失败直到准备成功；每次捕获 `std::bad_alloc` 后解除注入，断言 `positionFrames()`/`totalFrames()` 与后续 `renderBlock` 输出与此前成功状态连续渲染的控制组逐字节一致；每次失败的 `prepare` 都未部分提交；
+  - 分配失败路径：对含多轨/事件/音频 clip/效果的目标快照，逐次以 `allowed = 0,1,2,...` 注入失败，循环以某次 `prepare` 成功为终点（分配次数有限）；每次捕获 `std::bad_alloc` 后解除注入，断言 `positionFrames()`/`totalFrames()` 与后续 `renderBlock` 输出与此前成功状态连续渲染的控制组逐字节一致；每次失败的 `prepare` 都未部分提交；
   - 未 prepare 的 `Renderer` 首次 `prepare` 分配失败后仍处于未准备状态（`frameForTick` 抛 `std::logic_error`、`totalFrames() == 0`、`renderBlock` 返回 0）；
   - 分配计数钩子自检（注入失败确实让 `prepare` 抛 `bad_alloc` 且成功时注入解除）。
 
 ### FR-3 `validateProject` 拒绝重复 `automation` lane
 
-- 依据：`docs/data-models.md` 8.4/16.3：同一轨道每个 `parameter`（`gain`/`pan`）至多一条 `AutomationLane`；`automation` 按 `parameter` 严格升序。此前 `Validator::checkTrack` 只检查 `lane.parameter < previous.parameter`，两条同 `parameter` 的 lane 能通过校验；而命令（`add_automation_points` 按 `parameter` 查 lane、`remove_automation_lane` 按 `parameter` 删除）与查询（`findAutomationLane` 取首条）、`Renderer`（后条覆盖前条）语义依赖唯一性。
+- 依据：`docs/data-models.md` 8.4 只写「`automation` 按 `parameter` 升序」（同一措辞也用于允许重复键的 `notes`/`controlEvents`/`clips`），没有区分重复；而命令按 `parameter` 查找/删除 lane（`core/src/commands.cpp` 的 `add_automation_points`/`set_automation_point`/`remove_automation_lane`）、`core::findAutomationLane` 取首条（`core/src/query.cpp`）、`Renderer::makeTrackMix` 后条覆盖前条（`engine/src/renderer.cpp`）——对同 `parameter` 多 lane 的行为不一致。本版在 16.3 补规格（每个 `parameter` 至多一条、严格升序）并让 `validateProject` 落实。
 - `core/src/document.cpp`：`Validator::checkTrack` 的 automation 循环中，对 `ai > 0`：若 `lane.parameter == track.automation[ai - 1].parameter` → 添加错误 `automation parameter '<parameter>' is duplicated at /tracks/<ti>/automation/<ai>`（`<parameter>` 为相等的那条参数名，`<ai>` 为后出现 lane 的下标）；否则若 `lane.parameter < track.automation[ai - 1].parameter` → 保持原消息 `automation must be sorted by parameter at /tracks/<ti>/automation/<ai>`。检查位置不变（在 `checkAutomationLane(lane, laneBase)` 之前，与既有一致）；`automationLaneLess`/`sortAutomation` 不变。
 - 影响：`daw.project` 读取（v1–v5 所有版本经 `validateProject`）拒绝重复 lane；`validateProject` 的该错误进入首条错误消息。
 - 验收：
   - `tests/core/document_test.cpp` 新增：同轨两条 `gain` lane（或两条 `pan`）→ `validateProject` 包含 `automation parameter 'gain' is duplicated at /tracks/0/automation/1`；`gain` 后 `pan` 合法；`pan` 后 `gain` → `automation must be sorted by parameter at /tracks/0/automation/1`；三条 `gain` 报两条重复（下标 1、2）。
   - `tests/io/project_json_test.cpp` 新增：含重复 `gain` lane 的 v2/v5 JSON 读取抛 `ProjectJsonError`，消息以 `Project JSON: automation parameter 'gain' is duplicated at /tracks/0/automation/1` 开头；既有 `v2JsonRejectsInvalidAutomation` 与 `v2JsonRejectsUnsortedArraysOnLoad` 断言保持通过。
-  - 既有测试中不含重复 lane 的夹具均不受影响；`ctest --preset dev` 全绿。
+  - 既有测试中不含重复 lane 的夹具均不受影响；`tests/engine/render_snapshot_test.cpp` 的 `renderSnapshotAutomationKeepsOnlyGainAndPan` 构造了同轨重复 `pan` 的 lane 但走 `buildRenderSnapshot`（不经 `validateProject`），保持原样不改（`buildRenderSnapshot` 仍只保留 `gain`/`pan`）；`ctest --preset dev` 全绿。
 
 ### FR-4 目录路径与文件读写的错误一致性
 
-- 依据：`docs/data-models.md` 16.4。`WavWriter::save`（v0.3.0 评审修复）已有「目标为目录时失败且保留目录」；`io::WavReader::readFile` 已对目录报 `WAV: cannot open file: <path>`；其余读写入口缺少同样的目录检查：`ProjectJson::save` 与 CLI `json2midi` 的原子写会在目标为空目录时经 `std::filesystem::remove(path)` 删掉目录，`ProjectJson::loadFile`/`CommandJson::loadFile`/`SmfReader::readFile`/CLI `query` 读查询文件在 Linux 上打开目录成功后读空内容并报解析错误而不是 `cannot open file`。
+- 依据：`docs/data-models.md` 16.4（本版首次写入目录路径规则）。冻结文档此前未规定目录目标行为：`WavWriter::save`（v0.3.0 实现，`io/src/wav_writer.cpp`）已选择「目标为目录时失败且保留目录」并报 `output path is a directory: <path>`，`io::WavReader::readFile` 已对目录报 `WAV: cannot open file: <path>`（`docs/data-models.md` 14.4「打不开报 `WAV: cannot open file: <path>`」），但这两条行为没有写进冻结文档，其余入口也没跟上：`ProjectJson::save` 与 CLI `json2midi` 的原子写会在目标为空目录时经 `std::filesystem::remove(path)` 删掉目录；读侧违背既有约定（`docs/requirements.md` v0.1.0「读不存在的文件抛 `ProjectJsonError`」、11.5「读查询文件失败：`error: cannot open file: <path>`」）：`ProjectJson::loadFile`/`CommandJson::loadFile`/`SmfReader::readFile`/CLI `query` 读查询文件在 Linux 上打开目录成功后读空内容并报解析错误而不是 `cannot open file`。
 - `io/src/project_json.cpp`：
   - `ProjectJson::save`：在 `serialize` 后、创建 `.tmp` 之前，若 `std::filesystem::is_directory(path, ec)` 为真 → 抛 `ProjectJsonError("Project JSON: output path is a directory: " + pathToUtf8(path))`；不创建 `.tmp`、不改动/不删除目录。其他失败消息与临时文件替换逻辑不变。
   - `ProjectJson::loadFile`：在打开 `ifstream` 之前检查 `is_directory(path, ec)` → 抛 `ProjectJsonError("Project JSON: cannot open file: " + pathToUtf8(path))`（与不存在时一致）；其余不变。
@@ -1701,8 +1701,8 @@
 - 验收（`tests/io/project_json_test.cpp`、`tests/io/command_json_test.cpp`、`tests/io/smf_reader_test.cpp`、`tests/cli_test.cpp` 新增）：
   - `ProjectJson::save(project, existingEmptyDir)` 抛 `ProjectJsonError`，消息 `Project JSON: output path is a directory: <dir>`；目录仍存在且为空、无 `<dir>.tmp` 文件；非空目录同理。
   - `ProjectJson::loadFile(dir)` / `CommandJson::loadFile(dir)` / `SmfReader::readFile(dir)` 分别抛对应异常且消息含 `cannot open file: <dir>`；平台一致（Linux 与 Windows 都走同一分支）。
-  - CLI `json2midi in.json <dir>` 退出码 1、stderr `error: output path is a directory: <dir>\n`、目录保留、无 `.tmp`；`edit ... <dir>` 同样由 `ProjectJson::save` 报 `error: Project JSON: output path is a directory: <dir>\n`、目录保留。
-  - CLI `query <project> <dir>` 退出码 1、stderr `error: cannot open file: <dir>\n`；`show <dir>` / `edit <dir> ...` 报 `error: Project JSON: cannot open file: <dir>\n`；`midi2json <dir> out.json` 报 `error: SMF: cannot open file: <dir>\n`。
+  - CLI `json2midi in.json <dir>` 退出码 1、stderr `error: output path is a directory: <dir>\n`、目录保留、无 `.tmp`；`edit <valid-project> <valid-commands> <dir>` 同样由 `ProjectJson::save` 报 `error: Project JSON: output path is a directory: <dir>\n`、目录保留。
+  - CLI `query <project> <dir>` 退出码 1、stderr `error: cannot open file: <dir>\n`；`show <dir>` / `edit <dir> <valid-commands> <out>` 报 `error: Project JSON: cannot open file: <dir>\n`；`midi2json <dir> out.json` 报 `error: SMF: cannot open file: <dir>\n`。`tests/io/command_json_test.cpp` 与 `tests/io/smf_reader_test.cpp` 此前没有 `loadFile`/`readFile` 目录用例（新增）。
   - 既有 `wav_writer_test` 目录测试与 `wav_reader_test` 目录测试保持通过；其余既有测试不变。
 
 ### FR-5 `WavWriter` 的 `sampleRate` 上限防止 `byteRate` 回绕
@@ -1715,8 +1715,8 @@
 
 - 依据：`docs/data-models.md` 10.2 定义 `running()`「设备线程因错误退出后为 false」；`docs/data-models.md` 16.6 与 v0.9.1 约束。当前 `playProject` 的等待循环 `while (!session.finished() && gStopRequested == 0)` 在设备线程退出后不结束（未给 `--seconds` 时挂死）。
 - `cli/cli_app.cpp`：
-  - 等待循环条件改为 `while (!session.finished() && gStopRequested == 0 && device->running())`；循环退出后沿用既有结束顺序 `session.stop(); device->stop();`，恢复信号处理并返回 0。`--seconds` 到时、播完、Ctrl+C 三条既有路径行为与输出不变。
-  - 拆出可测试入口并声明在 `cli/cli_app.hpp`：`int runPlay(const std::filesystem::path& projectPath, bool hasSeconds, double seconds, AudioDeviceFactory deviceFactory);`。行为与顶层 `play` 经参数解析后的流程相同：加载工程（含迁移提示）、读音频源（相对路径相对工程文件目录）、`buildRenderSnapshot`、`device = deviceFactory()`（返回空指针 → `error: audio device factory returned null` 退出码 1）、读取 `info()`、构造 `RenderConfig` 与 `PlaybackSession`、`device->start`、`session.play`、stdout 两行 `device:`/`playback:` 摘要、等待循环、停止、返回 0。任何异常在 `runPlay` 内捕获并写 `std::cerr << "error: " << error.what() << '\n'`，返回 1（不打印 `device:`/`playback:` 行）；`run()` 的 `play` 分支在参数解析成功后调用 `runPlay(projectPath, hasSeconds, seconds, &daw::platform::createDefaultAudioDevice)` 并返回其结果（既有 CLI 行为/输出/退出码不变）。
+  - 等待循环条件改为 `while (!session.finished() && gStopRequested == 0 && device->running())`；循环退出后沿用既有结束顺序 `session.stop(); device->stop();`，恢复信号处理并返回 0。`--seconds` 到时、播完、Ctrl+C 三条既有路径行为与输出不变；`--seconds` 到时与 `running()` 变 false 同时发生（或先后）时先到者生效，结果相同（都走 `session.stop(); device->stop();` 并返回 0）。
+  - 拆出可测试入口并声明在 `cli/cli_app.hpp`：`int runPlay(const std::filesystem::path& projectPath, bool hasSeconds, double seconds, AudioDeviceFactory deviceFactory);`（`cli/cli_app.hpp` 需补 `#include <filesystem>`，与 v0.5.0 给 `runSession` 补头文件包含的先例相同）。行为与顶层 `play` 经参数解析后的流程相同：加载工程（含迁移提示）、读音频源（相对路径相对工程文件目录）、`buildRenderSnapshot`、`device = deviceFactory()`（返回空指针 → `error: audio device factory returned null` 退出码 1）、读取 `info()`、构造 `RenderConfig` 与 `PlaybackSession`、`device->start`、`session.play`、stdout 两行 `device:`/`playback:` 摘要、等待循环、停止、返回 0。任何异常在 `runPlay` 内捕获并写 `std::cerr << "error: " << error.what() << '\n'`，返回 1（不打印 `device:`/`playback:` 行）；`run()` 的 `play` 分支在参数解析成功后调用 `runPlay(projectPath, hasSeconds, seconds, &daw::platform::createDefaultAudioDevice)` 并返回其结果（既有 CLI 行为/输出/退出码不变）。
 - 验收（`tests/cli_test.cpp` 新增）：
   - 用自定义设备（继承 `AudioDevice`，`start` 后 `running()` 在前若干次查询后变为 false）调用 `runPlay`：退出码 0，stdout 为 `device:` 与 `playback:` 两行，`stop()` 被调用一次，未挂死（测试在百毫秒内结束）。
   - 正常设备工厂下 `runPlay` 对非法工程/缺源/元数据不匹配返回 1、stderr 以 `error: ` 开头、stdout 无 `device:`/`playback:`；工厂返回空指针返回 1 且消息含 `audio device factory returned null`。
@@ -1724,32 +1724,32 @@
 
 ## 对 issue #111 各条的回应
 
-下表逐条回应 GitHub issue #111 的全部条目（编号沿用 issue 内的小节与项目符号顺序）。结论只有五类：**已修复**（v0.9.1 实现修复）、**已解决**（v0.9.0 已修正，无需再改）、**设计**（冻结文档已明确规定的取舍，非 bug）、**规格缺口**（冻结文档未规定或条款覆盖不全，留待后续设计决策，v0.9.1 不改）、**工程建议**（另立项）。
+下表逐条回应 GitHub issue #111 的全部条目（编号沿用 issue 内的小节与项目符号顺序）。结论只有六类：**已修复**（v0.9.1 实现修复；含「本版补规格并同步实现」的情形，行内注明）、**已解决**（v0.9.0 已修正，无需再改）、**设计**（冻结文档已明确规定的取舍，非 bug）、**未实现**（数据结构已定义但冻结版本范围不含其语义/行为，属后续功能）、**规格缺口**（冻结文档未规定或条款覆盖不全，留待后续设计决策，v0.9.1 不改）、**工程建议**（另立项）。
 
 | issue #111 条目 | 结论 | 依据 / 处理 |
 |---|---|---|
 | P0-1 循环区间三个独立原子量的撕裂读（`setLoop` 重设 / `clearLoop`） | 设计 | `docs/data-models.md` 10.4 原文写明「`setLoop` 依次写 `loopStartTick_`、`loopEndTick_`、`loopEnabled_` 三个原子量…可能读到新旧混合的区间（旧起点配新终点）；这是允许的、下一个块边界自愈」。这是 v0.4.0 冻结的设计取舍；打包成单个 64 位原子会改 10.4 的冻结字段定义，属后续规格变更，v0.9.1 不改 |
 | P0-2 `render()` 状态 store 全为 `relaxed` | 已修复（FR-1） | 控制线程 getter 用 `acquire` 而音频线程 store 用 `relaxed`，不构成 happens-before，违背 10.4「查询反映最近一次 `render` 之后状态」的契约；FR-1 改为 `release` 并补 16.1 |
-| P0-3 快照切换缩短总长度后 `positionFrames() > totalFrames()` | 设计 | `docs/requirements.md` v0.4.0 FR-7 验收与 `docs/data-models.md` 10.4 第 1 步明确：「无有效循环时 → `finished`，`positionFrames()` 保留原值（不截断）」。实现与冻结文档一致，不是 bug；不变量 `positionFrames() <= totalFrames()` 不是冻结不变量 |
+| P0-3 快照切换缩短总长度后 `positionFrames() > totalFrames()` | 设计 | `docs/requirements.md` v0.4.0 FR-7 验收写明「无有效循环时 → `finished`，`positionFrames()` 保留原值（不截断）」；`docs/data-models.md` 10.4 第 1 步写明「`positionFrames_` 不截断，保持原值；超过新 `totalFrames` 时 `locate` 截到新 `totalFrames`，`positionFrames_` 原值保留」。实现与冻结文档一致，不是 bug；不变量 `positionFrames() <= totalFrames()` 不是冻结不变量 |
 | P0-4a WASAPI 控制线程创建 COM 对象、音频线程 `CoInitializeEx(MTA)` 后直接调用裸指针 | 设计（补充文档约束） | 10.2 未规定 COM 公寓模型；当前 CLI 主线程与音频线程均为 MTA，MTA 之间传指针可用。v0.9.1 不改实现，在 `docs/data-models.md` 16.0/16.6 注明：设备对象必须在 MTA 控制线程创建与 `start`（STA 控制线程不在支持范围） |
 | P0-4b 设备失效（`AUDCLNT_E_DEVICE_INVALIDATED` 等）导致 `cli play` 永久挂死 | 已修复（FR-6） | 10.2 已定义 `running()` 在设备线程因错误退出后为 false；CLI 等待循环未观察该信号。FR-6 增加 `device->running()` 条件并加可测试入口 `runPlay`，文档见 16.6 |
 | P0-4c `isSupportedMixFormat` 只接受 float32 双声道（拒绝单声道蓝牙/多声道） | 设计 | `docs/data-models.md` 10.2 与 `docs/requirements.md` v0.4.0 FR-1 明确「混音格式必须是 float32、双声道、交错；不满足时 `start` 抛 `std::runtime_error`，不做格式转换」；不改 |
 | P1-1 `Renderer::prepare()` 破坏强异常安全承诺 | 已修复（FR-2） | `engine/include/daw/engine/renderer.hpp` 注释与 14.6/15.5 写明抛错保留旧 prepared 状态；实现先在原地改写 `impl` 再做可能抛出的分配。FR-2 改为局部构建后一次提交，文档说明见 16.2 |
-| P1-2 `Waveform` 枚举未生效（固定 `sin`）、`phase` 无 2π 回绕 | 设计（预留枚举） | `docs/data-models.md` 9.3 的 wave 公式固定为 `x = sin(phase) × envelope × amplitude`；v0.3.0 只内置 `builtin.synth/default`（`Sine`，ADR-0002），`Triangle`/`Saw`/`Square` 为数据结构预留值，不在任何冻结版本的实现范围；`phase` 连续累加亦为文档定义，未要求回绕。不改（新音色属后续功能） |
+| P1-2 `Waveform` 枚举未生效（固定 `sin`）、`phase` 无 2π 回绕 | 未实现 | `docs/data-models.md` 817 行把 `Sine`/`Triangle`/`Saw`/`Square` 都定义为 `SynthPreset.waveform` 的合法取值，9.5（932 行）的波形公式写为 `x = sin(phase) × envelope × amplitude`；v0.3.0 冻结的实现范围只含唯一预设 `builtin.synth/default`（`Sine`，ADR-0002 决策 3），其余三种波形的公式与预设未规定、未实现。`phase` 连续累加亦为 9.5 定义，未要求回绕。属后续功能，v0.9.1 不改 |
 | P1-3 `renderBlock` 忽略 `std::span<float>` 长度 | 设计 | `docs/data-models.md` 9.5 与 `docs/requirements.md` v0.3.0 FR-2 写明「要求 `interleaved.size() >= 2 × min(frames, blockSize, totalFrames − 当前绝对采样点)`」，是调用方前置条件；不校验符合冻结契约，不改 |
-| P1-4 `validateProject` 漏检同轨重复 `automation` lane | 已修复（FR-3） | 8.4 的「按 parameter 升序」与命令（按 parameter 查找/删除 lane）、查询、`Renderer` 的模型要求每轨每个 parameter 至多一条 lane；校验用 `<` 漏掉相等。FR-3 改为严格升序并新增 `automation parameter '<parameter>' is duplicated`，文档见 16.3 |
-| P1-5 文件读写目录保护不一致（`ProjectJson::save` / CLI 原子写可能删空目录；多个 `loadFile` 未拒目录） | 已修复（FR-4） | 与 `WavWriter::save`、`WavReader::readFile` 已有行为不一致，且在目标为空目录时可被 `remove(path)` 删除。FR-4 统一加 `is_directory` 检查与消息（16.4）；三处原子写/读代码重复问题不重构（仅行为一致） |
+| P1-4 `validateProject` 漏检同轨重复 `automation` lane | 已修复（补规格 + 实现一致）（FR-3） | 8.4 只写「`automation` 按 `parameter` 升序」，未区分重复；而命令按 `parameter` 查/删 lane（`core/src/commands.cpp`）、`core::findAutomationLane` 取首条（`core/src/query.cpp`）、`Renderer::makeTrackMix` 后条覆盖前条（`engine/src/renderer.cpp`）对同 `parameter` 多 lane 行为不一致。本版在 16.3 补规格（每 parameter 至多一条、严格升序），`validateProject` 新增 `automation parameter '<parameter>' is duplicated`（16.3） |
+| P1-5 文件读写目录保护不一致（`ProjectJson::save` / CLI 原子写可能删空目录；多个 `loadFile` 未拒目录） | 已修复（读侧契约违背；写侧实现不一致 + 本版补规格）（FR-4） | 冻结文档此前未规定目录目标行为（`WavWriter::save` 与 `WavReader::readFile` 的实现已选择保留目录/报 `cannot open file`，但未写入文档）。读侧与既有约定不符：`docs/requirements.md` v0.1.0「读不存在的文件抛 `ProjectJsonError`」、11.5「读查询文件失败：`error: cannot open file: <path>`」，而 Linux 上 `ifstream` 打开目录成功、读空内容并报解析错误。写侧在目标为空目录时可被 `std::filesystem::remove(path)` 删除（`WavWriter::save` 已防、其余入口没有）。FR-4 统一加 `is_directory` 检查与消息并首次写入 16.4；三处原子写/读代码重复问题不重构（仅行为一致） |
 | P1-6a `TempoMap::tickForSeconds` 对无穷大/超大秒数 `llround` UB | 设计（头文件已声明不支持） | `core/include/daw/core/tempo_map.hpp` 注明「Infinite input is not supported」；`docs/requirements.md` v0.2.0 FR-6 只定义负秒返回 0 与有限秒外推。不在冻结契约内，不改；若后续要硬化另行立项 |
 | P1-6b `Renderer` 把 `uint64_t` 帧号强转 `std::size_t`（32 位目标截断） | 设计（目标平台 64 位） | 冻结目标为 Linux CI 与 Windows MinGW（均 64 位）；`Frame = uint64_t` 用于 `TempoMap` 公开接口，`Renderer` 公开 `size_t` 为 v0.3.0 起的冻结签名（9.3/10.3）。没有 32 位目标承诺，不改 |
-| P1-7 `track.gain` 负值语义不一致（静态允许反相、automation clamp ≥0、audio clip 禁负） | 设计 | 三处均为冻结文本：8.3「`gain` 有限数」、9.3「automation 插值结果 gain clamp 到 ≥0」、14.1「audio clip gain 非负」。实现与文档一致；若要统一为同一语义需要改规格，属后续决策 |
+| P1-7 `track.gain` 负值语义不一致（静态允许反相、automation clamp ≥0、audio clip 禁负） | 设计 | 三处均为冻结文本：8.3「`gain` 有限数」、9.5「automation 插值结果 gain clamp（夹取）到 ≥0（不设上限）」、14.1「audio clip gain 非负」。实现与文档一致；若要统一为同一语义需要改规格，属后续决策 |
 | P1-8a `session` 相对路径 WAV 按进程 CWD 解析（与 `render`/`play` 相对工程目录不同） | 设计 | `docs/requirements.md` v0.8.0 FR-5 明确「`session` 的相对路径相对于进程当前工作目录解析（`runSession(Editor&, ...)` 不接收工程路径，会话层不改变这一事实）」。不改 |
-| P1-8b `session` `startPlayback` 先打开设备再读 WAV（`playProject` 相反） | 设计 | `docs/data-models.md` 11.5 `play` 流程冻结顺序为 `device = deviceFactory() → info → … → PlaybackSession(buildRenderSnapshot(editor.project()), config) → … → device->start`；实现与文档一致；v0.8.0 FR-5 只要求 `session play` 失败输出 `error: WAV: cannot open file:` 且不置 `active`（已满足）。不改 |
+| P1-8b `session` `startPlayback` 先打开设备再读 WAV（`playProject` 相反） | 设计 | `docs/data-models.md` 11.5 的 session `play` 流程冻结顺序为 `device = deviceFactory() → info → … → PlaybackSession(buildRenderSnapshot(editor.project()), config) → … → device->start`；实现与文档一致；v0.8.0 FR-5 只要求 `session play` 失败输出 `error: WAV: cannot open file:` 且不置 `active`（已满足）。不改 |
 | P1-8c `refreshSnapshot` 每次编辑重读解码全部 WAV、`updateSnapshot` 后立刻 `collectRetired()` | 设计 | 11.5 原文明确「播放中（active）的 batch/undo/redo 成功后在本次命令输出之后执行 updateSnapshot(buildRenderSnapshot(editor.project())) 再 collectRetired()」。旧程序在下次回收或析构时释放（不是泄漏），属冻结行为；重读解码为 v0.5 设计时的简化（无缓存），性能优化另议 |
 | P1-9 `WavWriter::serialize` 的 `byteRate` 32 位回绕 | 已修复（FR-5） | v0.3.0 FR-5/9.4 定义 `byteRate = sampleRate × channels × 2` 写入 32 位字段；`sampleRate > 0x3FFFFFFF` 时回绕使写出值违反公式。FR-5 限制 `sampleRate <= 0x3FFFFFFF` 并给出错误消息，文档见 16.5 |
-| P2 多变速下 audio clip 时长换算（`fadeInTicks`/`fadeOutTicks`/`loopTicks`/`sourceOffsetTicks` 按 tick 0 口径） | 设计 | `docs/requirements.md` v0.8.0 FR-5/约束与 `docs/data-models.md` 14.3 明示「统一用 `TempoMap::framesForTick(值)`（从 tick 0 起）…这是有意的口径（纯函数、可手算）」。不改（改口径需改 14.3 与渲染测试，属规格修订） |
+| P2 多变速下 audio clip 时长换算（`fadeInTicks`/`fadeOutTicks`/`loopTicks`/`sourceOffsetTicks` 按 tick 0 口径） | 设计 | `docs/data-models.md` 14.3 规定「统一用 `TempoMap::framesForTick(值, sampleRate)`——从工程 tick 0 起经过 `值` 个 tick 的帧数」，`docs/requirements.md` v0.8.0 约束与假设段说明「这是有意的口径（纯函数、可手算）」。不改（改口径需改 14.3 与渲染测试，属规格修订） |
 | P2 音频 clip `fadeOut` 末帧为 `1/fadeOutFrames`、`fadeOutFrames==1` 恒 1 | 设计 | `docs/data-models.md` 14.3 明确「`t = L − 1` 为 `1/fadeOutFrames`，`t = L − fadeOutFrames` 为 1」，公式即冻结定义；不改 |
 | P2 `split_clip`/`merge_clips` 与循环 MIDI clip 交互（丢循环设置/未展开） | 规格缺口 | 13.5 是 v0.7.0 条款、`loopEnabled`/`loopTicks` 是 v0.8.0 新增；14.0 修订表未覆盖 13.5，文档未规定切分/合并产生的右半 clip 的循环字段取值（实现取 `Clip` 默认值 false/0）。属规格缺口，需先补设计决策，v0.9.1 不改 |
-| P2 SMF 导出同 tick `NoteOn` 在 `NoteOff` 前（相邻同音高被切断）、未考虑 clip 窗口/循环 | 设计 | `docs/data-models.md` 8.6 明确「同 tick 导出优先级：轨道名/时间线 meta → 控制事件 → `NoteOn` → `NoteOff`」，实现按此写出（priority 2/3）；导出按绝对 tick 展开 clip 内容、不做窗口裁剪/循环是 8.6 与 v0.8 的既有语义。不改（改顺序会改 SMF 字节与 golden 测试，属规格修订） |
+| P2 SMF 导出同 tick `NoteOn` 在 `NoteOff` 前（相邻同音高被切断）、未考虑 clip 窗口/循环 | 设计（同 tick 顺序）+ 规格缺口（窗口/循环） | `docs/data-models.md` 8.6 明确「同 tick 导出优先级：轨道名/时间线 meta → 控制事件 → `NoteOn` → `NoteOff`」，实现按此写出（priority 2/3），改顺序会改 SMF 字节与 golden 测试，属规格修订，不改。窗口/循环：8.6 未规定导出是否裁剪 `clip.lengthTicks` 窗口或展开循环，实现 `io/src/midi_importer.cpp` 的 `exportSmf` 直接按绝对 tick 导出 clip 内全部声明事件（不裁窗口、不展开循环）——属规格缺口，待后续设计决策 |
 | P2 性能：`WavReader`/`SmfReader` 逐字节 `get()`、`QuantizeNotes`/`MoveNotes` 按 ID 线性查找、`formatNumber` 临时 JSON | 工程建议 | 正确性无问题；属性能优化，另立项，不进 v0.9.1 |
 | P2 CI 只跑 `ubuntu-latest`、未编 WASAPI、无 Clang/ASan/TSan | 工程建议（设计） | ADR-0003 决策 2 与 `docs/data-models.md` 10.8-4 明确「CI 保持 `ubuntu-latest`，Windows WASAPI 由开发机验证」；加多平台 job 会改 CI 配置，需负责人批准并另立项，v0.9.1 不改 |
 | P2 缺 `LICENSE` 文件 | 工程建议 | 仓库层面许可证需负责人决定，非代码缺陷，v0.9.1 不改 |
@@ -1762,7 +1762,7 @@
 - NFR-3 测试：FR-2/3/4/5/6 有自动化测试（FR-2 含分配失败注入）；FR-1 为内存序修正（无可观察时序差异，以既有并发 smoke test 与代码审查验证）；独立黑盒验收套件追加 FR-3/FR-4 的可见检查。
 - NFR-4 依赖：不新增第三方依赖；`core`/`engine` 不依赖平台 API；`engine` 不碰文件系统。
 - NFR-5 实时线程纪律：`PlaybackSession::render`、`Renderer::renderBlock`/`locate`、`renderBlock` 热路径不新增分配/锁/IO/异常；`Renderer::prepare` 的局部构建只在控制线程进行。
-- NFR-6 错误处理：新增错误均为既有异常类型（`ProjectJsonError`/`CommandJsonError`/`SmfParseError`/`std::invalid_argument`/CLI `error:`）；抛错后不产生半成品文件或 `std::tmp` 残留（FR-4）。
+- NFR-6 错误处理：新增错误均为既有异常类型（`ProjectJsonError`/`CommandJsonError`/`SmfParseError`/`std::invalid_argument`/`std::runtime_error`/CLI `error:`）；抛错后不产生半成品文件或 `.tmp` 残留（FR-4）。
 
 ## 约束与假设
 
@@ -1770,4 +1770,4 @@
 - `daw.project` 仍为 schema v5；命令 JSON 仍 47 个 op；查询 op 仍 10 个；`QueryJson`/CLI 输出格式不变（除错误消息新增两处：重复 automation lane、目录路径）。
 - FR-4 的目录检查只针对显式路径为已存在目录的场景；不改变父目录不存在、无权限等其他 IO 失败路径的既有消息。
 - FR-6 的 `runPlay` 是新增测试入口（`cli/cli_app.hpp`），不改变顶层 `play` 的命令行语法、摘要行与退出码；`--seconds` 到时、播完、Ctrl+C 三路径不变，新增设备 `running()` 变 false 按播完路径返回 0。
-- 不改 `platform` 行为（WASAPI 公寓/格式限制不改）、不改 `Waveform`/`TempoMap` 对未支持输入的行为、不改与循环字段相关的切分/合并语义。
+- 不改 `platform` 行为（WASAPI COM 公寓/格式限制不改）、不实现 `Waveform` 非正弦波形、不改 `TempoMap` 对未支持输入（无穷大/超大秒数）的行为、不改与循环字段相关的切分/合并语义。

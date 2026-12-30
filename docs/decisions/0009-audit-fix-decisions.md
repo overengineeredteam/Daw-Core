@@ -8,15 +8,15 @@
 - v0.9.1 修（对应 `docs/requirements.md` v0.9.1 FR-1..FR-6，`docs/data-models.md` 第 16 节）：
   1. `PlaybackSession` 音频线程对 `playing_`/`finished_`/`positionFrames_`/`totalFrames_` 的 store 全部 `relaxed`，控制线程 getter 是 `acquire`——10.4 承诺「查询反映最近一次 `render` 之后的状态」，缺少配对；
   2. `Renderer::prepare` 抛错（含 `std::bad_alloc`）前已原地改写 `impl`，违背 `renderer.hpp` 注释与 14.6/15.5「失败保留旧的 prepared 状态」；
-  3. `validateProject` 只查 `automation` 降序不查相等，同轨重复 `parameter` 的 lane 能通过校验，而命令/查询/`Renderer` 的语义依赖每 parameter 唯一；
-  4. 文件读写目录保护不一致：`ProjectJson::save` 与 CLI 原子写可能在目标为空目录时经 `remove(path)` 删掉目录，`ProjectJson::loadFile`/`CommandJson::loadFile`/`SmfReader::readFile`/CLI `query` 未拒目录（Linux 上打开目录成功、报解析错误而非 `cannot open file`）；`WavWriter::save` 与 `WavReader::readFile` 已有正确行为；
+  3. 8.4 只写「`automation` 按 `parameter` 升序」未区分重复，而命令按 `parameter` 查/删 lane（`core/src/commands.cpp`）、`core::findAutomationLane` 取首条（`core/src/query.cpp`）、`Renderer::makeTrackMix` 后条覆盖前条（`engine/src/renderer.cpp`）对同 `parameter` 多 lane 行为不一致；`validateProject` 只查 `<` 不查相等，故本版补规格（16.3）并同步实现；
+  4. 文件读写目录路径不一致：冻结文档此前只规定 `WavReader::readFile` 打不开报 `WAV: cannot open file: <path>`，未规定其余入口的目录目标；实现上 `WavWriter::save` 已选择保留目录并报 `output path is a directory`、`WavReader::readFile` 已拒目录，但 `ProjectJson::loadFile`/`CommandJson::loadFile`/`SmfReader::readFile`/CLI `query` 违背既有 `cannot open file` 约定（Linux 上打开目录成功、报解析错误），`ProjectJson::save` 与 CLI 原子写可能在目标为空目录时经 `remove(path)` 删掉目录；本版补规格（16.4）并统一实现；
   5. `WavWriter` 对 `sampleRate > 0x3FFFFFFF` 的 `byteRate`（32 位字段）计算回绕，写出的值与 9.4 公式不符；
   6. CLI `play` 等待循环不看 `device->running()`，设备线程退出后（未给 `--seconds`）永久挂死；10.2 已定义 `running()` 在设备线程因错误退出后为 false。
-- 不改（冻结设计取舍，原文已写明理由）：P0-1 循环三原子量的混合区间（10.4 明示「这是允许的、下一个块边界自愈」）；P0-3 快照切换后 `positionFrames()` 不截断（v0.4.0 FR-7 与 10.4 第 1 步明示保留原值）；P0-4a WASAPI COM 公寓模型（10.2 未规定；当前 CLI 主线程与音频线程均为 MTA，v0.9.1 只把「设备对象须在 MTA 线程创建与 start」写进 16.6，不改实现）；P0-4c 混音格式只接受 float32 双声道（10.2 与 v0.4.0 FR-1 明示不做格式转换）；P1-2 `Waveform` 非正弦值与 `phase` 不回绕（9.3 公式固定 `sin(phase)`，v0.3.0 只内置 `Sine` 预设，其余为预留枚举）；P1-3 `renderBlock` 不校验 `span` 长度（9.5 写明调用方前置条件）；P1-6a `TempoMap::tickForSeconds` 对无穷大/超大秒数（`tempo_map.hpp` 注明无穷大输入不支持，v0.2.0 FR-6 只定义负秒与有限秒）；P1-6b 32 位目标 `size_t` 截断（冻结目标平台为 64 位 Linux CI 与 Windows MinGW）；P1-7 `track.gain` 负值语义（8.3 只要求有限、9.3 automation clamp ≥0、14.1 audio clip 禁负，三处均为冻结文本）；P1-8a/b/c `session` 相对路径按 CWD、`startPlayback` 先建设备、`refreshSnapshot` 立即 `collectRetired()`（v0.8.0 FR-5 与 11.5 原文）；P2 多 tempo 时长口径（v0.8.0 FR-5/14.3 明示「有意的口径」）；P2 `fadeOut` 末帧（14.3 冻结公式）；P2 SMF 同 tick 顺序（8.6 冻结规则）；P2 CI 只跑 ubuntu（ADR-0003 决策 2）。
-- 不改（规格缺口，留待后续设计决策）：`split_clip`/`merge_clips` 与循环 MIDI clip 的组合——13.5 为 v0.7.0 条款、`loopEnabled`/`loopTicks` 是 v0.8.0 新增，14.0 修订表未覆盖，文档未规定切分/合并产生的右半 clip 的循环字段（实现取默认 false/0）。需先补设计决策，不在 v0.9.1 直接改。
+- 不改（冻结设计取舍，原文已写明理由）：P0-1 循环三原子量的混合区间（10.4 明示「这是允许的、下一个块边界自愈」）；P0-3 快照切换后 `positionFrames()` 不截断（v0.4.0 FR-7 与 10.4 第 1 步明示保留原值）；P0-4a WASAPI COM 公寓模型（10.2 未规定；当前 CLI 主线程与音频线程均为 MTA，v0.9.1 只把「设备对象须在 MTA 线程创建与 start」写进 16.6，不改实现）；P0-4c 混音格式只接受 float32 双声道（10.2 与 v0.4.0 FR-1 明示不做格式转换）；P1-2 `Waveform` 非正弦值与 `phase` 不回绕：属**未实现**（9.5 波形公式固定 `sin(phase)`；v0.3.0 冻结的实现范围只有唯一预设 `builtin.synth/default`（`Sine`，ADR-0002 决策 3），其余三种波形的公式与预设未规定、未实现）；P1-3 `renderBlock` 不校验 `span` 长度（9.5 写明调用方前置条件）；P1-6a `TempoMap::tickForSeconds` 对无穷大/超大秒数（`tempo_map.hpp` 注明无穷大输入不支持，v0.2.0 FR-6 只定义负秒与有限秒）；P1-6b 32 位目标 `size_t` 截断（冻结目标平台为 64 位 Linux CI 与 Windows MinGW）；P1-7 `track.gain` 负值语义（8.3 只要求有限、9.5 automation clamp ≥0、14.1 audio clip 禁负，三处均为冻结文本）；P1-8a/b/c `session` 相对路径按 CWD、`startPlayback` 先建设备、`refreshSnapshot` 立即 `collectRetired()`（v0.8.0 FR-5 与 11.5 原文）；P2 多 tempo 时长口径（14.3 规定从 tick 0 起口径、v0.8.0 约束段说明是有意的口径）；P2 `fadeOut` 末帧（14.3 冻结公式）；P2 SMF 同 tick 顺序（8.6 冻结规则）；P2 CI 只跑 ubuntu（ADR-0003 决策 2）。
+- 不改（规格缺口，留待后续设计决策）：`split_clip`/`merge_clips` 与循环 MIDI clip 的组合——13.5 为 v0.7.0 条款、`loopEnabled`/`loopTicks` 是 v0.8.0 新增，14.0 修订表未覆盖，文档未规定切分/合并产生的右半 clip 的循环字段（实现取默认 false/0）；SMF 导出是否裁剪 `clip.lengthTicks` 窗口或展开循环（8.6 未规定，实现 `exportSmf` 直接按绝对 tick 导出）。需先补设计决策，不在 v0.9.1 直接改。
 - 不改（工程建议，另立项）：性能（逐字节读文件、按 ID 线性查找、`formatNumber` 临时 JSON）；CI 多平台/Clang/sanitizer；`LICENSE`。README 的「JSON v4」笔误已在 v0.9.0 发布 PR 修正（已解决）。
 - 理由：项目的判断标尺是「实现有没有偏离已冻结文档」——偏离的是 bug（改实现并同步文档）；文档本身选定的取舍不是 bug（要改先改规格）；文档没写的先补规格；未实现的功能不是回归。v0.9.1 作为补丁版本只修契约违背，不混入规格变更与功能，避免用「审计修复」之名改行为。
-- 被否方案：把 issue 全部条目都当 bug 修（要改 10.4 循环原子布局、快照切换位置语义、WAV/会话流程、WASAPI 格式等冻结行为，变成一次无设计评审的行为变更）；只回评论不动代码（P0-2/P1-1/P1-4/P1-5/P1-9/P0-4b 是明确的实现违背，不修会留真实缺陷）。
+- 被否方案：把 issue 全部条目都当 bug 修（要改 10.4 循环原子布局、快照切换位置语义、WAV/会话流程、WASAPI 格式等冻结行为，变成一次无设计评审的行为变更）；只回评论不动代码（P0-2/P0-4b/P1-1/P1-9 是明确的契约违背、P1-4/P1-5 是模型/文档不一致，不修会留真实缺陷）。
 
 ## 决策 2：`PlaybackSession` 状态发布改 `release`；循环三原子量保留
 
@@ -35,7 +35,7 @@
 ## 决策 4：`automation` lane 每个 `parameter` 至多一条；校验新增 `is duplicated`
 
 - `Validator::checkTrack`：对 `ai > 0`，`lane.parameter == prev.parameter` 报 `automation parameter '<parameter>' is duplicated at /tracks/<ti>/automation/<ai>`；`lane.parameter < prev.parameter` 保持 `automation must be sorted by parameter at /tracks/<ti>/automation/<ai>`；两项仍在 `checkAutomationLane` 之前，顺序为（顺序重复/逆序检查，再 lane 内部检查）与既有结构一致。`sortAutomation`/`automationLaneLess` 不变。
-- 理由：命令按 `parameter` 查找/删除 lane、`core::findAutomationLane` 返回首条、`Renderer::makeTrackMix` 后条覆盖前条——三者只有每 parameter 唯一才一致；8.4 原文「`automation` 按 `parameter` 升序」与 9.3/12.x 的 lane 查找方式共同推出唯一性，校验未落实属于实现缺口。新消息沿用 `effect parameter '<name>' is duplicated` 的句式；路径与既有排序错误一致（后出现那条的下标）。
+- 理由：命令按 `parameter` 查找/删除 lane（`core/src/commands.cpp`）、`core::findAutomationLane` 返回首条（`core/src/query.cpp`）、`Renderer::makeTrackMix` 后条覆盖前条（`engine/src/renderer.cpp`）——三者只有每 parameter 唯一才一致。8.4 原文「`automation` 按 `parameter` 升序」没有区分重复（同一措辞也用于允许重复键的 `notes`/`controlEvents`/`clips`），9.3/12.x 等冻结章节也没有 lane 查找规则；本版在 16.3 补规格为「每 parameter 至多一条、严格升序」并落实校验。新消息沿用 `effect parameter '<name>' is duplicated` 的句式；路径与既有排序错误一致（后出现那条的下标）。
 - 被否方案：只加 `<=` 并复用 `automation must be sorted by parameter`（能拒绝，但「重复」与「逆序」两种原因共用一条消息，测试与用户难以区分）；在 `sortAutomation` 里合并重复 lane（会静默丢弃数据，且 `sortProject` 不校验，违背「不静默修正」原则）。
 
 ## 决策 5：目录路径与其他文件错误统一；`WavWriter` 的 `sampleRate` 上限
@@ -44,7 +44,7 @@
 - 写出：`ProjectJson::save` 报 `ProjectJsonError("Project JSON: output path is a directory: <path>")`；CLI `writeBytesAtomically` 报 `std::runtime_error("output path is a directory: <path>")`；两者都在创建 `.tmp` 之前检查，目录不被删除、不产生 `.tmp`。`WavWriter::save` 既有 `WavWriter: output path is a directory: <path>`（`std::runtime_error`）不变。
 - 不把三处原子写/读抽成公共 helper（行为一致即可，重构不是本版本目的）。
 - `WavWriter` 校验：在 `sampleRate <= 0` 之后、`frameCount` 溢出检查之前增加 `sampleRate > 0x3FFFFFFF` → `std::invalid_argument("WavWriter: sampleRate exceeds 32-bit byteRate limit")`；`0x3FFFFFFF` 合法（`byteRate = 0xFFFFFFFC`）。
-- 理由：`is_directory` 在 Linux 上对 `ifstream` 是必需的前置检查（否则打开目录成功、读到空内容）；`remove(path)` 在空目录上会删除目录（Windows 替换失败的清理路径），是 v0.3 已修过 `WavWriter::save` 但漏掉同类入口的情况。`byteRate` 是 32 位字段，超出上限的 `sampleRate` 无法写出与 9.4 公式一致的头部。
+- 理由：`is_directory` 在 Linux 上对 `ifstream` 是必需的前置检查（否则打开目录成功、读到空内容）；`remove(path)` 在空目录上会删除目录（Windows 替换失败的清理路径）。`WavWriter::save` 在 v0.3.0 实现时已选择保留目录并报 `output path is a directory`（未写入冻结文档），`WavReader::readFile` 已有 `cannot open file` 目录检查；本版把同一规则推广到其余入口并首次写入 16.4，读侧同时修复与既有 `cannot open file` 约定的偏离。`byteRate` 是 32 位字段，超出上限的 `sampleRate` 无法写出与 9.4 公式一致的头部。
 - 被否方案：`byteRate` 用 64 位计算后截断（仍写出错误值且 RIFF 字段只有 32 位）；允许任意 `sampleRate` 并在 `uint32_t` 上回绕（违反 9.4 公式）；在 `save` 里先 `rename` 失败再判断是否目录（Windows 的行为，Linux 的 `rename` 会覆盖目录而报错，需要 `is_directory` 提前统一）。
 
 ## 决策 6：CLI `play` 观察设备退出；新增 `runPlay` 测试入口；WASAPI COM 约束写进文档不改实现

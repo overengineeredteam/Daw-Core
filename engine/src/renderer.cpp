@@ -11,6 +11,7 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -651,12 +652,23 @@ void Renderer::prepare(const RenderConfig& config) {
         throw std::invalid_argument("RenderConfig: blockSize must be positive");
     }
 
-    // Built first so an invalid tempoMap throws before any renderer state is modified.
-    const core::TempoMap tempoMap(impl_->snapshot_.tempoMap);
-    for (const RenderEvent& event : impl_->snapshot_.events) {
+    // Strong exception guarantee (docs/data-models.md 16.2): every step that can throw
+    // (validation, TempoMap construction, table building, sorting, allocations) works on
+    // local objects first. Impl is written only in the noexcept commit block at the end,
+    // so any throw leaves the previous prepared (or unprepared) state untouched.
+    const RenderSnapshot& snapshot = impl_->snapshot_;
+
+    // Built first so an invalid tempoMap throws before any other work. Kept non-const so
+    // the commit can move-assign it without allocating; TempoMap owns only a std::vector,
+    // whose move assignment is noexcept.
+    core::TempoMap localTempoMap(snapshot.tempoMap);
+    static_assert(std::is_nothrow_move_assignable_v<core::TempoMap>,
+                  "commit must move-assign TempoMap without throwing");
+
+    for (const RenderEvent& event : snapshot.events) {
         // All four kinds enter scheduled_; validate every field range here so a hand-built
         // RenderSnapshot cannot index outside the fixed per-channel / per-track arrays.
-        if (event.trackIndex >= impl_->snapshot_.tracks.size()) {
+        if (event.trackIndex >= snapshot.tracks.size()) {
             throw std::invalid_argument("RenderSnapshot: event references an unknown track");
         }
         if (event.channel < 0 || event.channel >= kMidiChannelCount) {
@@ -675,10 +687,8 @@ void Renderer::prepare(const RenderConfig& config) {
         }
     }
 
-    // Audio validation runs entirely before any state is modified, so a failing prepare()
-    // leaves the previous prepared state untouched. Only sources actually referenced by an
-    // audio clip or a sampler track are checked (docs/data-models.md 14.6).
-    const RenderSnapshot& snapshot = impl_->snapshot_;
+    // Audio validation. Only sources actually referenced by an audio clip or a sampler
+    // track are checked (docs/data-models.md 14.6).
     const auto validateSource = [&snapshot, &config](std::size_t sourceIndex) {
         validateAudioSource(snapshot.audioSources[sourceIndex], config.sampleRate);
     };
@@ -719,18 +729,16 @@ void Renderer::prepare(const RenderConfig& config) {
         }
     }
 
-    // Effect validation runs after every audio check and before any impl state is touched,
-    // so a failing prepare() leaves the previous prepared state intact (docs/data-models.md
-    // 15.5). Tracks then chains follow snapshot order; validateEffect reports unknown kind
-    // and parameter errors with the RenderSnapshot prefix.
+    // Effect validation runs after every audio check (docs/data-models.md 15.5). Tracks
+    // then chains follow snapshot order; validateEffect reports unknown kind and parameter
+    // errors with the RenderSnapshot prefix.
     for (const RenderTrack& track : snapshot.tracks) {
         for (const core::Effect& effect : track.effects) {
             validateEffect(effect, "RenderSnapshot: ");
         }
     }
     // Build all effect processors into a local table; the swap at the commit point below
-    // publishes them only once every throwing step has succeeded. A processor whose prepare
-    // throws leaves impl untouched because nothing here writes into impl.
+    // publishes them only once every throwing step has succeeded.
     std::vector<std::vector<EffectProcessor>> preparedEffects;
     preparedEffects.reserve(snapshot.tracks.size());
     for (const RenderTrack& track : snapshot.tracks) {
@@ -744,61 +752,56 @@ void Renderer::prepare(const RenderConfig& config) {
         }
     }
 
-    Impl& impl = *impl_;
-    impl.sampleRate_ = config.sampleRate;
-    impl.blockSize_ = config.blockSize;
-
-    impl.trackParams_.clear();
-    impl.trackParams_.reserve(impl.snapshot_.tracks.size());
-    impl.trackMix_.clear();
-    impl.trackMix_.reserve(impl.snapshot_.tracks.size());
-    for (const RenderTrack& track : impl.snapshot_.tracks) {
+    std::vector<TrackVoiceParams> localTrackParams;
+    localTrackParams.reserve(snapshot.tracks.size());
+    std::vector<TrackMix> localTrackMix;
+    localTrackMix.reserve(snapshot.tracks.size());
+    for (const RenderTrack& track : snapshot.tracks) {
         TrackVoiceParams params = makeTrackVoiceParams(track.preset, config.sampleRate);
         if (track.samplerSourceIndex >= 0) {
             // A sampler voice has no release tail, even if the hand-built snapshot carries
             // a non-default preset (14.6); this feeds the totalFrames release rule too.
             const RenderAudioSource& source =
-                impl.snapshot_.audioSources[static_cast<std::size_t>(track.samplerSourceIndex)];
+                snapshot.audioSources[static_cast<std::size_t>(track.samplerSourceIndex)];
             params.sampler = true;
             params.releaseSamples = 0;
             params.samplerData = source.interleaved->empty() ? nullptr : source.interleaved->data();
             params.samplerFrameCount = source.frameCount;
         }
-        impl.trackParams_.push_back(params);
-        impl.trackMix_.push_back(makeTrackMix(track, tempoMap, config.sampleRate));
+        localTrackParams.push_back(params);
+        localTrackMix.push_back(makeTrackMix(track, localTempoMap, config.sampleRate));
     }
 
-    // Audio clips converted with the local TempoMap before the assignment below, so a
-    // conversion failure still leaves the previous prepare()'s state intact.
+    // Audio clips converted with the local TempoMap.
     std::vector<PreparedAudioClip> preparedAudioClips;
-    preparedAudioClips.reserve(impl.snapshot_.audioClips.size());
-    for (const RenderAudioClip& clip : impl.snapshot_.audioClips) {
-        const RenderAudioSource& source = impl.snapshot_.audioSources[clip.sourceIndex];
+    preparedAudioClips.reserve(snapshot.audioClips.size());
+    for (const RenderAudioClip& clip : snapshot.audioClips) {
+        const RenderAudioSource& source = snapshot.audioSources[clip.sourceIndex];
         PreparedAudioClip prepared;
         prepared.data = source.interleaved->empty() ? nullptr : source.interleaved->data();
         prepared.frameCount = source.frameCount;
         prepared.trackIndex = clip.trackIndex;
         prepared.startFrame =
-            tempoMap.framesForTick(clip.startTick, config.sampleRate);
+            localTempoMap.framesForTick(clip.startTick, config.sampleRate);
         prepared.endFrame =
-            tempoMap.framesForTick(clip.startTick + clip.lengthTicks, config.sampleRate);
+            localTempoMap.framesForTick(clip.startTick + clip.lengthTicks, config.sampleRate);
         prepared.sourceOffsetFrame =
-            tempoMap.framesForTick(clip.sourceOffsetTicks, config.sampleRate);
-        prepared.fadeInFrames = tempoMap.framesForTick(clip.fadeInTicks, config.sampleRate);
-        prepared.fadeOutFrames = tempoMap.framesForTick(clip.fadeOutTicks, config.sampleRate);
+            localTempoMap.framesForTick(clip.sourceOffsetTicks, config.sampleRate);
+        prepared.fadeInFrames = localTempoMap.framesForTick(clip.fadeInTicks, config.sampleRate);
+        prepared.fadeOutFrames = localTempoMap.framesForTick(clip.fadeOutTicks, config.sampleRate);
         prepared.loopFrames = (clip.loopEnabled && clip.loopTicks > 0)
-                                  ? tempoMap.framesForTick(clip.loopTicks, config.sampleRate)
+                                  ? localTempoMap.framesForTick(clip.loopTicks, config.sampleRate)
                                   : 0;
         prepared.gain = clip.gain;
         preparedAudioClips.push_back(prepared);
     }
 
-    impl.scheduled_.clear();
-    impl.scheduled_.reserve(impl.snapshot_.events.size());
-    for (const RenderEvent& event : impl.snapshot_.events) {
+    std::vector<ScheduledEvent> localScheduled;
+    localScheduled.reserve(snapshot.events.size());
+    for (const RenderEvent& event : snapshot.events) {
         ScheduledEvent scheduled;
         scheduled.sample =
-            static_cast<std::size_t>(tempoMap.framesForTick(event.tick, config.sampleRate));
+            static_cast<std::size_t>(localTempoMap.framesForTick(event.tick, config.sampleRate));
         scheduled.trackIndex = event.trackIndex;
         scheduled.pitch = event.pitch;
         scheduled.velocity = event.velocity;
@@ -807,10 +810,10 @@ void Renderer::prepare(const RenderConfig& config) {
         scheduled.channel = event.channel;
         scheduled.controller = event.controller;
         scheduled.value = event.value;
-        impl.scheduled_.push_back(scheduled);
+        localScheduled.push_back(scheduled);
     }
     // Stable: same-sample events keep the snapshot's tick -> kind -> noteInstance order.
-    std::stable_sort(impl.scheduled_.begin(), impl.scheduled_.end(),
+    std::stable_sort(localScheduled.begin(), localScheduled.end(),
                      [](const ScheduledEvent& left, const ScheduledEvent& right) {
                          return left.sample < right.sample;
                      });
@@ -820,15 +823,15 @@ void Renderer::prepare(const RenderConfig& config) {
     // The synthetic event lives only in scheduled_, never in the snapshot.
     {
         std::size_t projectEndSample = 0;
-        for (const ScheduledEvent& event : impl.scheduled_) {
+        for (const ScheduledEvent& event : localScheduled) {
             if (event.kind == RenderEventKind::NoteOff) {
                 projectEndSample = std::max(projectEndSample, event.sample);
             }
         }
         std::array<bool, kMidiChannelCount> pedalDown{};
         const std::array<bool, kMidiChannelCount> noneHeld{};
-        std::vector<std::array<bool, kMidiChannelCount>> held(impl.trackParams_.size(), noneHeld);
-        for (const ScheduledEvent& event : impl.scheduled_) {
+        std::vector<std::array<bool, kMidiChannelCount>> held(localTrackParams.size(), noneHeld);
+        for (const ScheduledEvent& event : localScheduled) {
             if (event.kind == RenderEventKind::ControlChange && event.controller == 64) {
                 const bool down = event.value >= 64;
                 if (!down && pedalDown[event.channel]) {
@@ -855,22 +858,22 @@ void Renderer::prepare(const RenderConfig& config) {
             synthetic.value = 0;
             synthetic.channel = channel;
             synthetic.sample = projectEndSample;
-            impl.scheduled_.push_back(synthetic);
+            localScheduled.push_back(synthetic);
         }
-        std::stable_sort(impl.scheduled_.begin(), impl.scheduled_.end(),
+        std::stable_sort(localScheduled.begin(), localScheduled.end(),
                          [](const ScheduledEvent& left, const ScheduledEvent& right) {
                              return left.sample < right.sample;
                          });
     }
 
-    impl.totalFrames_ = 0;
+    std::size_t localTotalFrames = 0;
     {
-        std::vector<bool> hasRelease(impl.trackParams_.size(), false);
-        std::vector<std::size_t> lastRelease(impl.trackParams_.size(), 0);
+        std::vector<bool> hasRelease(localTrackParams.size(), false);
+        std::vector<std::size_t> lastRelease(localTrackParams.size(), 0);
         std::array<bool, kMidiChannelCount> pedalDown{};
         const std::array<bool, kMidiChannelCount> noneHeld{};
-        std::vector<std::array<bool, kMidiChannelCount>> held(impl.trackParams_.size(), noneHeld);
-        for (const ScheduledEvent& event : impl.scheduled_) {
+        std::vector<std::array<bool, kMidiChannelCount>> held(localTrackParams.size(), noneHeld);
+        for (const ScheduledEvent& event : localScheduled) {
             if (event.kind == RenderEventKind::ControlChange && event.controller == 64) {
                 const bool down = event.value >= 64;
                 if (!down && pedalDown[event.channel]) {
@@ -893,29 +896,27 @@ void Renderer::prepare(const RenderConfig& config) {
                 }
             }
         }
-        for (std::size_t track = 0; track < impl.trackParams_.size(); ++track) {
+        for (std::size_t track = 0; track < localTrackParams.size(); ++track) {
             if (!hasRelease[track]) continue;
-            impl.totalFrames_ = std::max(
-                impl.totalFrames_, lastRelease[track] + impl.trackParams_[track].releaseSamples);
+            localTotalFrames = std::max(
+                localTotalFrames, lastRelease[track] + localTrackParams[track].releaseSamples);
         }
     }
     // Audio clips extend the render: every clip with lengthTicks > 0 ends at endFrame,
     // including clips on muted tracks (14.6).
-    for (std::size_t i = 0; i < impl.snapshot_.audioClips.size(); ++i) {
-        if (impl.snapshot_.audioClips[i].lengthTicks <= 0) continue;
+    for (std::size_t i = 0; i < snapshot.audioClips.size(); ++i) {
+        if (snapshot.audioClips[i].lengthTicks <= 0) continue;
         if (preparedAudioClips[i].endFrame > std::numeric_limits<std::size_t>::max()) continue;
-        impl.totalFrames_ =
-            std::max(impl.totalFrames_, static_cast<std::size_t>(preparedAudioClips[i].endFrame));
+        localTotalFrames = std::max(localTotalFrames,
+                                    static_cast<std::size_t>(preparedAudioClips[i].endFrame));
     }
 
     // Pedal point table for locate() restoration; includes the synthetic lift above so
     // locating past the project end sees the pedal up.
-    for (auto& points : impl.pedalPoints_) {
-        points.clear();
-    }
-    for (const ScheduledEvent& event : impl.scheduled_) {
+    std::array<std::vector<PedalPoint>, kMidiChannelCount> localPedalPoints;
+    for (const ScheduledEvent& event : localScheduled) {
         if (event.kind != RenderEventKind::ControlChange || event.controller != 64) continue;
-        std::vector<PedalPoint>& points = impl.pedalPoints_[event.channel];
+        std::vector<PedalPoint>& points = localPedalPoints[event.channel];
         const bool down = event.value >= 64;
         if (points.empty() || points.back().sample != event.sample) {
             points.push_back(PedalPoint{event.sample, down});
@@ -926,14 +927,12 @@ void Renderer::prepare(const RenderConfig& config) {
 
     // Gain point tables for locate() restoration: volume/expression follow scheduled_ order;
     // events sharing a sample merge into one point, each field keeping its last value.
-    for (auto& points : impl.gainPoints_) {
-        points.clear();
-    }
+    std::array<std::vector<GainPoint>, kMidiChannelCount> localGainPoints;
     std::array<double, kMidiChannelCount> volume;
     std::array<double, kMidiChannelCount> expression;
     volume.fill(1.0);
     expression.fill(1.0);
-    for (const ScheduledEvent& event : impl.scheduled_) {
+    for (const ScheduledEvent& event : localScheduled) {
         if (event.kind != RenderEventKind::ControlChange) continue;
         if (event.controller != 7 && event.controller != 11) continue;
         const int channel = event.channel;
@@ -942,7 +941,7 @@ void Renderer::prepare(const RenderConfig& config) {
         } else {
             expression[channel] = static_cast<double>(event.value) / 127.0;
         }
-        std::vector<GainPoint>& points = impl.gainPoints_[channel];
+        std::vector<GainPoint>& points = localGainPoints[channel];
         if (points.empty() || points.back().sample != event.sample) {
             points.push_back(GainPoint{event.sample, volume[channel], expression[channel]});
         } else {
@@ -953,12 +952,10 @@ void Renderer::prepare(const RenderConfig& config) {
 
     // Bend point tables for locate() restoration: same-sample bends merge into one point
     // holding the last ratio (docs/data-models.md 12.5).
-    for (auto& points : impl.bendPoints_) {
-        points.clear();
-    }
-    for (const ScheduledEvent& event : impl.scheduled_) {
+    std::array<std::vector<BendPoint>, kMidiChannelCount> localBendPoints;
+    for (const ScheduledEvent& event : localScheduled) {
         if (event.kind != RenderEventKind::PitchBend) continue;
-        std::vector<BendPoint>& points = impl.bendPoints_[event.channel];
+        std::vector<BendPoint>& points = localBendPoints[event.channel];
         const double ratio = bendRatioFor(event.value);
         if (points.empty() || points.back().sample != event.sample) {
             points.push_back(BendPoint{event.sample, ratio});
@@ -967,31 +964,47 @@ void Renderer::prepare(const RenderConfig& config) {
         }
     }
 
-    impl.volume_.fill(1.0);
-    impl.expression_.fill(1.0);
-    impl.channelGainTarget_.fill(1.0);
-    impl.channelGain_.fill(1.0);
-    impl.gainSmoothing_ = 1.0 - std::exp(-1.0 / (kChannelGainSmoothingSeconds *
-                                                 static_cast<double>(config.sampleRate)));
-    impl.pedalDown_.fill(false);
-    impl.bendRatio_.fill(1.0);
+    const double localGainSmoothing =
+        1.0 - std::exp(-1.0 / (kChannelGainSmoothingSeconds * static_cast<double>(config.sampleRate)));
 
-    impl.trackLeft_.assign(impl.trackParams_.size(), 0.0);
-    impl.trackRight_.assign(impl.trackParams_.size(), 0.0);
-    // Committed after every throwing step above; renderSample only reads this table.
-    impl.audioClips_.swap(preparedAudioClips);
-    impl.effects_.swap(preparedEffects);
+    std::vector<double> localTrackLeft(localTrackParams.size(), 0.0);
+    std::vector<double> localTrackRight(localTrackParams.size(), 0.0);
+
+    // Commit: only noexcept operations from here on (scalar stores, fill, vector swap,
+    // noexcept move assignment, Voice reset), so a throw can never leave a partial commit.
+    Impl& impl = *impl_;
+    impl.sampleRate_ = config.sampleRate;
+    impl.blockSize_ = config.blockSize;
+    impl.tempoMap_ = std::move(localTempoMap);
+    impl.scheduled_.swap(localScheduled);
+    impl.trackParams_.swap(localTrackParams);
+    impl.trackMix_.swap(localTrackMix);
+    impl.trackLeft_.swap(localTrackLeft);
+    impl.trackRight_.swap(localTrackRight);
     for (Voice& voice : impl.voices_) {
         voice = Voice{};
     }
     impl.eventCursor_ = 0;
     impl.currentSample_ = 0;
+    impl.totalFrames_ = localTotalFrames;
     impl.ignoredNoteOns_ = 0;
-    // Saved last so a failing prepare() above leaves the previous tempo map and prepared
-    // state untouched; frameForTick reads this instead of rebuilding a TempoMap.
-    impl.tempoMap_ = tempoMap;
+    impl.volume_.fill(1.0);
+    impl.expression_.fill(1.0);
+    impl.channelGainTarget_.fill(1.0);
+    impl.channelGain_.fill(1.0);
+    impl.gainSmoothing_ = localGainSmoothing;
+    for (std::size_t channel = 0; channel < kMidiChannelCount; ++channel) {
+        impl.gainPoints_[channel].swap(localGainPoints[channel]);
+        impl.pedalPoints_[channel].swap(localPedalPoints[channel]);
+        impl.bendPoints_[channel].swap(localBendPoints[channel]);
+    }
+    impl.pedalDown_.fill(false);
+    impl.bendRatio_.fill(1.0);
+    impl.audioClips_.swap(preparedAudioClips);
+    impl.effects_.swap(preparedEffects);
     impl.prepared_ = true;
 }
+
 
 std::size_t Renderer::renderBlock(std::span<float> interleaved, std::size_t frames) {
     Impl& impl = *impl_;

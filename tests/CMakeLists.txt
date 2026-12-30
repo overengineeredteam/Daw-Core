@@ -16,6 +16,7 @@ add_executable(daw_tests
     engine/renderer_control_test.cpp
     engine/renderer_audio_test.cpp
     engine/renderer_effects_test.cpp
+    engine/renderer_prepare_exception_test.cpp
     engine/renderer_test.cpp
     engine/renderer_mix_test.cpp
     engine/renderer_locate_test.cpp

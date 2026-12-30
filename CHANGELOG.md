@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `engine`：`Renderer::prepare` 强异常安全（`renderer.cpp`）：配置校验、事件/音频/效果校验、构造 `TempoMap`、构建 `TrackVoiceParams`/`TrackMix`/`PreparedAudioClip`/`EffectProcessor` 表、`scheduled_`（含兜底合成事件与稳定排序）、`totalFrames_`、pedal/gain/bend 点表、`trackLeft_`/`trackRight_` 全部先在局部对象中完成；全部成功后以只含 noexcept 操作（标量赋值、`fill`、`swap`、`tempoMap_ = std::move(localTempoMap)`）的提交段一次写入 `Impl`。任何抛出（`std::invalid_argument`、`std::bad_alloc`、`TempoMap` 构造）后保持调用前的 prepared 状态，未 prepare 时保持未准备；校验顺序、消息与成功路径输出与 v0.9.0 逐字节一致（`static_assert(std::is_nothrow_move_assignable_v<core::TempoMap>)` 固定提交段）。
+
+- `tests`：`tests/allocation_hook.hpp` 增加分配失败注入（`failAllocationsAfter(allowed)`/`clearAllocationFailure()`，`operator new` 在抛 `std::bad_alloc` 前先清除注入开关），`tests/engine/click_track_test.cpp` 的全局 `operator new` 读取注入开关（既有计数与断言不变）；新增 `tests/engine/renderer_prepare_exception_test.cpp`（5 个用例：钩子自检、校验错误路径的旧状态保持与未准备态保持、全新 `Renderer` 首次 prepare 分配失败保持未准备、已有旧状态时 `allowed = 0,1,2,...` 逐分配点注入失败后旧状态与输出逐字节不变）。
+
 ## v0.9.0 - 2026-12-29
 
 ### Added

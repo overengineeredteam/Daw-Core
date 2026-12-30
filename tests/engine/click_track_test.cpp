@@ -28,10 +28,22 @@ namespace daw::test {
 // tests/allocation_hook.hpp so other test files reuse the same counters.
 std::atomic<std::size_t> gAllocations{0};
 std::atomic<bool> gCountAllocations{false};
+// Allocation-failure injection (declared in tests/allocation_hook.hpp); off by default so
+// existing tests and the counting assertions above are unaffected.
+std::atomic<std::size_t> gAllocationsUntilFailure{0};
+std::atomic<bool> gFailAllocations{false};
 
 }  // namespace daw::test
 
 void* operator new(std::size_t size) {
+    if (daw::test::gFailAllocations.load(std::memory_order_relaxed)) {
+        if (daw::test::gAllocationsUntilFailure.load(std::memory_order_relaxed) == 0) {
+            // Clear before throwing so allocations during stack unwinding succeed.
+            daw::test::gFailAllocations.store(false, std::memory_order_relaxed);
+            throw std::bad_alloc();
+        }
+        daw::test::gAllocationsUntilFailure.fetch_sub(1, std::memory_order_relaxed);
+    }
     if (daw::test::gCountAllocations.load(std::memory_order_relaxed)) {
         daw::test::gAllocations.fetch_add(1, std::memory_order_relaxed);
     }

@@ -3,6 +3,7 @@
 #include "daw/core/editor.hpp"
 #include "daw/platform/audio_device.hpp"
 
+#include <filesystem>
 #include <functional>
 #include <istream>
 #include <memory>
@@ -20,6 +21,15 @@ using AudioDeviceFactory = std::function<std::unique_ptr<daw::platform::AudioDev
 // Returns the session exit code (0 at EOF/quit/exit).
 int runSession(daw::core::Editor& editor, std::istream& in, std::ostream& out,
                std::ostream& err, AudioDeviceFactory deviceFactory);
+
+// Runs `daw_cli play <project.json> [--seconds N]` after argument parsing (docs/data-models.md
+// 16.6): loads the project and its audio sources, drives the device from deviceFactory,
+// waits for playback to finish or for the device thread to exit (running() false), and
+// prints the device/playback summary lines to std::cout. Exceptions are reported to
+// std::cerr as `error: <message>` and return 1, as does a null device. Returns 0 when
+// playback ends (finished, --seconds elapsed, Ctrl+C, or device exit).
+int runPlay(const std::filesystem::path& projectPath, bool hasSeconds, double seconds,
+            AudioDeviceFactory deviceFactory);
 
 // Runs the CLI with the given arguments (argv[0] is the program name).
 // Returns the process exit code: 0 on success, non-zero on error.

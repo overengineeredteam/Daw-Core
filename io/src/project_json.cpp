@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -906,6 +907,13 @@ core::Project ProjectJson::deserialize(std::string_view json) {
 void ProjectJson::save(const core::Project& project, const std::filesystem::path& path) {
     const std::string text = serialize(project);
 
+    // Never create a temp file next to a directory target: the Windows replace path
+    // falls back to remove(path), which deletes an empty directory.
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec)) {
+        fail("output path is a directory: " + pathToUtf8(path));
+    }
+
     std::filesystem::path tempPath = path;
     tempPath += ".tmp";
     {
@@ -938,6 +946,11 @@ void ProjectJson::save(const core::Project& project, const std::filesystem::path
 }
 
 LoadResult ProjectJson::loadFile(const std::filesystem::path& path) {
+    // Linux ifstream opens a directory and reads empty content; report it like a missing file.
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec)) {
+        throw ProjectJsonError("Project JSON: cannot open file: " + pathToUtf8(path));
+    }
     std::ifstream input(path, std::ios::binary);
     if (!input) throw ProjectJsonError("Project JSON: cannot open file: " + pathToUtf8(path));
     std::string text(

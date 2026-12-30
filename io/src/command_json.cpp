@@ -6,6 +6,7 @@
 #include <cmath>
 #include <iterator>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <optional>
@@ -678,6 +679,11 @@ CommandBatch CommandJson::parse(std::string_view json) {
 }
 
 CommandBatch CommandJson::loadFile(const std::filesystem::path& path) {
+    // Linux ifstream opens a directory and reads empty content; report it like a missing file.
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec)) {
+        throw CommandJsonError("Command JSON: cannot open file: " + pathToUtf8(path));
+    }
     std::ifstream input(path, std::ios::binary);
     if (!input) throw CommandJsonError("Command JSON: cannot open file: " + pathToUtf8(path));
     std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());

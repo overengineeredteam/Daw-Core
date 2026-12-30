@@ -3207,3 +3207,82 @@ TEST_CASE(cliEditEffectErrorsDoNotWriteOutput) {
     CHECK(badType.stderrText == "error: Command JSON: commands[0].args.kind must be a string\n");
     CHECK(!std::filesystem::exists(outPath));
 }
+
+TEST_CASE(cliDirectoryTargetsReportConsistentErrors) {
+    const auto dir = tempDir() / "directory_targets";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir);
+
+    const auto projectPath = dir / "valid_project.json";
+    daw::io::ProjectJson::save(makeProject(), projectPath);
+    const auto commandsPath = dir / "valid_commands.json";
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[]})");
+
+    // A directory used as a write target must fail, stay intact, and leave no .tmp behind.
+    const auto jsonOutDir = dir / "json_out_dir";
+    std::filesystem::create_directories(jsonOutDir);
+    const std::string jsonOutDirString = jsonOutDir.string();
+    const CapturedOutput jsonOut = runCliCapturingBoth(
+        {"daw_cli", "json2midi", projectPath.string(), jsonOutDirString});
+    CHECK(jsonOut.exitCode == 1);
+    CHECK(jsonOut.stdoutText.empty());
+    CHECK(jsonOut.stderrText == "error: output path is a directory: " + jsonOutDirString + "\n");
+    CHECK(std::filesystem::is_directory(jsonOutDir));
+    CHECK(std::filesystem::is_empty(jsonOutDir));
+    CHECK(!std::filesystem::exists(std::filesystem::path(jsonOutDirString + ".tmp")));
+
+    const auto editOutDir = dir / "edit_out_dir";
+    std::filesystem::create_directories(editOutDir);
+    const std::string editOutDirString = editOutDir.string();
+    const CapturedOutput editOut = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), editOutDirString});
+    CHECK(editOut.exitCode == 1);
+    CHECK(editOut.stdoutText.empty());
+    CHECK(editOut.stderrText ==
+          "error: Project JSON: output path is a directory: " + editOutDirString + "\n");
+    CHECK(std::filesystem::is_directory(editOutDir));
+    CHECK(std::filesystem::is_empty(editOutDir));
+    CHECK(!std::filesystem::exists(std::filesystem::path(editOutDirString + ".tmp")));
+
+    // A directory used as an input file path reports the same message as a missing file.
+    const auto queryDir = dir / "query_dir";
+    std::filesystem::create_directories(queryDir);
+    const std::string queryDirString = queryDir.string();
+    const CapturedOutput queryRun = runCliCapturingBoth(
+        {"daw_cli", "query", projectPath.string(), queryDirString});
+    CHECK(queryRun.exitCode == 1);
+    CHECK(queryRun.stdoutText.empty());
+    CHECK(queryRun.stderrText == "error: cannot open file: " + queryDirString + "\n");
+
+    const auto showDir = dir / "show_dir.json";
+    std::filesystem::create_directories(showDir);
+    const std::string showDirString = showDir.string();
+    const CapturedOutput showRun = runCliCapturingBoth({"daw_cli", "show", showDirString});
+    CHECK(showRun.exitCode == 1);
+    CHECK(showRun.stdoutText.empty());
+    CHECK(showRun.stderrText == "error: Project JSON: cannot open file: " + showDirString + "\n");
+
+    const auto midiOut = dir / "midi_out.json";
+    std::filesystem::remove(midiOut);
+    const auto midiInDir = dir / "midi_in_dir";
+    std::filesystem::create_directories(midiInDir);
+    const std::string midiInDirString = midiInDir.string();
+    const CapturedOutput midiRun = runCliCapturingBoth(
+        {"daw_cli", "midi2json", midiInDirString, midiOut.string()});
+    CHECK(midiRun.exitCode == 1);
+    CHECK(midiRun.stdoutText.empty());
+    CHECK(midiRun.stderrText == "error: SMF: cannot open file: " + midiInDirString + "\n");
+    CHECK(!std::filesystem::exists(midiOut));
+
+    const auto editInDir = dir / "edit_in_dir";
+    std::filesystem::create_directories(editInDir);
+    const std::string editInDirString = editInDir.string();
+    std::filesystem::remove(midiOut);
+    const CapturedOutput editInRun = runCliCapturingBoth(
+        {"daw_cli", "edit", editInDirString, commandsPath.string(), midiOut.string()});
+    CHECK(editInRun.exitCode == 1);
+    CHECK(editInRun.stdoutText.empty());
+    CHECK(editInRun.stderrText == "error: Project JSON: cannot open file: " + editInDirString + "\n");
+    CHECK(!std::filesystem::exists(midiOut));
+}

@@ -3,10 +3,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <optional>
 #include <span>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace daw::io {
@@ -249,8 +251,11 @@ SmfFile SmfReader::parse(std::span<const std::uint8_t> bytes) {
 }
 
 SmfFile SmfReader::readFile(const std::filesystem::path& path) {
+    // Linux ifstream opens a directory and reads empty content; report it like a missing file.
+    std::error_code ec;
+    const bool isDirectory = std::filesystem::is_directory(path, ec);
     std::ifstream input(path, std::ios::binary);
-    if (!input) {
+    if (isDirectory || !input) {
         const std::u8string utf8 = path.u8string();
         const std::string display(reinterpret_cast<const char*>(utf8.data()), utf8.size());
         throw SmfParseError("SMF: cannot open file: " + display);

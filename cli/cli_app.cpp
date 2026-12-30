@@ -153,6 +153,12 @@ int midiToJson(const std::filesystem::path& inPath, const std::filesystem::path&
 }
 
 void writeBytesAtomically(const std::filesystem::path& path, const std::vector<std::uint8_t>& bytes) {
+    // Never create a temp file next to a directory target: the Windows replace path
+    // falls back to remove(path), which deletes an empty directory.
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec)) {
+        throw std::runtime_error("output path is a directory: " + pathToUtf8(path));
+    }
     std::filesystem::path tempPath = path;
     tempPath += ".tmp";
     {
@@ -250,6 +256,11 @@ int printControls(const std::filesystem::path& inPath, const std::string& clipId
 // 11.4); the open failure has no JSON prefix because the file is not a project or command file.
 int runQueryFile(const std::filesystem::path& inPath, const std::filesystem::path& queryPath) {
     const daw::core::Project project = loadProject(inPath);
+    // Linux ifstream opens a directory and reads empty content; report it like a missing file.
+    std::error_code ec;
+    if (std::filesystem::is_directory(queryPath, ec)) {
+        throw std::runtime_error("cannot open file: " + pathToUtf8(queryPath));
+    }
     std::ifstream input(queryPath, std::ios::binary);
     if (!input) throw std::runtime_error("cannot open file: " + pathToUtf8(queryPath));
     const std::string text((std::istreambuf_iterator<char>(input)),

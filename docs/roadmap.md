@@ -1,6 +1,6 @@
 # Daw-Core 路线图与仓库范围
 
-- 状态：已确认（2026-12-23 冻结；2026-12-30 更新：v0.9.0 已发布、v0.9.1 审计修复设计冻结，当前状态见第 6 节）
+- 状态：已确认（2026-12-23 冻结；2026-12-30 更新：v0.9.1 已发布，当前状态见第 6 节）
 - 说明：本文档定义 `daw-core` 仓库的边界、整体功能范围与分阶段路线。单版本的可验收需求写入 `docs/requirements.md`。
 
 ## 1. 定位与边界
@@ -92,5 +92,5 @@
 - v0.7.0 已完成（2026-12-27）：阶段 5 编辑增强（`Marker` 模型与 `daw.project` v3、v1/v2→v3 自动迁移；marker 命令 `add/remove/set_marker` 与 `list_markers` 查询；量化 `quantize_notes`；clip 切分/合并 `split_clip`/`merge_clips`；`Editor::setUndoLimit`；验收套件更新到 v0.7.0、2505 检查；548 个测试）。
 - v0.8.0 已完成（2026-12-28）：阶段 6 音频能力（音频 clip 数据模型与 `Project.audioSources`、`daw.project` v4 与 v1/v2/v3→v4 自动迁移、音频命令 `add/remove_audio_source`/`add/set_audio_clip`/`set_clip_loop` 与 `list_audio_sources`、MIDI clip 循环（快照展开）、`io::WavReader`、基础采样器 `builtin.sampler`、CLI 音频源接线；验收套件更新到 v0.8.0、2789 检查；691 个测试）。
 - v0.9.0 已完成（2026-12-29）：阶段 7 效果与插件（`Effect` 模型与 `Track.effects` 插入链、内置效果 `eq`/`compressor`/`delay`/`reverb` 与 `Renderer` 每轨效果链、`daw.project` v5 与 v1–v4→v5 自动迁移、效果命令 `add/remove_effect`/`set_effect_enabled`/`set_effect_param`/`move_effect`（命令 JSON 47 op）与 Track JSON `effects`；验收套件更新到 v0.9.0、3076 检查；791 个测试）。
-- v0.9.1 审计修复（2026-12-30 设计冻结）：补丁版本，只修 6 项实现与冻结文档不一致的问题（`PlaybackSession` 状态发布内存序、`Renderer::prepare` 强异常安全、`automation` lane 唯一性校验、文件读写目录路径、`WavWriter` 的 `sampleRate` 上限、CLI `play` 观察设备退出）；不改数据结构/schema/命令/查询/正常输出；issue #111 其余条目按 `docs/requirements.md` v0.9.1 回应表处理。
+- v0.9.1 已完成（2026-12-30）：审计修复补丁版本（`PlaybackSession` 状态发布内存序、`Renderer::prepare` 强异常安全、`automation` lane 唯一性校验、文件读写目录路径、`WavWriter` 的 `sampleRate` 上限、CLI `play` 观察设备退出；验收套件追加 v0.9.1 检查、3099 检查；809 个测试）；不改数据结构/schema/命令/查询/正常输出；issue #111 其余条目按 `docs/requirements.md` v0.9.1 回应表处理。
 - 下一阶段：阶段 8 Android 音频后端（Oboe/AAudio、后台播放、生命周期适配、自动保存与崩溃恢复、NDK 交叉编译）；阶段 7 推迟的发送/返回与总线、轨道分组、延迟补偿、插件宿主抽象（v0.10.0 候选）与阶段 6 推迟的流式磁盘读取、时间拉伸/变调待后续立项。

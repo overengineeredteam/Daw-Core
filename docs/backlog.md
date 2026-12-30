@@ -103,7 +103,7 @@
 | R-5 | 独立黑盒验收套件更新到 v0.9.0：夹具版本 5、Track `effects` 文本/键列表、迁移提示 `to version 5`、未知版本 6、`query` Track 输出 `"effects":[]`；新增 v0.9.0 用例（效果命令与错误、`get_track`/`list_tracks` 输出 `effects`、v4→v5 迁移提示、含 `delay`/`eq` 的 `render` 与干声比较及 `enabled:false` 等于干声）；只改 `tests/acceptance/acceptance_test.cpp` | v0.9.0 FR-4, FR-1, FR-2, FR-3 | R-1, R-2, R-3, R-4 | 完成 |
 
 
-## v0.9.1：审计修复（已冻结，待实现）
+## v0.9.1：审计修复（已完成，已发布）
 
 | 编号 | 任务 | 需求 | 依赖 | 状态 |
 |---|---|---|---|---|

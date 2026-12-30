@@ -4,7 +4,7 @@
 
 ## 当前版本
 
-**v0.9.1：审计修复**（设计已冻结，2026-12-30：修复 6 项实现与冻结文档不一致的问题（`PlaybackSession` 状态发布 release/acquire（已实现）、`Renderer::prepare` 强异常安全（已实现）、`automation` lane 唯一性（已实现）、文件读写目录路径（已实现）、`WavWriter` 的 `sampleRate` 上限（已实现）、CLI `play` 观察设备退出（已实现）；验收套件追加 v0.9.1 检查、3099 检查（已实现））；不改数据结构/schema/命令/查询/正常输出；待实现）
+**v0.9.1：审计修复**（已发布，2026-12-30：修复 6 项实现与冻结文档不一致的问题：`PlaybackSession` 状态发布 release/acquire、`Renderer::prepare` 强异常安全、`automation` lane 唯一性、文件读写目录路径、`WavWriter` 的 `sampleRate` 上限、CLI `play` 观察设备退出；验收套件追加 v0.9.1 检查、3099 检查；不改数据结构/schema/命令/查询/正常输出）
 
 **v0.9.0：效果与插件**（已发布，2026-12-29：`Effect` 模型、`Track.effects` 插入链与 `daw.project` v5（v1–v4 自动迁移）；Track JSON 输出 `effects` 与效果命令 `add/remove_effect`/`set_effect_enabled`/`set_effect_param`/`move_effect`（命令 JSON 47 op）；内置效果 `eq`/`compressor`/`delay`/`reverb` 与 `Renderer` 每轨效果链；验收套件更新到 v0.9.0、3076 检查；发送/返回与总线、轨道分组、延迟补偿、插件宿主抽象推迟到 v0.10.0）
 

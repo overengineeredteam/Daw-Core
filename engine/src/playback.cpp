@@ -85,7 +85,7 @@ PlaybackSession::PlaybackSession(RenderSnapshot snapshot, const RenderConfig& co
     // built session members destruct, so no program leaks.
     RenderProgram* program = new RenderProgram(std::move(snapshot), config);
     active_ = program;
-    totalFrames_.store(program->renderer.totalFrames(), std::memory_order_relaxed);
+    totalFrames_.store(program->renderer.totalFrames(), std::memory_order_release);
 }
 
 PlaybackSession::~PlaybackSession() {
@@ -229,19 +229,19 @@ void PlaybackSession::render(float* interleaved, std::size_t frames) noexcept {
 
         active_ = next;
         const std::uint64_t total = static_cast<std::uint64_t>(next->renderer.totalFrames());
-        totalFrames_.store(total, std::memory_order_relaxed);
+        totalFrames_.store(total, std::memory_order_release);
         active_->click.reset(position);
         if (position >= total) {
             const LoopRange loop = loopRangeFor(active_->renderer, loopEnabled_, loopStartTick_,
                                                 loopEndTick_, total);
             if (loop.valid) {
                 active_->renderer.locate(loop.startFrame);
-                positionFrames_.store(loop.startFrame, std::memory_order_relaxed);
+                positionFrames_.store(loop.startFrame, std::memory_order_release);
                 active_->click.reset(loop.startFrame);
-                finished_.store(false, std::memory_order_relaxed);
+                finished_.store(false, std::memory_order_release);
             } else {
-                finished_.store(true, std::memory_order_relaxed);
-                playing_.store(false, std::memory_order_relaxed);
+                finished_.store(true, std::memory_order_release);
+                playing_.store(false, std::memory_order_release);
             }
         }
     }
@@ -255,29 +255,29 @@ void PlaybackSession::render(float* interleaved, std::size_t frames) noexcept {
             frame = total;
         }
         active_->renderer.locate(frame);
-        positionFrames_.store(frame, std::memory_order_relaxed);
+        positionFrames_.store(frame, std::memory_order_release);
         active_->click.reset(frame);
         if (frame >= total) {
             const LoopRange loop = loopRangeFor(active_->renderer, loopEnabled_, loopStartTick_,
                                                 loopEndTick_, total);
             if (loop.valid) {
                 active_->renderer.locate(loop.startFrame);
-                positionFrames_.store(loop.startFrame, std::memory_order_relaxed);
+                positionFrames_.store(loop.startFrame, std::memory_order_release);
                 active_->click.reset(loop.startFrame);
-                finished_.store(false, std::memory_order_relaxed);
+                finished_.store(false, std::memory_order_release);
             } else {
-                finished_.store(true, std::memory_order_relaxed);
-                playing_.store(false, std::memory_order_relaxed);
+                finished_.store(true, std::memory_order_release);
+                playing_.store(false, std::memory_order_release);
             }
         } else {
-            finished_.store(false, std::memory_order_relaxed);
+            finished_.store(false, std::memory_order_release);
         }
     }
 
     // Step 3: stop request. Stops advancing and silences a sounding click, but keeps the
     // position and the voice pool so a later play() resumes mid-note (ADR-0003 decision 4).
     if (stopRequested_.exchange(false, std::memory_order_acq_rel)) {
-        playing_.store(false, std::memory_order_relaxed);
+        playing_.store(false, std::memory_order_release);
         active_->click.reset(positionFrames_.load(std::memory_order_relaxed));
     }
 
@@ -293,18 +293,18 @@ void PlaybackSession::render(float* interleaved, std::size_t frames) noexcept {
                                                 loopEndTick_, total);
             const std::uint64_t start = loop.valid ? loop.startFrame : 0;
             active_->renderer.locate(start);
-            positionFrames_.store(start, std::memory_order_relaxed);
+            positionFrames_.store(start, std::memory_order_release);
             active_->click.reset(start);
-            finished_.store(false, std::memory_order_relaxed);
-            playing_.store(true, std::memory_order_relaxed);
+            finished_.store(false, std::memory_order_release);
+            playing_.store(true, std::memory_order_release);
         } else {
-            playing_.store(true, std::memory_order_relaxed);
+            playing_.store(true, std::memory_order_release);
         }
         if (total == 0) {
             // An empty track has nothing to render: finish immediately and fall through to
             // the stopped-state silence below.
-            finished_.store(true, std::memory_order_relaxed);
-            playing_.store(false, std::memory_order_relaxed);
+            finished_.store(true, std::memory_order_release);
+            playing_.store(false, std::memory_order_release);
         }
     }
 
@@ -391,7 +391,7 @@ void PlaybackSession::render(float* interleaved, std::size_t frames) noexcept {
         }
     }
     // Step 10: the block-level position is published once the block is filled.
-    positionFrames_.store(position, std::memory_order_relaxed);
+    positionFrames_.store(position, std::memory_order_release);
 
     if (filled < frames) {
         for (std::size_t i = filled * 2; i < frames * 2; ++i) {
@@ -399,8 +399,8 @@ void PlaybackSession::render(float* interleaved, std::size_t frames) noexcept {
         }
     }
     if (ended) {
-        finished_.store(true, std::memory_order_relaxed);
-        playing_.store(false, std::memory_order_relaxed);
+        finished_.store(true, std::memory_order_release);
+        playing_.store(false, std::memory_order_release);
     }
 }
 

@@ -132,3 +132,89 @@ TEST_CASE(documentClipAndAutomationOrdering) {
     CHECK(isValidRoute("master"));
     CHECK(!isValidRoute("bus"));
 }
+
+namespace {
+
+// Minimal valid project: one track with no clips; callers swap in the automation lanes under test.
+Project documentProjectWithAutomation(std::vector<AutomationLane> automation) {
+    Project project;
+    project.nextId = 20;
+    project.tempoMap = {TempoEvent{0, 500000}};
+    project.timeSignatures = {TimeSignatureEvent{0, 4, 4}};
+    Track track;
+    track.id = "t1";
+    track.name = "T";
+    track.automation = std::move(automation);
+    project.tracks = {track};
+    return project;
+}
+
+bool documentHasIssue(const Project& project, const std::string& needle) {
+    for (const auto& issue : validateProject(project)) {
+        if (issue.find(needle) != std::string::npos) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE(documentRejectsDuplicateAutomationParameter) {
+    // Two gain lanes: the second occurrence is flagged at its own index and nothing else.
+    {
+        const Project project = documentProjectWithAutomation({
+            AutomationLane{"a2", "gain", {}},
+            AutomationLane{"a3", "gain", {}},
+        });
+        const std::vector<std::string> issues = validateProject(project);
+        CHECK(issues.size() == 1);
+        CHECK(issues[0] == "automation parameter 'gain' is duplicated at /tracks/0/automation/1");
+    }
+    {
+        const Project project = documentProjectWithAutomation({
+            AutomationLane{"a2", "pan", {}},
+            AutomationLane{"a3", "pan", {}},
+        });
+        const std::vector<std::string> issues = validateProject(project);
+        CHECK(issues.size() == 1);
+        CHECK(issues[0] == "automation parameter 'pan' is duplicated at /tracks/0/automation/1");
+    }
+    // Strictly ascending parameters stay valid.
+    CHECK(validateProject(documentProjectWithAutomation({
+              AutomationLane{"a2", "gain", {}},
+              AutomationLane{"a3", "pan", {}},
+          })).empty());
+    // Reverse order is still a sort error, not a duplicate.
+    {
+        const Project project = documentProjectWithAutomation({
+            AutomationLane{"a2", "pan", {}},
+            AutomationLane{"a3", "gain", {}},
+        });
+        const std::vector<std::string> issues = validateProject(project);
+        CHECK(issues.size() == 1);
+        CHECK(issues[0] == "automation must be sorted by parameter at /tracks/0/automation/1");
+        CHECK(!documentHasIssue(project, "duplicated"));
+    }
+    // Three gain lanes: both later lanes are duplicates (index 2 repeats index 1).
+    {
+        const Project project = documentProjectWithAutomation({
+            AutomationLane{"a2", "gain", {}},
+            AutomationLane{"a3", "gain", {}},
+            AutomationLane{"a4", "gain", {}},
+        });
+        const std::vector<std::string> issues = validateProject(project);
+        CHECK(issues.size() == 2);
+        CHECK(issues[0] == "automation parameter 'gain' is duplicated at /tracks/0/automation/1");
+        CHECK(issues[1] == "automation parameter 'gain' is duplicated at /tracks/0/automation/2");
+    }
+    // Per-lane checks still run for duplicate lanes: an invalid ID and unsorted points are reported.
+    {
+        const Project project = documentProjectWithAutomation({
+            AutomationLane{"a2", "gain", {}},
+            AutomationLane{"t3", "gain", {{10, 0.5}, {5, 1.0}}},
+        });
+        CHECK(documentHasIssue(project, "automation parameter 'gain' is duplicated at /tracks/0/automation/1"));
+        CHECK(documentHasIssue(project, "invalid ID 't3' at /tracks/0/automation/1/id"));
+        CHECK(documentHasIssue(project,
+                               "automation points must be strictly sorted by tick at /tracks/0/automation/1/points/1/tick"));
+    }
+}

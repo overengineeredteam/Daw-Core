@@ -1649,3 +1649,35 @@ TEST_CASE(v2ValidateFailsOnBadProjectStructurally) {
     }
     CHECK(loadThrew);
 }
+
+TEST_CASE(v2JsonRejectsDuplicateAutomationParameter) {
+    // Same-parameter lanes are rejected by validateProject with the duplicate message; the
+    // second lane's index is reported for both v2 text and v5 text.
+    const std::string duplicatedGain = v2Lane("a2", "gain") + "," + v2Lane("a3", "gain");
+    auto readError = [](const std::string& json) -> std::string {
+        try {
+            (void)ProjectJson::read(json);
+        } catch (const ProjectJsonError& error) {
+            return error.what();
+        }
+        return "<no error>";
+    };
+    // v2Header always emits version 5; the version 2 header is spelled out to cover v2 loading.
+    const std::string v2Duplicate = "{\"format\":\"daw.project\",\"version\":2,\"ppq\":960,\"nextId\":20,"
+        "\"tempoMap\":[{\"tick\":0,\"microsecondsPerQuarter\":500000}],"
+        "\"timeSignatures\":[{\"tick\":0,\"numerator\":4,\"denominator\":4}],"
+        "\"tracks\":[" + v2Track("t1", "[]", "[" + duplicatedGain + "]") + "]}";
+    CHECK(readError(v2Duplicate) ==
+          "Project JSON: automation parameter 'gain' is duplicated at /tracks/0/automation/1");
+    const std::string v5Duplicate = v2Header("20", "[" + v2Track("t1", "[]", "[" + duplicatedGain + "]") + "]");
+    CHECK(readError(v5Duplicate) ==
+          "Project JSON: automation parameter 'gain' is duplicated at /tracks/0/automation/1");
+    // gain then pan is the canonical strictly ascending order and still loads.
+    const std::string valid = v2Header("20", "[" + v2Track("t1", "[]",
+        "[" + v2Lane("a2", "gain") + "," + v2Lane("a3", "pan") + "]") + "]");
+    CHECK(readError(valid) == "<no error>");
+    const LoadResult loaded = ProjectJson::read(valid);
+    CHECK(loaded.project.tracks[0].automation.size() == 2U);
+    CHECK(loaded.project.tracks[0].automation[0].parameter == "gain");
+    CHECK(loaded.project.tracks[0].automation[1].parameter == "pan");
+}

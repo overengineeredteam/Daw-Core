@@ -349,62 +349,47 @@ struct DeviceStopGuard {
     ~DeviceStopGuard() {
         if (device != nullptr) device->stop();
     }
+    void dismiss() noexcept { device = nullptr; }
 };
 
-int playProject(const PlayOptions& options) {
-    gStopRequested = 0;
-    const daw::core::Project project = loadProject(options.projectPath);
-    // Sources are read before the device exists so a WAV failure never opens hardware.
-    const daw::engine::AudioSourceTable table = loadAudioSources(project, options.projectPath);
-    daw::engine::RenderSnapshot snapshot = daw::engine::buildRenderSnapshot(project, table);
-    const auto device = daw::platform::createDefaultAudioDevice();
-
-    // blockSize comes from the pre-start request value; the session only needs it for
-    // split sizes, the rendered frames do not depend on it (FR-8).
-    const daw::platform::AudioDeviceInfo before = device->info();
-    const daw::engine::RenderConfig config{before.sampleRate, before.bufferFrames};
-    daw::engine::PlaybackSession session(std::move(snapshot), config);
-    // Declared after session so it is destroyed first: device->stop() then runs while
-    // session is still alive (see DeviceStopGuard).
-    const DeviceStopGuard stopGuard{device.get()};
-
-    device->start(&daw::engine::PlaybackSession::renderCallback, &session);
-    session.play();
-    const daw::platform::AudioDeviceInfo after = device->info();
-
-    const std::uint64_t totalFrames = session.totalFrames();
-    std::ostringstream duration;
-    duration << std::fixed << std::setprecision(3)
-             << static_cast<double>(totalFrames) / static_cast<double>(after.sampleRate);
-    std::cout << "device: sampleRate=" << after.sampleRate
-              << " channels=" << after.channels
-              << " bufferFrames=" << after.bufferFrames << '\n';
-    std::cout << "playback: frames=" << totalFrames
-              << " duration=" << duration.str() << "s\n";
-
+// Installs the Ctrl+C stop handler around the play wait loop and restores the previous
+// handler on every exit path (docs/data-models.md 16.6). Normal completion calls
+// restore() explicitly after device->stop(); the destructor covers exception paths.
+class SignalRestoreGuard {
+public:
+    SignalRestoreGuard() {
 #ifdef _WIN32
-    const BOOL handlerInstalled = SetConsoleCtrlHandler(handleConsoleControl, TRUE);
+        installed_ = SetConsoleCtrlHandler(handleConsoleControl, TRUE);
 #else
-    const auto previousHandler = std::signal(SIGINT, handleInterrupt);
+        previousHandler_ = std::signal(SIGINT, handleInterrupt);
 #endif
-    const auto start = std::chrono::steady_clock::now();
-    while (!session.finished() && gStopRequested == 0) {
-        if (options.hasSeconds) {
-            const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
-            if (elapsed.count() >= options.seconds) break;
+    }
+    ~SignalRestoreGuard() { restore(); }
+    SignalRestoreGuard(const SignalRestoreGuard&) = delete;
+    SignalRestoreGuard& operator=(const SignalRestoreGuard&) = delete;
+
+    void restore() noexcept {
+#ifdef _WIN32
+        if (installed_ != FALSE) {
+            SetConsoleCtrlHandler(handleConsoleControl, FALSE);
+            installed_ = FALSE;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+#else
+        if (previousHandler_ != SIG_ERR) {
+            std::signal(SIGINT, previousHandler_);
+            previousHandler_ = SIG_ERR;
+        }
+#endif
     }
 
-    session.stop();
-    device->stop();
+private:
 #ifdef _WIN32
-    if (handlerInstalled != FALSE) SetConsoleCtrlHandler(handleConsoleControl, FALSE);
+    BOOL installed_ = FALSE;
 #else
-    if (previousHandler != SIG_ERR) std::signal(SIGINT, previousHandler);
+    using Handler = void (*)(int);
+    Handler previousHandler_ = SIG_ERR;
 #endif
-    return 0;
-}
+};
 
 // docs/data-models.md 11.5: fixed help text. Lines for play/stop/loop/metronome are
 // part of the frozen text even before those commands are handled.
@@ -643,6 +628,69 @@ bool parseSessionLine(const std::string& raw, std::string& name, std::string& ar
 
 }  // namespace
 
+int runPlay(const std::filesystem::path& projectPath, bool hasSeconds, double seconds,
+            AudioDeviceFactory deviceFactory) {
+    try {
+        gStopRequested = 0;
+        const daw::core::Project project = loadProject(projectPath);
+        // Sources are read before the device exists so a WAV failure never opens hardware.
+        const daw::engine::AudioSourceTable table = loadAudioSources(project, projectPath);
+        daw::engine::RenderSnapshot snapshot = daw::engine::buildRenderSnapshot(project, table);
+        std::unique_ptr<daw::platform::AudioDevice> device = deviceFactory();
+        if (device == nullptr) {
+            std::cerr << "error: audio device factory returned null\n";
+            return 1;
+        }
+
+        // blockSize comes from the pre-start request value; the session only needs it for
+        // split sizes, the rendered frames do not depend on it (FR-8).
+        const daw::platform::AudioDeviceInfo before = device->info();
+        const daw::engine::RenderConfig config{before.sampleRate, before.bufferFrames};
+        daw::engine::PlaybackSession session(std::move(snapshot), config);
+        // Declared after session so it is destroyed first: device->stop() then runs while
+        // session is still alive (see DeviceStopGuard).
+        DeviceStopGuard stopGuard{device.get()};
+
+        device->start(&daw::engine::PlaybackSession::renderCallback, &session);
+        session.play();
+        const daw::platform::AudioDeviceInfo after = device->info();
+
+        const std::uint64_t totalFrames = session.totalFrames();
+        std::ostringstream duration;
+        duration << std::fixed << std::setprecision(3)
+                 << static_cast<double>(totalFrames) / static_cast<double>(after.sampleRate);
+        std::cout << "device: sampleRate=" << after.sampleRate
+                  << " channels=" << after.channels
+                  << " bufferFrames=" << after.bufferFrames << '\n';
+        std::cout << "playback: frames=" << totalFrames
+                  << " duration=" << duration.str() << "s\n";
+
+        SignalRestoreGuard signalGuard;
+        const auto start = std::chrono::steady_clock::now();
+        // running() is checked every iteration: it turns false when the device thread
+        // exits on its own error, which ends playback the same way as the finished path
+        // (docs/data-models.md 16.6).
+        while (!session.finished() && gStopRequested == 0 && device->running()) {
+            if (hasSeconds) {
+                const std::chrono::duration<double> elapsed =
+                    std::chrono::steady_clock::now() - start;
+                if (elapsed.count() >= seconds) break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+
+        session.stop();
+        device->stop();
+        // stop() already ran: dismiss the guard so teardown does not call it again.
+        stopGuard.dismiss();
+        signalGuard.restore();
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "error: " << error.what() << '\n';
+        return 1;
+    }
+}
+
 int runSession(daw::core::Editor& editor, std::istream& in, std::ostream& out,
                std::ostream& err, AudioDeviceFactory deviceFactory) {
     SessionPlayback playback;
@@ -876,7 +924,8 @@ int run(int argc, char** argv) {
             return renderProject(pathFromUtf8(args[2]), pathFromUtf8(args[3]));
         }
         if (command == "play") {
-            return playProject(playOptions);
+            return runPlay(playOptions.projectPath, playOptions.hasSeconds,
+                           playOptions.seconds, &daw::platform::createDefaultAudioDevice);
         }
         if (command == "query") {
             return runQueryFile(pathFromUtf8(args[2]), pathFromUtf8(args[3]));

@@ -20,6 +20,10 @@
 
 - `tests`：`tests/io/project_json_test.cpp` 追加 `v3ProjectJsonSaveRejectsDirectoryTargets`（空目录/非空目录目标抛错、目录与内容保留、无 `.tmp`）、`v3ProjectJsonSaveDirectoryCheckRunsAfterSerialization`（非法工程仍先报序列化错误）、`v3ProjectJsonLoadRejectsDirectory`（`loadFile`/`load` 目录报错、不存在路径消息不变）；`tests/io/command_json_test.cpp` 追加 `commandJsonLoadFileRejectsDirectory`；`tests/io/smf_reader_test.cpp` 追加 `smfReaderReadFileRejectsDirectory`；`tests/io/wav_writer_test.cpp` 追加 `wavWriterAcceptsMaximumSampleRate`（`0x3FFFFFFF`：`byteRate == 0xFFFFFFFC`）与 `wavWriterRejectsSampleRateAboveByteRateLimit`（`0x40000000`/`0x7FFFFFFF`、`channels` 与 `sampleRate <= 0` 先报、`save` 不留文件/`.tmp`）；`tests/cli_test.cpp` 追加 `cliDirectoryTargetsReportConsistentErrors`（`json2midi`/`edit` 目录输出、`query`/`show`/`midi2json`/`edit` 目录输入的消息与目录保留）。
 
+- `cli`：`play` 观察设备线程退出并新增可测试入口（`cli/cli_app.cpp`、`cli/cli_app.hpp`）：等待循环条件改为 `!session.finished() && gStopRequested == 0 && device->running()`，设备线程因错误退出（`running()` 变 false）时与播完路径一致地 `session.stop(); device->stop();` 并返回 0，不再在未给 `--seconds` 时挂死；新增 `int daw::cli::runPlay(const std::filesystem::path& projectPath, bool hasSeconds, double seconds, AudioDeviceFactory deviceFactory)`，完整吸收原 `playProject` 流程（`gStopRequested = 0`、迁移提示、音频源读取先于设备创建、设备工厂返回空指针输出 `error: audio device factory returned null` 并返回 1、信号处理安装/恢复在循环周围且异常路径也恢复、异常在内部捕获输出 `error: <message>` 返回 1、已创建设备先 `stop()` 再销毁且正常路径不重复 `stop()`），`run()` 的 `play` 分支参数解析后调用 `runPlay(..., &daw::platform::createDefaultAudioDevice)`；顶层 `play` 的语法、`device:`/`playback:` 摘要行与退出码（1/2）不变。
+
+- `tests`：`tests/cli_test.cpp` 追加 `cliRunPlayStopsWaitingWhenDeviceExits`（自定义设备 `running()` 在有限次查询后变 false：退出码 0、stdout 两行摘要精确相等、`stop()` 调用一次、不挂死）、`cliRunPlaySecondsLimitAndFinishedPaths`（`--seconds` 到时与播完两条正常路径）、`cliRunPlayReportsErrorsWithoutSummary`（非法 JSON/未知 instrument/缺失音频源/元数据不匹配/工厂空指针/工厂抛异常/`start()` 失败：退出码 1、stdout 为空、stderr 精确消息、已创建设备被 `stop()`）。
+
 ## v0.9.0 - 2026-12-29
 
 ### Added

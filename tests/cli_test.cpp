@@ -3286,3 +3286,323 @@ TEST_CASE(cliDirectoryTargetsReportConsistentErrors) {
     CHECK(editInRun.stderrText == "error: Project JSON: cannot open file: " + editInDirString + "\n");
     CHECK(!std::filesystem::exists(midiOut));
 }
+
+// ---------------------------------------------------------------------------------------
+// V-4 (docs/requirements.md v0.9.1 FR-6, docs/data-models.md 16.6): runPlay waits on
+// device->running() as well as finished()/seconds and is callable with a test device.
+// ---------------------------------------------------------------------------------------
+#include <chrono>
+
+namespace {
+
+struct RunPlayResult {
+    int exitCode = -1;
+    std::string outText;
+    std::string errText;
+};
+
+// Redirects std::cout/std::cerr for the duration of runPlay (which writes to the process
+// streams like playProject did) so the summary and error lines can be asserted.
+RunPlayResult runPlayCapturingBoth(const std::filesystem::path& projectPath, bool hasSeconds,
+                                   double seconds, daw::cli::AudioDeviceFactory deviceFactory) {
+    std::ostringstream out;
+    std::ostringstream err;
+    std::streambuf* originalOut = std::cout.rdbuf(out.rdbuf());
+    std::streambuf* originalErr = std::cerr.rdbuf(err.rdbuf());
+    int exitCode = -1;
+    try {
+        exitCode = daw::cli::runPlay(projectPath, hasSeconds, seconds, std::move(deviceFactory));
+    } catch (...) {
+        std::cout.rdbuf(originalOut);
+        std::cerr.rdbuf(originalErr);
+        throw;
+    }
+    std::cout.rdbuf(originalOut);
+    std::cerr.rdbuf(originalErr);
+    return RunPlayResult{exitCode, out.str(), err.str()};
+}
+
+// Counts lifecycle calls outside the device object: runPlay destroys the device before
+// returning, so counters stored on the device itself are unreadable afterwards.
+struct RunPlayDeviceStats {
+    int startCalls = 0;
+    int stopCalls = 0;
+    int runningQueries = 0;
+};
+
+// Device whose audio thread "exits on an error": running() returns true for
+// retireAfterQueries queries, then turns false (negative keeps it running forever). It
+// never invokes the render callback, so the session never finishes on its own.
+// running() is const noexcept, so the query counter is mutable.
+class ExitingTestDevice final : public daw::platform::AudioDevice {
+public:
+    ExitingTestDevice(daw::platform::AudioDeviceInfo info, int retireAfterQueries,
+                      RunPlayDeviceStats* stats, bool failStart = false)
+        : info_(info),
+          remainingQueries_(retireAfterQueries),
+          stats_(stats),
+          failStart_(failStart) {}
+
+    daw::platform::AudioDeviceInfo info() const noexcept override { return info_; }
+
+    bool running() const noexcept override {
+        if (!running_) return false;
+        ++stats_->runningQueries;
+        if (remainingQueries_ < 0) return true;
+        if (remainingQueries_ == 0) {
+            running_ = false;
+            return false;
+        }
+        --remainingQueries_;
+        return true;
+    }
+
+    void start(daw::platform::AudioRenderCallback callback, void* context) override {
+        if (callback == nullptr) throw std::runtime_error("ExitingTestDevice: null callback");
+        if (startCalls_ > 0) throw std::runtime_error("ExitingTestDevice: started twice");
+        ++startCalls_;
+        ++stats_->startCalls;
+        if (failStart_) throw std::runtime_error("start failed");
+        callback_ = callback;
+        context_ = context;
+        running_ = true;
+    }
+
+    void stop() noexcept override {
+        ++stats_->stopCalls;
+        running_ = false;
+    }
+
+private:
+    daw::platform::AudioDeviceInfo info_;
+    mutable int remainingQueries_ = 0;
+    RunPlayDeviceStats* stats_;
+    bool failStart_ = false;
+    daw::platform::AudioRenderCallback callback_ = nullptr;
+    void* context_ = nullptr;
+    mutable bool running_ = false;
+    int startCalls_ = 0;
+};
+
+// Device that "plays" synchronously: each running() query invokes the render callback
+// blocksPerQuery times at bufferFrames, so the session reaches finished() on its own.
+class CompletingTestDevice final : public daw::platform::AudioDevice {
+public:
+    CompletingTestDevice(daw::platform::AudioDeviceInfo info, int blocksPerQuery,
+                         RunPlayDeviceStats* stats)
+        : info_(info), blocksPerQuery_(blocksPerQuery), stats_(stats) {}
+
+    daw::platform::AudioDeviceInfo info() const noexcept override { return info_; }
+
+    bool running() const noexcept override {
+        if (!running_) return false;
+        ++stats_->runningQueries;
+        for (int i = 0; i < blocksPerQuery_; ++i) {
+            callback_(context_, buffer_.data(), static_cast<std::size_t>(info_.bufferFrames));
+        }
+        return running_;
+    }
+
+    void start(daw::platform::AudioRenderCallback callback, void* context) override {
+        if (callback == nullptr) throw std::runtime_error("CompletingTestDevice: null callback");
+        if (startCalls_ > 0) throw std::runtime_error("CompletingTestDevice: started twice");
+        ++startCalls_;
+        ++stats_->startCalls;
+        callback_ = callback;
+        context_ = context;
+        buffer_.assign(static_cast<std::size_t>(info_.bufferFrames) * 2U, 0.0f);
+        running_ = true;
+    }
+
+    void stop() noexcept override {
+        ++stats_->stopCalls;
+        running_ = false;
+    }
+
+private:
+    daw::platform::AudioDeviceInfo info_;
+    int blocksPerQuery_ = 1;
+    RunPlayDeviceStats* stats_;
+    daw::platform::AudioRenderCallback callback_ = nullptr;
+    void* context_ = nullptr;
+    mutable std::vector<float> buffer_;
+    mutable bool running_ = false;
+    int startCalls_ = 0;
+};
+
+double elapsedSeconds(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
+// makeRenderExampleProject() at 48000 Hz: device summary over a 1056-frame buffer and
+// playback summary for 14400 frames (0.300 s).
+const char* kRunPlaySummary =
+    "device: sampleRate=48000 channels=2 bufferFrames=1056\n"
+    "playback: frames=14400 duration=0.300s\n";
+
+}  // namespace
+
+TEST_CASE(cliRunPlayStopsWaitingWhenDeviceExits) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "run_play_device_exit.json";
+    daw::io::ProjectJson::save(makeRenderExampleProject(), projectPath);
+
+    RunPlayDeviceStats stats;
+    // running() is true twice, then false: the device thread has exited on an error. With
+    // no --seconds the wait would never end if runPlay ignored running().
+    daw::cli::AudioDeviceFactory factory =
+        [statsPtr = &stats]() -> std::unique_ptr<daw::platform::AudioDevice> {
+        return std::make_unique<ExitingTestDevice>(
+            daw::platform::AudioDeviceInfo{48000, 2, 1056}, 2, statsPtr);
+    };
+    const auto start = std::chrono::steady_clock::now();
+    const RunPlayResult run = runPlayCapturingBoth(projectPath, false, 0.0, factory);
+    const double elapsed = elapsedSeconds(start);
+
+    CHECK(run.exitCode == 0);
+    CHECK(run.outText == kRunPlaySummary);
+    CHECK(run.errText.empty());
+    CHECK(stats.startCalls == 1);
+    CHECK(stats.stopCalls == 1);
+    CHECK(stats.runningQueries == 3);
+    CHECK(elapsed < 2.0);
+
+    // The exit path leaves the loop at the first false running(): no extra query.
+    RunPlayDeviceStats immediate;
+    daw::cli::AudioDeviceFactory immediateFactory =
+        [statsPtr = &immediate]() -> std::unique_ptr<daw::platform::AudioDevice> {
+        return std::make_unique<ExitingTestDevice>(
+            daw::platform::AudioDeviceInfo{48000, 2, 1056}, 0, statsPtr);
+    };
+    const RunPlayResult immediateRun =
+        runPlayCapturingBoth(projectPath, false, 0.0, immediateFactory);
+    CHECK(immediateRun.exitCode == 0);
+    CHECK(immediateRun.outText == kRunPlaySummary);
+    CHECK(immediateRun.errText.empty());
+    CHECK(immediate.stopCalls == 1);
+    CHECK(immediate.runningQueries == 1);
+}
+
+TEST_CASE(cliRunPlaySecondsLimitAndFinishedPaths) {
+    const auto dir = tempDir();
+    const auto projectPath = dir / "run_play_paths.json";
+    daw::io::ProjectJson::save(makeRenderExampleProject(), projectPath);
+
+    // --seconds: running() stays true forever and the callback never fires, so only the
+    // elapsed-time check ends the wait.
+    RunPlayDeviceStats secondsStats;
+    daw::cli::AudioDeviceFactory secondsFactory =
+        [statsPtr = &secondsStats]() -> std::unique_ptr<daw::platform::AudioDevice> {
+        return std::make_unique<ExitingTestDevice>(
+            daw::platform::AudioDeviceInfo{48000, 2, 1056}, -1, statsPtr);
+    };
+    const auto secondsStart = std::chrono::steady_clock::now();
+    const RunPlayResult secondsRun =
+        runPlayCapturingBoth(projectPath, true, 0.05, secondsFactory);
+    const double secondsElapsed = elapsedSeconds(secondsStart);
+    CHECK(secondsRun.exitCode == 0);
+    CHECK(secondsRun.outText == kRunPlaySummary);
+    CHECK(secondsRun.errText.empty());
+    CHECK(secondsStats.startCalls == 1);
+    CHECK(secondsStats.stopCalls == 1);
+    CHECK(secondsElapsed >= 0.045);
+    CHECK(secondsElapsed < 2.0);
+
+    // Finished path: the callback drives the session to the end of the project.
+    RunPlayDeviceStats finishStats;
+    daw::cli::AudioDeviceFactory finishFactory =
+        [statsPtr = &finishStats]() -> std::unique_ptr<daw::platform::AudioDevice> {
+        return std::make_unique<CompletingTestDevice>(
+            daw::platform::AudioDeviceInfo{48000, 2, 1056}, 5, statsPtr);
+    };
+    const RunPlayResult finishRun = runPlayCapturingBoth(projectPath, false, 0.0, finishFactory);
+    CHECK(finishRun.exitCode == 0);
+    CHECK(finishRun.outText == kRunPlaySummary);
+    CHECK(finishRun.errText.empty());
+    CHECK(finishStats.startCalls == 1);
+    CHECK(finishStats.stopCalls == 1);
+}
+
+TEST_CASE(cliRunPlayReportsErrorsWithoutSummary) {
+    const auto dir = tempDir() / "run_play_errors";
+    std::filesystem::create_directories(dir);
+    writeToneWav(dir / "tone.wav");
+
+    const auto invalidJsonPath = dir / "invalid_json.json";
+    writeText(invalidJsonPath, "{ not valid json");
+    const auto unknownInstrumentPath = dir / "unknown_instrument.json";
+    {
+        daw::core::Project project = makeRenderExampleProject();
+        project.tracks[0].instrument = daw::core::Instrument{"missing.synth", "default"};
+        daw::io::ProjectJson::save(project, unknownInstrumentPath);
+    }
+    const auto missingSourcePath = dir / "missing_source.json";
+    daw::io::ProjectJson::save(makeAudioClipProject("missing_run_play.wav"), missingSourcePath);
+    const auto mismatchPath = dir / "mismatch_source.json";
+    daw::io::ProjectJson::save(makeAudioClipProject("tone.wav", 5), mismatchPath);
+
+    // Every one of these fails before the device factory is reached, so the default
+    // factory never opens hardware.
+    struct Case {
+        const char* label;
+        std::filesystem::path input;
+        std::string expectedError;
+    };
+    const Case cases[] = {
+        {"invalid json", invalidJsonPath, ""},
+        {"unknown instrument", unknownInstrumentPath, "unknown instrument"},
+        {"missing source", missingSourcePath,
+         "WAV: cannot open file: " + (dir / "missing_run_play.wav").string()},
+        {"metadata mismatch", mismatchPath,
+         "render snapshot: audio data for 's3' does not match the project"},
+    };
+    for (const Case& testCase : cases) {
+        const RunPlayResult run = runPlayCapturingBoth(
+            testCase.input, false, 0.0, &daw::platform::createDefaultAudioDevice);
+        if (run.exitCode != 1) {
+            throw Failure(std::string("expected exit code 1 for: ") + testCase.label);
+        }
+        CHECK(run.outText.empty());
+        CHECK(run.errText.rfind("error: ", 0) == 0);
+        CHECK(run.errText.back() == '\n');
+        if (!testCase.expectedError.empty()) {
+            CHECK(run.errText.find(testCase.expectedError) != std::string::npos);
+        }
+    }
+
+    const auto validPath = dir / "valid.json";
+    daw::io::ProjectJson::save(makeRenderExampleProject(), validPath);
+
+    // A factory returning null is reported by exact message and no summary is printed.
+    const RunPlayResult nullRun = runPlayCapturingBoth(
+        validPath, false, 0.0, []() -> std::unique_ptr<daw::platform::AudioDevice> {
+            return nullptr;
+        });
+    CHECK(nullRun.exitCode == 1);
+    CHECK(nullRun.outText.empty());
+    CHECK(nullRun.errText == "error: audio device factory returned null\n");
+
+    // A throwing factory is caught by runPlay and reported as error: <message>.
+    const RunPlayResult throwRun = runPlayCapturingBoth(
+        validPath, false, 0.0, []() -> std::unique_ptr<daw::platform::AudioDevice> {
+            throw std::runtime_error("device exploded");
+        });
+    CHECK(throwRun.exitCode == 1);
+    CHECK(throwRun.outText.empty());
+    CHECK(throwRun.errText == "error: device exploded\n");
+
+    // start() failure: the created device is stopped before it is destroyed.
+    RunPlayDeviceStats startFailStats;
+    daw::cli::AudioDeviceFactory failingStartFactory =
+        [statsPtr = &startFailStats]() -> std::unique_ptr<daw::platform::AudioDevice> {
+        return std::make_unique<ExitingTestDevice>(
+            daw::platform::AudioDeviceInfo{48000, 2, 1056}, -1, statsPtr, true);
+    };
+    const RunPlayResult startFailRun =
+        runPlayCapturingBoth(validPath, false, 0.0, failingStartFactory);
+    CHECK(startFailRun.exitCode == 1);
+    CHECK(startFailRun.outText.empty());
+    CHECK(startFailRun.errText == "error: start failed\n");
+    CHECK(startFailStats.startCalls == 1);
+    CHECK(startFailStats.stopCalls == 1);
+}

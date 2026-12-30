@@ -24,6 +24,8 @@
 
 - `tests`：`tests/cli_test.cpp` 追加 `cliRunPlayStopsWaitingWhenDeviceExits`（自定义设备 `running()` 在有限次查询后变 false：退出码 0、stdout 两行摘要精确相等、`stop()` 调用一次、不挂死）、`cliRunPlaySecondsLimitAndFinishedPaths`（`--seconds` 到时与播完两条正常路径）、`cliRunPlayReportsErrorsWithoutSummary`（非法 JSON/未知 instrument/缺失音频源/元数据不匹配/工厂空指针/工厂抛异常/`start()` 失败：退出码 1、stdout 为空、stderr 精确消息、已创建设备被 `stop()`）。
 
+- `tests`：独立黑盒验收套件 `tests/acceptance/acceptance_test.cpp` 追加 `testV091`（分组 `v0.9.1 audit fix`，23 项新检查，既有断言与夹具未改）：重复 `automation` lane 的 v5 工程经 `show`/`edit` 被拒（`error: Project JSON: automation parameter 'gain' is duplicated at /tracks/0/automation/1`，`edit` 不写输出）、`gain`+`pan` 两 lane 合法；`show`/`query`/`midi2json` 对目录输入的 `cannot open file` 消息；`json2midi`/`edit` 对目录输出的 `output path is a directory` 消息、目录保留、无 `.tmp`；运行 `checks=3099 failures=0`。
+
 ## v0.9.0 - 2026-12-29
 
 ### Added

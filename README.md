@@ -4,6 +4,8 @@
 
 ## 当前版本
 
+**v0.9.1：审计修复**（设计已冻结，2026-12-30：修复 6 项实现与冻结文档不一致的问题（`PlaybackSession` 状态发布 release/acquire、`Renderer::prepare` 强异常安全、`automation` lane 唯一性、文件读写目录路径、`WavWriter` 的 `sampleRate` 上限、CLI `play` 观察设备退出）；不改数据结构/schema/命令/查询/正常输出；待实现）
+
 **v0.9.0：效果与插件**（已发布，2026-12-29：`Effect` 模型、`Track.effects` 插入链与 `daw.project` v5（v1–v4 自动迁移）；Track JSON 输出 `effects` 与效果命令 `add/remove_effect`/`set_effect_enabled`/`set_effect_param`/`move_effect`（命令 JSON 47 op）；内置效果 `eq`/`compressor`/`delay`/`reverb` 与 `Renderer` 每轨效果链；验收套件更新到 v0.9.0、3076 检查；发送/返回与总线、轨道分组、延迟补偿、插件宿主抽象推迟到 v0.10.0）
 
 **v0.8.0：音频能力**（已发布，2026-12-28：音频 clip 数据模型（`Clip.kind`、源引用、源偏移、增益、淡入淡出、循环）与 `Project.audioSources`；`daw.project` v4（v1/v2/v3 自动迁移）；音频命令 `add/remove_audio_source`/`add/set_audio_clip`/`set_clip_loop` 与查询 `list_audio_sources`；MIDI clip 循环；`io::WavReader`；基础采样器 `builtin.sampler`；CLI 音频源接线；验收套件更新到 v0.8.0、2789 检查；流式磁盘读取与时间拉伸/变调推迟到后续版本）
@@ -66,6 +68,7 @@ build/dev/bin/daw_cli.exe play project.json --seconds 5   # 实时播放（Windo
 - [ADR-0006：编辑增强决策](docs/decisions/0006-editing-enhancement-decisions.md)
 - [ADR-0007：音频能力决策](docs/decisions/0007-audio-capability-decisions.md)
 - [ADR-0008：效果与插件决策](docs/decisions/0008-effects-decisions.md)
+- [ADR-0009：审计修复决策](docs/decisions/0009-audit-fix-decisions.md)
 - [Backlog](docs/backlog.md)
 - [开发约束](CLAUDE.md)
 

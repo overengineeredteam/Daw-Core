@@ -6793,6 +6793,109 @@ void testV09EffectsRender() {
     }
 }
 
+void testV091() {
+    const std::string group = "v0.9.1 audit fix";
+
+    // Valid inputs reused by the directory-path checks: a canonical v5 project and an empty command batch.
+    const fs::path validPath = gTmpDir / "v091_valid.json";
+    writeTextFile(validPath, kBaseV2);
+    const fs::path emptyCommandsPath = gTmpDir / "v091_empty_commands.json";
+    writeTextFile(emptyCommandsPath, commandFile(json::array()).dump());
+
+    // Duplicate automation lane on one track: the project is rejected with the frozen 16.3 message.
+    {
+        const fs::path dupPath = gTmpDir / "v091_dup_lane.json";
+        const fs::path dupOut = gTmpDir / "v091_dup_lane_out.json";
+        fs::remove(dupOut);
+        json dupDoc = parseJsonOrNull(kBaseV2);
+        dupDoc["nextId"] = 12;
+        dupDoc["tracks"][0]["automation"] = json::array(
+            {json{{"id", "a10"}, {"parameter", "gain"}, {"points", json::array()}},
+             json{{"id", "a11"}, {"parameter", "gain"}, {"points", json::array()}}});
+        writeTextFile(dupPath, dupDoc.dump());
+
+        const std::string expectedErr =
+            "error: Project JSON: automation parameter 'gain' is duplicated at /tracks/0/automation/1\n";
+        const RunResult showRun = runCli({"show", dupPath.string()});
+        CHECK_TRUE(group, "duplicate automation lane: show non-zero exit", showRun.exitCode != 0);
+        CHECK_EQ(group, "duplicate automation lane: show exact stderr", showRun.err, expectedErr);
+        CHECK_EQ(group, "duplicate automation lane: show no stdout", showRun.out, std::string());
+
+        const RunResult editRun =
+            runCli({"edit", dupPath.string(), emptyCommandsPath.string(), dupOut.string()});
+        CHECK_TRUE(group, "duplicate automation lane: edit non-zero exit", editRun.exitCode != 0);
+        CHECK_EQ(group, "duplicate automation lane: edit exact stderr", editRun.err, expectedErr);
+        CHECK_TRUE(group, "duplicate automation lane: edit writes no output", !fs::exists(dupOut));
+    }
+    // Distinct parameters in ascending order (gain then pan) stay valid.
+    {
+        const fs::path okPath = gTmpDir / "v091_ok_lanes.json";
+        json okDoc = parseJsonOrNull(kBaseV2);
+        okDoc["nextId"] = 12;
+        okDoc["tracks"][0]["automation"] = json::array(
+            {json{{"id", "a10"}, {"parameter", "gain"}, {"points", json::array()}},
+             json{{"id", "a11"}, {"parameter", "pan"}, {"points", json::array()}}});
+        writeTextFile(okPath, okDoc.dump());
+        const RunResult showRun = runCli({"show", okPath.string()});
+        CHECK_EQ(group, "distinct automation lanes: show exit 0", showRun.exitCode, 0);
+        CHECK_EQ(group, "distinct automation lanes: show no stderr", showRun.err, std::string());
+    }
+
+    // Directory path as an input file: each entry point reports cannot open file (data-models 16.4).
+    const fs::path dirIn = gTmpDir / "v091_dir_in";
+    fs::remove_all(dirIn);
+    fs::create_directories(dirIn);
+    const std::string dirInText = dirIn.string();
+    {
+        const RunResult showRun = runCli({"show", dirInText});
+        CHECK_TRUE(group, "show directory input: non-zero exit", showRun.exitCode != 0);
+        CHECK_EQ(group, "show directory input: exact stderr", showRun.err,
+                 std::string("error: Project JSON: cannot open file: ") + dirInText + "\n");
+    }
+    {
+        const RunResult queryRun = runCli({"query", validPath.string(), dirInText});
+        CHECK_TRUE(group, "query directory input: non-zero exit", queryRun.exitCode != 0);
+        CHECK_EQ(group, "query directory input: exact stderr", queryRun.err,
+                 std::string("error: cannot open file: ") + dirInText + "\n");
+    }
+    {
+        const fs::path midiOut = gTmpDir / "v091_dir_in_out.json";
+        fs::remove(midiOut);
+        const RunResult run = runCli({"midi2json", dirInText, midiOut.string()});
+        CHECK_TRUE(group, "midi2json directory input: non-zero exit", run.exitCode != 0);
+        CHECK_EQ(group, "midi2json directory input: exact stderr", run.err,
+                 std::string("error: SMF: cannot open file: ") + dirInText + "\n");
+        CHECK_TRUE(group, "midi2json directory input: writes no output", !fs::exists(midiOut));
+    }
+
+    // Directory path as an output file: failure keeps the directory and leaves no .tmp behind.
+    const fs::path dirOut = gTmpDir / "v091_dir_out";
+    fs::remove_all(dirOut);
+    fs::create_directories(dirOut);
+    const std::string dirOutText = dirOut.string();
+    {
+        const RunResult run = runCli({"json2midi", validPath.string(), dirOutText});
+        CHECK_TRUE(group, "json2midi directory output: non-zero exit", run.exitCode != 0);
+        CHECK_EQ(group, "json2midi directory output: exact stderr", run.err,
+                 std::string("error: output path is a directory: ") + dirOutText + "\n");
+        CHECK_TRUE(group, "json2midi directory output: directory retained", fs::is_directory(dirOut));
+        CHECK_TRUE(group, "json2midi directory output: no .tmp file", !fs::exists(gTmpDir / "v091_dir_out.tmp"));
+    }
+    const fs::path dirOut2 = gTmpDir / "v091_dir_out2";
+    fs::remove_all(dirOut2);
+    fs::create_directories(dirOut2);
+    const std::string dirOut2Text = dirOut2.string();
+    {
+        const RunResult run =
+            runCli({"edit", validPath.string(), emptyCommandsPath.string(), dirOut2Text});
+        CHECK_TRUE(group, "edit directory output: non-zero exit", run.exitCode != 0);
+        CHECK_EQ(group, "edit directory output: exact stderr", run.err,
+                 std::string("error: Project JSON: output path is a directory: ") + dirOut2Text + "\n");
+        CHECK_TRUE(group, "edit directory output: directory retained", fs::is_directory(dirOut2));
+        CHECK_TRUE(group, "edit directory output: no .tmp file", !fs::exists(gTmpDir / "v091_dir_out2.tmp"));
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -6881,6 +6984,7 @@ int main(int argc, char** argv) {
     testV09EffectsQueryOutput();
     testV09V4ToV5Migration();
     testV09EffectsRender();
+    testV091();
 
     std::cout << "\nchecks=" << gChecks << " failures=" << gFailures << "\n";
     return gFailures == 0 ? 0 : 1;

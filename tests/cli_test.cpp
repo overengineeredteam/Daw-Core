@@ -3606,3 +3606,433 @@ TEST_CASE(cliRunPlayReportsErrorsWithoutSummary) {
     CHECK(startFailStats.startCalls == 1);
     CHECK(startFailStats.stopCalls == 1);
 }
+
+// ---------------------------------------------------------------------------------------
+// v0.9.2 FR-2 (docs/requirements.md FR-2, docs/data-models.md 17.2, ADR-0010 decision 3):
+// edit and session save rebase relative audioSources[].path values from the project's old
+// base directory to the new output directory so the saved project keeps reading the same
+// source files.
+// ---------------------------------------------------------------------------------------
+
+namespace {
+
+const char* kRenameAudioTrackBatch =
+    R"({"schema":1,"baseVersion":0,"commands":[{"op":"set_track_name","args":{"trackId":"t1","name":"Renamed"}}]})";
+
+// 16-bit PCM stereo 48 kHz WAV with `frameCount` frames of a constant `sampleValue` on
+// both channels; the sign of the rendered sample identifies which file was read.
+void writeConstantPcm16Wav(const std::filesystem::path& path, std::int16_t sampleValue,
+                           std::size_t frameCount) {
+    std::vector<std::uint8_t> bytes(44U + frameCount * 4U, 0);
+    const auto putU16 = [&bytes](std::size_t offset, std::uint16_t value) {
+        bytes[offset] = static_cast<std::uint8_t>(value & 0xFFU);
+        bytes[offset + 1] = static_cast<std::uint8_t>((value >> 8) & 0xFFU);
+    };
+    const auto putU32 = [&bytes](std::size_t offset, std::uint32_t value) {
+        for (std::size_t i = 0; i < 4U; ++i) {
+            bytes[offset + i] = static_cast<std::uint8_t>((value >> (8U * i)) & 0xFFU);
+        }
+    };
+    const auto putAscii = [&bytes](std::size_t offset, const char* text) {
+        for (std::size_t i = 0; text[i] != '\0'; ++i) {
+            bytes[offset + i] = static_cast<std::uint8_t>(text[i]);
+        }
+    };
+    const std::uint32_t dataLength = static_cast<std::uint32_t>(frameCount * 4U);
+    putAscii(0, "RIFF");
+    putU32(4, 36U + dataLength);
+    putAscii(8, "WAVE");
+    putAscii(12, "fmt ");
+    putU32(16, 16U);
+    putU16(20, 1U);
+    putU16(22, 2U);
+    putU32(24, 48000U);
+    putU32(28, 192000U);
+    putU16(32, 4U);
+    putU16(34, 16U);
+    putAscii(36, "data");
+    putU32(40, dataLength);
+    const std::uint16_t raw = static_cast<std::uint16_t>(sampleValue);
+    for (std::size_t frame = 0; frame < frameCount; ++frame) {
+        putU16(44U + frame * 4U, raw);
+        putU16(46U + frame * 4U, raw);
+    }
+    std::ofstream output(path, std::ios::binary);
+    output.write(reinterpret_cast<const char*>(bytes.data()),
+                 static_cast<std::streamsize>(bytes.size()));
+}
+
+struct CurrentPathGuard {
+    std::filesystem::path previous;
+    explicit CurrentPathGuard(const std::filesystem::path& next)
+        : previous(std::filesystem::current_path()) {
+        std::filesystem::current_path(next);
+    }
+    ~CurrentPathGuard() {
+        std::error_code ec;
+        std::filesystem::current_path(previous, ec);
+    }
+    CurrentPathGuard(const CurrentPathGuard&) = delete;
+    CurrentPathGuard& operator=(const CurrentPathGuard&) = delete;
+};
+
+// Drives `daw_cli session <projectArgument>` through run() with stdin/stdout/stderr
+// redirected, so the project path from the command line reaches the session context.
+CapturedOutput runCliSessionScript(const std::string& projectArgument,
+                                   const std::string& script) {
+    std::istringstream input(script);
+    std::ostringstream out;
+    std::ostringstream err;
+    std::streambuf* originalIn = std::cin.rdbuf(input.rdbuf());
+    std::streambuf* originalOut = std::cout.rdbuf(out.rdbuf());
+    std::streambuf* originalErr = std::cerr.rdbuf(err.rdbuf());
+    int exitCode = 1;
+    try {
+        exitCode = runCli({"daw_cli", "session", projectArgument});
+    } catch (...) {
+        std::cin.rdbuf(originalIn);
+        std::cout.rdbuf(originalOut);
+        std::cerr.rdbuf(originalErr);
+        throw;
+    }
+    std::cin.rdbuf(originalIn);
+    std::cout.rdbuf(originalOut);
+    std::cerr.rdbuf(originalErr);
+    return CapturedOutput{exitCode, out.str(), err.str()};
+}
+
+std::string audioSourcePathOf(const std::filesystem::path& projectPath) {
+    const daw::core::Project project = daw::io::ProjectJson::load(projectPath);
+    CHECK(project.audioSources.size() == 1U);
+    return project.audioSources[0].path;
+}
+
+void writeRebaseQueryFile(const std::filesystem::path& path) {
+    writeText(path, R"({"schema":1,"queries":[{"op":"list_audio_sources"}]})");
+}
+
+}  // namespace
+
+TEST_CASE(cliEditCrossDirectorySaveRebasesAudioSourcePaths) {
+    const auto dir = tempDir() / "save_rebase_146_cross";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir / "a");
+    std::filesystem::create_directories(dir / "b");
+    writeConstantPcm16Wav(dir / "a" / "take.wav", 1000, 100);
+    // A same-named file with the opposite sign in the target directory: if the saved
+    // project still said "take.wav" it would silently render this one instead.
+    writeConstantPcm16Wav(dir / "b" / "take.wav", -1000, 100);
+    const auto projectPath = dir / "a" / "project.json";
+    daw::io::ProjectJson::save(makeAudioClipProject("take.wav", 100), projectPath);
+    const auto batchPath = dir / "batch.json";
+    writeText(batchPath, kRenameAudioTrackBatch);
+
+    const auto savedPath = dir / "b" / "edited.json";
+    const CapturedOutput edit = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), batchPath.string(), savedPath.string()});
+    CHECK(edit.exitCode == 0);
+    CHECK(edit.stderrText.empty());
+    // The edit summary line is unchanged.
+    CHECK(edit.stdoutText == "tracks=1 notes=0 controlEvents=0 created=\n");
+
+    const daw::core::Project saved = daw::io::ProjectJson::load(savedPath);
+    CHECK(saved.tracks[0].name == "Renamed");
+    CHECK(saved.audioSources ==
+          (std::vector<daw::core::AudioSource>{daw::core::AudioSource{"s3", "../a/take.wav", 48000, 2, 100}}));
+
+    const auto outA = dir / "out_a.wav";
+    const auto outB = dir / "out_b.wav";
+    const CapturedOutput renderA = runCliCapturingBoth(
+        {"daw_cli", "render", projectPath.string(), outA.string()});
+    const CapturedOutput renderB = runCliCapturingBoth(
+        {"daw_cli", "render", savedPath.string(), outB.string()});
+    CHECK(renderA.exitCode == 0);
+    CHECK(renderB.exitCode == 0);
+    CHECK(renderA.stderrText.empty());
+    CHECK(renderB.stderrText.empty());
+    CHECK(renderA.stdoutText ==
+          "rendered: sampleRate=48000 channels=2 frames=100 duration=0.002s\n");
+    CHECK(renderB.stdoutText == renderA.stdoutText);
+    CHECK(readBytes(outA) == readBytes(outB));
+    checkWavHeader(outB, 100);
+    // The saved project renders the +1000 source from a/, not b/take.wav's -1000.
+    const std::vector<std::uint8_t> bytesB = readBytes(outB);
+    CHECK(leI16At(bytesB, 44) == 1000);
+    CHECK(leI16At(bytesB, 46) == 1000);
+    CHECK(leI16At(bytesB, 44) > 0);
+
+    // A second edit from b/ back into a/: the input b/edited.json stores "../a/take.wav",
+    // which resolves against the input base b/ to a/take.wav, so the output in a/ stores
+    // the plain "take.wav" again.
+    const CapturedOutput backEdit = runCliCapturingBoth(
+        {"daw_cli", "edit", savedPath.string(), batchPath.string(),
+         (dir / "a" / "back.json").string()});
+    CHECK(backEdit.exitCode == 0);
+    CHECK(backEdit.stderrText.empty());
+    CHECK(audioSourcePathOf(dir / "a" / "back.json") == "take.wav");
+
+    // Editing a project from b/ whose own "take.wav" refers to b/take.wav into a/ stores
+    // "../b/take.wav" and renders b/take.wav's -1000 source.
+    daw::io::ProjectJson::save(makeAudioClipProject("take.wav", 100), dir / "b" / "project.json");
+    const auto outFromB = dir / "a" / "from_b.json";
+    const CapturedOutput editFromB = runCliCapturingBoth(
+        {"daw_cli", "edit", (dir / "b" / "project.json").string(), batchPath.string(),
+         outFromB.string()});
+    CHECK(editFromB.exitCode == 0);
+    CHECK(editFromB.stderrText.empty());
+    CHECK(audioSourcePathOf(outFromB) == "../b/take.wav");
+    const auto renderFromB = dir / "out_from_b.wav";
+    const CapturedOutput renderB2 = runCliCapturingBoth(
+        {"daw_cli", "render", outFromB.string(), renderFromB.string()});
+    CHECK(renderB2.exitCode == 0);
+    CHECK(renderB2.stderrText.empty());
+    CHECK(leI16At(readBytes(renderFromB), 44) == -1000);
+}
+
+TEST_CASE(cliEditSameDirectorySaveKeepsAudioSourcePaths) {
+    const auto dir = tempDir() / "save_rebase_146_same";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir / "a");
+    std::filesystem::create_directories(dir / "b");
+    std::filesystem::create_directories(dir / "a" / "nested");
+    writeConstantPcm16Wav(dir / "a" / "take.wav", 1000, 100);
+    const auto projectPath = dir / "a" / "project.json";
+    daw::io::ProjectJson::save(makeAudioClipProject("take.wav", 100), projectPath);
+    const auto batchPath = dir / "batch.json";
+    writeText(batchPath, kRenameAudioTrackBatch);
+
+    CurrentPathGuard cwd(dir);
+    const std::string projectAbs = projectPath.string();
+    const std::string outAbs = (dir / "a" / "out_abs.json").string();
+    // Relative/absolute spellings of the same old and new directory: every pair below
+    // resolves to dir/a on both sides, so the stored string must stay "take.wav".
+    struct SameDirectoryCase {
+        std::string inPath;
+        std::string outPath;
+    };
+    const std::vector<SameDirectoryCase> cases = {
+        {"a/project.json", "a/out_rel.json"},
+        {"./a/project.json", "a/out_dot_in.json"},
+        {"a/project.json", "./a/out_dot_out.json"},
+        {"a/project.json", "b/../a/out_dotdot.json"},
+        {"./a/../a/project.json", "a/./out_messy.json"},
+        {projectAbs, outAbs},
+    };
+    for (const SameDirectoryCase& testCase : cases) {
+        const CapturedOutput run = runCliCapturingBoth(
+            {"daw_cli", "edit", testCase.inPath, batchPath.string(), testCase.outPath});
+        CHECK(run.exitCode == 0);
+        CHECK(run.stderrText.empty());
+        const std::filesystem::path outPath =
+            std::filesystem::path(testCase.outPath).is_absolute()
+                ? std::filesystem::path(testCase.outPath)
+                : dir / testCase.outPath;
+        CHECK(audioSourcePathOf(outPath) == "take.wav");
+        std::filesystem::remove(outPath, ignored);
+    }
+
+    // An output path without a parent compares equal against the input's parent only when
+    // both resolve to the working directory (here dir/a).
+    {
+        CurrentPathGuard inProjectDir(dir / "a");
+        const CapturedOutput same = runCliCapturingBoth(
+            {"daw_cli", "edit", "project.json", batchPath.string(), "out_no_parent.json"});
+        CHECK(same.exitCode == 0);
+        CHECK(same.stderrText.empty());
+        CHECK(audioSourcePathOf(dir / "a" / "out_no_parent.json") == "take.wav");
+
+        // Output in a subdirectory: the input base is the working directory dir/a and the
+        // new base is dir/a/nested, so the path is rebased to "../take.wav".
+        const CapturedOutput nested = runCliCapturingBoth(
+            {"daw_cli", "edit", "project.json", batchPath.string(), "nested/out.json"});
+        CHECK(nested.exitCode == 0);
+        CHECK(nested.stderrText.empty());
+        CHECK(audioSourcePathOf(dir / "a" / "nested" / "out.json") == "../take.wav");
+    }
+}
+
+TEST_CASE(cliEditSourcePathResolvingToNewBaseKeepsOriginalString) {
+    // oldBase a/, stored "../b" -> abs = <dir>/b == newBase -> rel == "." -> keep "../b".
+    const auto dir = tempDir() / "save_rebase_146_dot";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir / "a");
+    std::filesystem::create_directories(dir / "b");
+    const auto projectPath = dir / "a" / "project_dot.json";
+    daw::io::ProjectJson::save(makeAudioClipProject("../b", 4), projectPath);
+    const auto batchPath = dir / "batch.json";
+    writeText(batchPath, kRenameAudioTrackBatch);
+
+    const auto outPath = dir / "b" / "out_dot.json";
+    const CapturedOutput run = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), batchPath.string(), outPath.string()});
+    CHECK(run.exitCode == 0);
+    CHECK(run.stderrText.empty());
+    CHECK(audioSourcePathOf(outPath) == "../b");
+}
+
+TEST_CASE(cliEditTargetDirectoryWithoutSourceStillResolvesToOriginalSource) {
+    const auto dir = tempDir() / "save_rebase_146_no_same_name";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir / "a");
+    std::filesystem::create_directories(dir / "c");
+    writeConstantPcm16Wav(dir / "a" / "take.wav", 1000, 100);
+    const auto projectPath = dir / "a" / "project.json";
+    daw::io::ProjectJson::save(makeAudioClipProject("take.wav", 100), projectPath);
+    const auto batchPath = dir / "batch.json";
+    writeText(batchPath, kRenameAudioTrackBatch);
+
+    const auto outPath = dir / "c" / "out.json";
+    const CapturedOutput edit = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), batchPath.string(), outPath.string()});
+    CHECK(edit.exitCode == 0);
+    CHECK(edit.stderrText.empty());
+    CHECK(edit.stdoutText == "tracks=1 notes=0 controlEvents=0 created=\n");
+    CHECK(audioSourcePathOf(outPath) == "../a/take.wav");
+
+    const auto outA = dir / "out_a.wav";
+    const auto outC = dir / "out_c.wav";
+    const CapturedOutput renderA = runCliCapturingBoth(
+        {"daw_cli", "render", projectPath.string(), outA.string()});
+    const CapturedOutput renderC = runCliCapturingBoth(
+        {"daw_cli", "render", outPath.string(), outC.string()});
+    CHECK(renderA.exitCode == 0);
+    CHECK(renderC.exitCode == 0);
+    CHECK(renderA.stderrText.empty());
+    CHECK(renderC.stderrText.empty());
+    CHECK(renderC.stdoutText ==
+          "rendered: sampleRate=48000 channels=2 frames=100 duration=0.002s\n");
+    CHECK(readBytes(outC) == readBytes(outA));
+    CHECK(leI16At(readBytes(outC), 44) == 1000);
+}
+
+TEST_CASE(cliEditAbsoluteAudioSourcePathIsUnchanged) {
+    const auto dir = tempDir() / "save_rebase_146_abs";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir / "a");
+    std::filesystem::create_directories(dir / "b");
+    const auto wavPath = dir / "a" / "take.wav";
+    writeConstantPcm16Wav(wavPath, 1000, 100);
+    writeConstantPcm16Wav(dir / "b" / "take.wav", -1000, 100);
+    const std::string absoluteSource = wavPath.string();
+    CHECK(std::filesystem::path(absoluteSource).is_absolute());
+    const auto projectPath = dir / "a" / "abs_project.json";
+    daw::io::ProjectJson::save(makeAudioClipProject(absoluteSource, 100), projectPath);
+    const auto batchPath = dir / "batch.json";
+    writeText(batchPath, kRenameAudioTrackBatch);
+
+    const auto outPath = dir / "b" / "abs_out.json";
+    const CapturedOutput edit = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), batchPath.string(), outPath.string()});
+    CHECK(edit.exitCode == 0);
+    CHECK(edit.stderrText.empty());
+    CHECK(audioSourcePathOf(outPath) == absoluteSource);
+
+    const auto outA = dir / "out_a.wav";
+    const auto outB = dir / "out_b.wav";
+    const CapturedOutput renderA = runCliCapturingBoth(
+        {"daw_cli", "render", projectPath.string(), outA.string()});
+    const CapturedOutput renderB = runCliCapturingBoth(
+        {"daw_cli", "render", outPath.string(), outB.string()});
+    CHECK(renderA.exitCode == 0);
+    CHECK(renderB.exitCode == 0);
+    CHECK(renderB.stdoutText == renderA.stdoutText);
+    CHECK(readBytes(outB) == readBytes(outA));
+    CHECK(leI16At(readBytes(outB), 44) == 1000);
+}
+
+TEST_CASE(cliSessionSaveRebasesAudioSourcePathsAcrossDirectories) {
+    const auto dir = tempDir() / "save_rebase_146_session";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir / "a");
+    std::filesystem::create_directories(dir / "b");
+    std::filesystem::create_directories(dir / "c");
+    writeConstantPcm16Wav(dir / "a" / "take.wav", 1000, 100);
+    writeConstantPcm16Wav(dir / "b" / "take.wav", -1000, 100);
+    const auto projectPath = dir / "a" / "project.json";
+    daw::io::ProjectJson::save(makeAudioClipProject("take.wav", 100), projectPath);
+    const auto queryPath = dir / "query_sources.json";
+    writeRebaseQueryFile(queryPath);
+
+    // The untouched project on disk still stores "take.wav".
+    const CapturedOutput queryBefore = runCliCapturingBoth(
+        {"daw_cli", "query", projectPath.string(), queryPath.string()});
+    CHECK(queryBefore.exitCode == 0);
+    CHECK(queryBefore.stderrText.empty());
+    CHECK(queryBefore.stdoutText ==
+          "[[{\"id\":\"s3\",\"path\":\"take.wav\",\"sampleRate\":48000,\"channels\":2,\"frameCount\":100}]]\n");
+
+    // First save to b/: old base a/ -> "../a/take.wav"; the session's current base becomes
+    // b/. A failed save to a directory under c/ leaves the base at b/, so the next save to
+    // c/ still rebases from b/: in-memory "take.wav" resolves to b/take.wav and the path
+    // relative to c/ is "../b/take.wav" (17.2: in-memory paths never change).
+    const auto savedPath = dir / "b" / "saved.json";
+    const auto secondPath = dir / "c" / "second.json";
+    const auto cTargetDir = dir / "c" / "target_dir";
+    std::filesystem::create_directories(cTargetDir);
+    const CapturedOutput session = runCliSessionScript(
+        projectPath.string(),
+        "save " + savedPath.string() + "\n"
+        "save " + cTargetDir.string() + "\n"
+        "save " + secondPath.string() + "\n"
+        "quit\n");
+    CHECK(session.exitCode == 0);
+    CHECK(session.stdoutText == "saved: " + savedPath.string() + "\n"
+                                "saved: " + secondPath.string() + "\n");
+    CHECK(session.stderrText ==
+          "error: Project JSON: output path is a directory: " + cTargetDir.string() + "\n");
+    CHECK(audioSourcePathOf(savedPath) == "../a/take.wav");
+    CHECK(audioSourcePathOf(secondPath) == "../b/take.wav");
+
+    // The session did not modify the in-memory or on-disk source strings of the project.
+    const CapturedOutput queryAfter = runCliCapturingBoth(
+        {"daw_cli", "query", projectPath.string(), queryPath.string()});
+    CHECK(queryAfter.exitCode == 0);
+    CHECK(queryAfter.stderrText.empty());
+    CHECK(queryAfter.stdoutText == queryBefore.stdoutText);
+
+    // saved.json keeps rendering the +1000 source from a/.
+    const auto outA = dir / "out_a.wav";
+    const auto outSaved = dir / "out_saved.wav";
+    const CapturedOutput renderA = runCliCapturingBoth(
+        {"daw_cli", "render", projectPath.string(), outA.string()});
+    const CapturedOutput renderSaved = runCliCapturingBoth(
+        {"daw_cli", "render", savedPath.string(), outSaved.string()});
+    CHECK(renderA.exitCode == 0);
+    CHECK(renderSaved.exitCode == 0);
+    CHECK(renderSaved.stdoutText == renderA.stdoutText);
+    CHECK(readBytes(outSaved) == readBytes(outA));
+    CHECK(leI16At(readBytes(outSaved), 44) == 1000);
+
+    // A failed save before any successful save does not move the initial base a/: the
+    // following save to b/ still rebases from a/.
+    const auto okPath = dir / "b" / "ok.json";
+    const CapturedOutput afterFailure = runCliSessionScript(
+        projectPath.string(),
+        "save " + cTargetDir.string() + "\n"
+        "save " + okPath.string() + "\n"
+        "quit\n");
+    CHECK(afterFailure.exitCode == 0);
+    CHECK(afterFailure.stdoutText == "saved: " + okPath.string() + "\n");
+    CHECK(afterFailure.stderrText ==
+          "error: Project JSON: output path is a directory: " + cTargetDir.string() + "\n");
+    CHECK(audioSourcePathOf(okPath) == "../a/take.wav");
+
+    // Session project path without a parent: the base is the working directory it was
+    // opened from, so saving to ../b/ rebases "take.wav" to "../a/take.wav".
+    {
+        const auto relOkPath = dir / "b" / "ok_rel.json";
+        CurrentPathGuard inProjectDir(dir / "a");
+        const CapturedOutput relative = runCliSessionScript(
+            "project.json", "save " + relOkPath.string() + "\nquit\n");
+        CHECK(relative.exitCode == 0);
+        CHECK(relative.stderrText.empty());
+        CHECK(relative.stdoutText == "saved: " + relOkPath.string() + "\n");
+        CHECK(audioSourcePathOf(relOkPath) == "../a/take.wav");
+    }
+}

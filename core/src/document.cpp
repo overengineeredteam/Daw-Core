@@ -640,7 +640,9 @@ std::string formatId(IdKind kind, std::uint64_t sequence) {
 }
 
 std::string allocateId(Project& project, IdKind kind) {
-    if (project.nextId < 1 || project.nextId > kMaxIdSequence) {
+    // nextId == kMaxIdSequence is a legal project state (the last allocated sequence was
+    // kMaxIdSequence - 1); allocating again would move nextId past the maximum.
+    if (project.nextId < 1 || project.nextId >= kMaxIdSequence) {
         throw std::out_of_range("ID sequence exhausted");
     }
     return formatId(kind, project.nextId++);

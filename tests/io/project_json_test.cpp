@@ -314,8 +314,15 @@ TEST_CASE(v2AllocateIdUsesGlobalCounterAndNeverReuses) {
     CHECK(allocateId(project, IdKind::ControlEvent) == "e8");
     CHECK(project.nextId == 9U);
 
-    project.nextId = kMaxIdSequence;
-    CHECK(allocateId(project, IdKind::Track) == "t4294967295");
+    // The largest allocatable sequence is kMaxIdSequence - 1; nextId then equals
+    // kMaxIdSequence, which is a legal (saveable) state, and the next allocation rejects
+    // without changing nextId (docs/data-models.md 17.5).
+    project.tempoMap = {TempoEvent{0, 500000}};
+    project.timeSignatures = {TimeSignatureEvent{0, 4, 4}};
+    project.nextId = kMaxIdSequence - 1;
+    CHECK(allocateId(project, IdKind::Track) == "t4294967294");
+    CHECK(project.nextId == kMaxIdSequence);
+    CHECK(validateProject(project).empty());
     bool threw = false;
     try {
         (void)allocateId(project, IdKind::Track);
@@ -323,6 +330,7 @@ TEST_CASE(v2AllocateIdUsesGlobalCounterAndNeverReuses) {
         threw = true;
     }
     CHECK(threw);
+    CHECK(project.nextId == kMaxIdSequence);
 }
 
 // ---- validation in core ----

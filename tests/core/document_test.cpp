@@ -1,6 +1,11 @@
 #include "test_framework.hpp"
 
 #include "daw/core/document.hpp"
+#include "daw/core/editor.hpp"
+#include "daw/io/project_json.hpp"
+
+#include <new>
+#include <stdexcept>
 
 #include <string>
 #include <vector>
@@ -216,5 +221,114 @@ TEST_CASE(documentRejectsDuplicateAutomationParameter) {
         CHECK(documentHasIssue(project, "invalid ID 't3' at /tracks/0/automation/1/id"));
         CHECK(documentHasIssue(project,
                                "automation points must be strictly sorted by tick at /tracks/0/automation/1/points/1/tick"));
+    }
+}
+
+namespace {
+
+Project idLimitEmptyProject() {
+    Project project;
+    project.tempoMap = {TempoEvent{0, 500000}};
+    project.timeSignatures = {TimeSignatureEvent{0, 4, 4}};
+    return project;
+}
+
+template <typename Fn>
+bool throwsOutOfRange(Fn&& fn) {
+    try {
+        fn();
+    } catch (const std::out_of_range&) {
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE(documentAllocateIdRejectsAtMaxIdSequence) {
+    // The largest allocatable sequence is kMaxIdSequence - 1; afterwards nextId equals
+    // kMaxIdSequence, which is a legal and saveable project state (docs/data-models.md 17.5).
+    {
+        Project project = idLimitEmptyProject();
+        project.nextId = kMaxIdSequence - 1;
+        CHECK(validateProject(project).empty());
+        CHECK(allocateId(project, IdKind::Track) == "t4294967294");
+        CHECK(project.nextId == kMaxIdSequence);
+        CHECK(validateProject(project).empty());
+
+        Project withTrack = project;
+        Track track;
+        track.id = "t4294967294";
+        track.name = "T";
+        withTrack.tracks.push_back(track);
+        CHECK(validateProject(withTrack).empty());
+        const std::string json = daw::io::ProjectJson::serialize(withTrack);
+        CHECK(daw::io::ProjectJson::deserialize(json) == withTrack);
+    }
+    {
+        Project project = idLimitEmptyProject();
+        project.nextId = kMaxIdSequence;
+        CHECK(validateProject(project).empty());
+        CHECK(throwsOutOfRange([&] { (void)allocateId(project, IdKind::Track); }));
+        CHECK(project.nextId == kMaxIdSequence);
+        CHECK(validateProject(project).empty());
+    }
+    {
+        Project project = idLimitEmptyProject();
+        project.nextId = kMaxIdSequence + 1;
+        CHECK(throwsOutOfRange([&] { (void)allocateId(project, IdKind::Track); }));
+        CHECK(project.nextId == kMaxIdSequence + 1);
+    }
+}
+
+TEST_CASE(documentExhaustedIdSequenceRollsBackEditorBatch) {
+    {
+        // nextId already at kMaxIdSequence: AddTrackCommand throws std::out_of_range, the
+        // batch rolls back completely and the still-valid project can be serialized.
+        Project project = idLimitEmptyProject();
+        project.nextId = kMaxIdSequence;
+        Editor limited(project);
+        const std::vector<EditCommand> commands{AddTrackCommand{"T"}};
+        const bool caught = throwsOutOfRange([&] { limited.executeBatch(commands, 0); });
+        CHECK(caught);
+        CHECK(limited.version() == 0U);
+        CHECK(limited.project() == project);
+        CHECK(limited.undoDepth() == 0U);
+        CHECK(limited.redoDepth() == 0U);
+        const std::string json = daw::io::ProjectJson::serialize(limited.project());
+        CHECK(daw::io::ProjectJson::deserialize(json) == project);
+    }
+    // Batch with several ID-allocating commands crossing the limit: the first allocation
+    // succeeds (t4294967294), the second throws, and the whole batch rolls back.
+    {
+        Project project = idLimitEmptyProject();
+        project.nextId = kMaxIdSequence - 1;
+        Editor editor(project);
+        const std::vector<EditCommand> commands{AddTrackCommand{"Track"}, AddMarkerCommand{0, "Marker"}};
+        const bool caught = throwsOutOfRange([&] { editor.executeBatch(commands, 0); });
+        CHECK(caught);
+        CHECK(editor.version() == 0U);
+        CHECK(editor.project() == project);
+        CHECK(editor.project().nextId == kMaxIdSequence - 1);
+        CHECK(editor.undoDepth() == 0U);
+        CHECK(editor.redoDepth() == 0U);
+        const std::string json = daw::io::ProjectJson::serialize(editor.project());
+        CHECK(daw::io::ProjectJson::deserialize(json) == project);
+
+        // The same two allocations one sequence below the crossing point commit both
+        // objects and leave nextId at the cap.
+        Project lower = project;
+        lower.nextId = kMaxIdSequence - 2;
+        Editor ok(lower);
+        ok.executeBatch(commands, 0);
+        CHECK(ok.version() == 1U);
+        CHECK(ok.project().tracks.size() == 1U);
+        CHECK(ok.project().tracks[0].id == "t4294967293");
+        CHECK(ok.project().markers.size() == 1U);
+        CHECK(ok.project().markers[0].id == "m4294967294");
+        CHECK(ok.project().nextId == kMaxIdSequence);
+        CHECK(validateProject(ok.project()).empty());
+        const std::string okJson = daw::io::ProjectJson::serialize(ok.project());
+        CHECK(daw::io::ProjectJson::deserialize(okJson) == ok.project());
     }
 }

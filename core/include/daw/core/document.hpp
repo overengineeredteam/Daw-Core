@@ -267,8 +267,10 @@ struct ParsedId {
 std::optional<ParsedId> parseId(std::string_view id, IdKind kind);
 std::string formatId(IdKind kind, std::uint64_t sequence);
 
-// Sequence numbers are never reused; throws std::out_of_range once nextId exceeds
-// kMaxIdSequence, so every allocated ID stays parsable.
+// Sequence numbers are never reused; throws std::out_of_range("ID sequence exhausted")
+// when nextId is outside 1..kMaxIdSequence-1 (nextId >= kMaxIdSequence rejects without
+// modifying nextId), so the largest allocated sequence is 0xFFFFFFFE and every allocated ID
+// stays parsable.
 std::string allocateId(Project& project, IdKind kind);
 
 // Returns every violation of the v2 rules (docs/data-models.md 8.4, 8.5) in traversal

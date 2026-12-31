@@ -112,10 +112,6 @@ public:
         if (callback == nullptr) {
             throw std::runtime_error("aaudio: callback must not be null");
         }
-        if (stream_ == nullptr) {
-            throw std::runtime_error("aaudio: requestStart failed");
-        }
-
         callback_ = callback;
         context_ = context;
         // Buffer size must be read before requestStart: AAudio may invoke the

@@ -83,6 +83,9 @@ struct AaudioApi {
 // Throws std::invalid_argument("aaudio: API function table is incomplete") when
 // a required function is null; throws std::runtime_error when opening the
 // stream fails or its format is not float32 stereo. See docs/data-models.md 18.2.
+// The device never stops or rebuilds itself: after an error callback running()
+// is false and the caller follows the lifecycle contract in docs/data-models.md
+// 18.5 (stop(), then destroy the session and device, then create a new device).
 std::unique_ptr<AudioDevice> createAaudioAudioDevice(const AaudioApi& api);
 
 }  // namespace daw::platform

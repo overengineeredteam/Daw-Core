@@ -23,6 +23,9 @@ struct AudioDeviceInfo {
 
 // Platform audio output abstraction. The device owns the audio thread; the
 // host owns the callback context and must keep it alive until stop() returns.
+// Android lifecycle contract (device errors, audio focus loss, background):
+// see docs/data-models.md 18.5; stop() must return before the host destroys the
+// callback context (10.6).
 class AudioDevice {
 public:
     virtual ~AudioDevice() = default;
@@ -47,7 +50,8 @@ public:
 
     // Control thread. Idempotent; joins the audio thread before returning, so
     // no callback runs after stop() returns. The destructor stops a running
-    // device automatically.
+    // device automatically. stop() must return before the callback context or a
+    // PlaybackSession is destroyed (docs/data-models.md 10.6, 18.5).
     virtual void stop() noexcept = 0;
 
 protected:

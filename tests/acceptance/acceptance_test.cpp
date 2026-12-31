@@ -7356,19 +7356,23 @@ void testV010(const std::string& cliPath) {
                  std::string("ppq=960 tracks=2 clips=2 notes=3 controlEvents=2\n"));
     }
 
-    // Recovered output can be edited further.
+    // Recovered output can be edited further (rename t1 to Edited, distinct from the slot text).
     {
+        const fs::path editCmd = gTmpDir / "v010_edit_commands.json";
+        const json editCommands =
+            commandFile(json::array({cmd("set_track_name", json{{"trackId", "t1"}, {"name", "Edited"}})}));
+        writeTextFile(editCmd, editCommands.dump());
         const fs::path editOut = gTmpDir / "v010_recovered_edited.json";
         fs::remove(editOut);
-        const RunResult run = runCli({"edit", outPath.string(), renameCmd.string(), editOut.string()});
+        const RunResult run = runCli({"edit", outPath.string(), editCmd.string(), editOut.string()});
         CHECK_EQ(group, "autosave recover then edit: exit 0", run.exitCode, 0);
         CHECK_EQ(group, "autosave recover then edit: stderr empty", run.err, std::string());
         const json edited = fs::exists(editOut) ? parseJsonOrNull(readTextFile(editOut)) : json();
-        bool renamed = false;
+        bool editedName = false;
         for (const auto& track : edited.value("tracks", json::array())) {
-            if (track.value("id", "") == "t1" && track.value("name", "") == "Renamed") renamed = true;
+            if (track.value("id", "") == "t1" && track.value("name", "") == "Edited") editedName = true;
         }
-        CHECK_TRUE(group, "autosave recover then edit: command applied", renamed);
+        CHECK_TRUE(group, "autosave recover then edit: command applied", editedName);
     }
 
     // Corrupt slot (hand-written bad JSON): error prefix, no output written.
@@ -7378,7 +7382,7 @@ void testV010(const std::string& cliPath) {
         const fs::path badOut = gTmpDir / "v010_bad_out.json";
         fs::remove(badOut);
         // The corrupt slot is a fixed error path; the message is asserted by prefix.
-    const RunResult run = runCli({"autosave", "recover", badSlot.string(), badOut.string()});
+        const RunResult run = runCli({"autosave", "recover", badSlot.string(), badOut.string()});
         CHECK_EQ(group, "autosave recover bad slot: exit 1", run.exitCode, 1);
         CHECK_EQ(group, "autosave recover bad slot: stdout empty", run.out, std::string());
         CHECK_TRUE(group, "autosave recover bad slot: stderr prefix",

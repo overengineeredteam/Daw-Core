@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `io`：三处原子写（`ProjectJson::save`、`WavWriter::save`、CLI `writeBytesAtomically`）改为独占创建唯一临时文件 `<目标文件名>.<N>.tmp`（`std::filesystem::path` 拼接；Windows `_wfopen(..., L"wbx")` 宽字符路径、其他平台 `std::fopen(..., "wbx")`，`N` 1..32；全部失败报既有 `cannot open output file: <tempPath>`），写失败只删本次临时文件；替换直接 `rename`，**任何**失败都不再 `remove(path)`（旧目标保留），失败后目标为目录时报 `output path is a directory: <path>`；三处都在创建临时文件前做目录检查（`WavWriter::save` 由 `rename` 失败后移到创建前）；预先存在的 `<目标>.tmp`/`<目标>.1.tmp` 不再被截断或删除，非 ASCII 目标路径可保存（`docs/data-models.md` 17.1）。
+
+- `io`/`cli`：`ProjectJson::read`、`CommandJson::parse`、`QueryJson::run` 在解析前拒绝原始 `0x00` 字节，抛 `ProjectJsonError`/`CommandJsonError`/`QueryJsonError` 的 `invalid JSON: raw NUL byte in input`（`Project JSON: `/`Command JSON: `/`Query JSON: ` 前缀；`\u0000` 转义与末尾空白仍合法；不修改 nlohmann；`docs/data-models.md` 17.6）。
+
+- `tests`：`tests/io/wav_writer_test.cpp`、`tests/io/project_json_test.cpp`、`tests/io/command_json_test.cpp`、`tests/io/query_json_test.cpp`、`tests/cli_test.cpp` 追加用例：预置 `.tmp`/`.1.tmp` 在成功与失败后保留、无编号临时文件残留、非 ASCII 目标路径保存、缺失父目录报 `.32.tmp` 路径、目录目标无临时文件；三个 JSON 入口对 `\0`/`\0garbage` 的精确错误消息、`\u0000` 转义仍可解析、普通垃圾消息不变；CLI `show`/`edit`/`query`/`json2midi` 的 NUL 输入（`edit` 不写输出）与 `json2midi`/`render`/`edit` 预置 `.tmp` 保留（新增 9 个用例，818 测试）。
+
 ## v0.9.1 - 2026-12-30
 
 ### Fixed

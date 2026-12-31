@@ -314,8 +314,15 @@ TEST_CASE(v2AllocateIdUsesGlobalCounterAndNeverReuses) {
     CHECK(allocateId(project, IdKind::ControlEvent) == "e8");
     CHECK(project.nextId == 9U);
 
-    project.nextId = kMaxIdSequence;
-    CHECK(allocateId(project, IdKind::Track) == "t4294967295");
+    // The largest allocatable sequence is kMaxIdSequence - 1; nextId then equals
+    // kMaxIdSequence, which is a legal (saveable) state, and the next allocation rejects
+    // without changing nextId (docs/data-models.md 17.5).
+    project.tempoMap = {TempoEvent{0, 500000}};
+    project.timeSignatures = {TimeSignatureEvent{0, 4, 4}};
+    project.nextId = kMaxIdSequence - 1;
+    CHECK(allocateId(project, IdKind::Track) == "t4294967294");
+    CHECK(project.nextId == kMaxIdSequence);
+    CHECK(validateProject(project).empty());
     bool threw = false;
     try {
         (void)allocateId(project, IdKind::Track);
@@ -323,6 +330,7 @@ TEST_CASE(v2AllocateIdUsesGlobalCounterAndNeverReuses) {
         threw = true;
     }
     CHECK(threw);
+    CHECK(project.nextId == kMaxIdSequence);
 }
 
 // ---- validation in core ----
@@ -1772,4 +1780,114 @@ TEST_CASE(v3ProjectJsonLoadRejectsDirectory) {
     CHECK(!std::filesystem::exists(missing));
     CHECK(projectError([&] { (void)ProjectJson::loadFile(missing); }) ==
           "Project JSON: cannot open file: " + missing.string());
+}
+
+namespace {
+
+std::string projectFileText(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(input)),
+                       std::istreambuf_iterator<char>());
+}
+
+std::vector<std::string> projectDirectoryEntries(const std::filesystem::path& dir) {
+    std::vector<std::string> names;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        names.push_back(entry.path().filename().string());
+    }
+    return names;
+}
+
+}  // namespace
+
+TEST_CASE(v3ProjectJsonSaveUsesUniqueTempAndKeepsUserTmpFiles) {
+    const auto root = freshDirectory("daw_project_json_unique_temp");
+    const Project project = makeProject();
+    const std::string expectedText = ProjectJson::serialize(project);
+
+    // Success path: pre-existing <target>.tmp and <target>.1.tmp keep their content,
+    // an existing target is replaced, and no numbered temp file is left behind.
+    const auto successDir = root / "success";
+    std::filesystem::create_directories(successDir);
+    const auto target = successDir / "project.json";
+    writeTextFile(target, "old json");
+    const auto userTmp = std::filesystem::path(target.string() + ".tmp");
+    const auto userTmp1 = std::filesystem::path(target.string() + ".1.tmp");
+    writeTextFile(userTmp, "keep me");
+    writeTextFile(userTmp1, "keep me 1");
+
+    ProjectJson::save(project, target);
+    CHECK(projectError([&] { (void)ProjectJson::load(target); }) == "<no error>");
+    CHECK(projectFileText(target) == expectedText);
+    CHECK(projectFileText(userTmp) == "keep me");
+    CHECK(projectFileText(userTmp1) == "keep me 1");
+    CHECK(!std::filesystem::exists(std::filesystem::path(target.string() + ".2.tmp")));
+    CHECK(projectDirectoryEntries(successDir).size() == 3U);
+
+    // Directory target: fails before temp creation; directory and preset temp files stay.
+    const auto dirCase = root / "dir_case";
+    std::filesystem::create_directories(dirCase);
+    const auto dirTarget = dirCase / "project.json";
+    std::filesystem::create_directories(dirTarget);
+    const auto dirTmp = std::filesystem::path(dirTarget.string() + ".tmp");
+    const auto dirTmp1 = std::filesystem::path(dirTarget.string() + ".1.tmp");
+    writeTextFile(dirTmp, "keep me");
+    writeTextFile(dirTmp1, "keep me 1");
+    CHECK(projectError([&] { ProjectJson::save(project, dirTarget); }) ==
+          "Project JSON: output path is a directory: " + dirTarget.string());
+    CHECK(std::filesystem::is_directory(dirTarget));
+    CHECK(std::filesystem::is_empty(dirTarget));
+    CHECK(projectFileText(dirTmp) == "keep me");
+    CHECK(projectFileText(dirTmp1) == "keep me 1");
+    CHECK(projectDirectoryEntries(dirCase).size() == 3U);
+
+    // Missing parent directory: fails after 32 exclusive-open attempts, creates nothing.
+    const auto missingParent = root / "missing_parent";
+    const auto missingTarget = missingParent / "project.json";
+    CHECK(projectError([&] { ProjectJson::save(project, missingTarget); }) ==
+          "Project JSON: cannot open output file: " + missingTarget.string() + ".32.tmp");
+    CHECK(!std::filesystem::exists(missingParent));
+}
+
+TEST_CASE(v3ProjectJsonSaveToNonAsciiPath) {
+    const auto root = freshDirectory("daw_project_json_non_ascii");
+    const Project project = makeProject();
+    const std::filesystem::path target =
+        root / std::filesystem::path(std::u8string(u8"鸟之诗.json"));
+    ProjectJson::save(project, target);
+    const Project loaded = ProjectJson::load(target);
+    CHECK(loaded == project);
+}
+
+TEST_CASE(v3ProjectJsonReadRejectsRawNulByte) {
+    const std::string valid = ProjectJson::serialize(makeProject());
+    CHECK(projectError([&] { (void)ProjectJson::read(valid); }) == "<no error>");
+    CHECK(projectError([&] { (void)ProjectJson::read(valid + "\n"); }) == "<no error>");
+    CHECK(projectError([&] { (void)ProjectJson::read(valid + " \t\n"); }) == "<no error>");
+
+    std::string nulSuffix = valid;
+    nulSuffix.push_back('\0');
+    CHECK(projectError([&] { (void)ProjectJson::read(nulSuffix); }) ==
+          "Project JSON: invalid JSON: raw NUL byte in input");
+    std::string nulGarbage = valid;
+    nulGarbage.push_back('\0');
+    nulGarbage += "garbage";
+    CHECK(projectError([&] { (void)ProjectJson::read(nulGarbage); }) ==
+          "Project JSON: invalid JSON: raw NUL byte in input");
+    CHECK(projectError([&] { (void)ProjectJson::deserialize(nulSuffix); }) ==
+          "Project JSON: invalid JSON: raw NUL byte in input");
+
+    // Plain trailing garbage keeps nlohmann's existing invalid JSON message.
+    const std::string garbage = projectError([&] { (void)ProjectJson::read(valid + "garbage"); });
+    CHECK(garbage.rfind("Project JSON: invalid JSON: ", 0) == 0);
+    CHECK(garbage != "Project JSON: invalid JSON: raw NUL byte in input");
+
+    // A JSON \u0000 escape (six ASCII characters) still parses; track names allow it.
+    std::string escaped = valid;
+    const std::string plainName = "\"name\": \"Piano\"";
+    const auto pos = escaped.find(plainName);
+    CHECK(pos != std::string::npos);
+    escaped.replace(pos, plainName.size(), "\"name\": \"Pia\\u0000no\"");
+    const LoadResult loaded = ProjectJson::read(escaped);
+    CHECK(loaded.project.tracks[0].name == std::string("Pia\0no", 6));
 }

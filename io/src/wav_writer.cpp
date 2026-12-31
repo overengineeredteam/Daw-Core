@@ -1,6 +1,7 @@
 #include "daw/io/wav_writer.hpp"
 
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -117,48 +118,57 @@ void WavWriter::save(const std::filesystem::path& path, const float* interleaved
                      std::size_t frameCount, const WavFormat& format) {
     const std::vector<std::uint8_t> bytes = serialize(interleaved, frameCount, format);
 
-    std::filesystem::path tempPath = path;
-    tempPath += ".tmp";
-    {
-        std::ofstream output(tempPath, std::ios::binary | std::ios::trunc);
-        if (!output) {
-            throw std::runtime_error("WavWriter: cannot open output file: " +
-                                     pathToUtf8(tempPath));
-        }
-        output.write(reinterpret_cast<const char*>(bytes.data()),
-                     static_cast<std::streamsize>(bytes.size()));
-        output.flush();
-        if (!output) {
-            output.close();
-            std::error_code ignored;
-            std::filesystem::remove(tempPath, ignored);
-            throw std::runtime_error("WavWriter: failed to write output file: " +
-                                     pathToUtf8(tempPath));
-        }
+    // Check the target before creating a temp file: a directory target must stay untouched,
+    // and the replace step must never delete the old target.
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec)) {
+        throw std::runtime_error("WavWriter: output path is a directory: " + pathToUtf8(path));
+    }
+
+    // Exclusive-create a unique sibling temp file so a user's own <target>.tmp is never
+    // truncated and concurrent writers do not share a name (docs/data-models.md 17.1).
+    std::filesystem::path tempPath;
+    std::FILE* file = nullptr;
+    for (int attempt = 1; attempt <= 32; ++attempt) {
+        std::filesystem::path tempName = path.filename();
+        tempName += ".";
+        tempName += std::to_string(attempt);
+        tempName += ".tmp";
+        tempPath = path.parent_path() / tempName;
+#ifdef _WIN32
+        file = _wfopen(tempPath.c_str(), L"wbx");
+#else
+        file = std::fopen(tempPath.c_str(), "wbx");
+#endif
+        if (file != nullptr) break;
+    }
+    if (file == nullptr) {
+        throw std::runtime_error("WavWriter: cannot open output file: " + pathToUtf8(tempPath));
+    }
+
+    bool wrote = std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
+    if (wrote && std::fflush(file) != 0) wrote = false;
+    if (std::fclose(file) != 0) wrote = false;
+    if (!wrote) {
+        std::error_code ignored;
+        std::filesystem::remove(tempPath, ignored);
+        throw std::runtime_error("WavWriter: failed to write output file: " +
+                                 pathToUtf8(tempPath));
     }
 
     std::error_code error;
     std::filesystem::rename(tempPath, path, error);
     if (error) {
-        // Windows rename does not replace an existing file. Never remove a directory
-        // target: replacing a user's directory with a WAV would be destructive.
+        // Remove only this call's temp file; the previous target stays in place.
+        std::error_code ignored;
+        std::filesystem::remove(tempPath, ignored);
         std::error_code typeError;
         if (std::filesystem::is_directory(path, typeError)) {
-            std::error_code ignored;
-            std::filesystem::remove(tempPath, ignored);
             throw std::runtime_error("WavWriter: output path is a directory: " +
                                      pathToUtf8(path));
         }
-        std::error_code removeError;
-        std::filesystem::remove(path, removeError);
-        error.clear();
-        std::filesystem::rename(tempPath, path, error);
-        if (error) {
-            std::error_code ignored;
-            std::filesystem::remove(tempPath, ignored);
-            throw std::runtime_error("WavWriter: failed to replace output file: " +
-                                     pathToUtf8(path));
-        }
+        throw std::runtime_error("WavWriter: failed to replace output file: " +
+                                 pathToUtf8(path));
     }
 }
 

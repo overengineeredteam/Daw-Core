@@ -14,43 +14,59 @@ CommandResult Editor::executeBatch(std::span<const EditCommand> commands, std::u
                            " does not match current version " + std::to_string(version_));
     }
 
-    Project snapshot = project_;
-    CommandResult result;
-    try {
-        for (const EditCommand& command : commands) {
-            std::visit([&](const auto& concrete) { apply(concrete, project_, result); }, command);
-        }
-    } catch (...) {
-        project_ = std::move(snapshot);
-        throw;
+    // Commands run on a local copy so a command failure discards it without touching project_.
+    Project result = project_;
+    CommandResult commandResult;
+    for (const EditCommand& command : commands) {
+        std::visit([&](const auto& concrete) { apply(concrete, result, commandResult); }, command);
     }
 
+    // Complete the only possibly-throwing step (copying the pre-transaction project into the
+    // undo stack) before committing anything; a throw here leaves project, version and both
+    // stacks untouched (docs/data-models.md 17.4). The commit section below is all
+    // non-throwing: moves, scalar updates, clear() and pop_front().
+    if (undoLimit_ > 0) {
+        undo_.push_back(project_);
+    }
+    project_ = std::move(result);
     ++version_;
-    pushUndo(std::move(snapshot));
     redo_.clear();
-    return result;
+    while (undo_.size() > undoLimit_) {
+        undo_.pop_front();
+    }
+    return commandResult;
 }
 
 bool Editor::undo() {
     if (undo_.empty()) return false;
-    Project current = std::move(project_);
-    project_ = std::move(undo_.back());
-    undo_.pop_back();
+    // Copy into redo_ first (may throw std::bad_alloc); on throw nothing has changed
+    // (docs/data-models.md 17.4).
+    redo_.push_back(project_);
     // IDs allocated after the snapshot stay taken even though the snapshot predates them
     // (docs/decisions/0001-model-v2-decisions.md decision 2).
-    project_.nextId = std::max(project_.nextId, current.nextId);
-    redo_.push_back(std::move(current));
+    const std::uint64_t nextId = std::max(undo_.back().nextId, project_.nextId);
+    project_ = std::move(undo_.back());
+    undo_.pop_back();
+    project_.nextId = nextId;
     ++version_;
     return true;
 }
 
 bool Editor::redo() {
     if (redo_.empty()) return false;
-    Project current = std::move(project_);
+    const std::uint64_t nextId = std::max(project_.nextId, redo_.back().nextId);
+    // Copy into undo_ first unless the cap is zero (may throw std::bad_alloc); on throw
+    // nothing has changed (docs/data-models.md 17.4). Trimming keeps the same cap
+    // behaviour as the former pushUndo helper: the replaced state is the newest snapshot.
+    if (undoLimit_ > 0) {
+        undo_.push_back(project_);
+        while (undo_.size() > undoLimit_) {
+            undo_.pop_front();
+        }
+    }
     project_ = std::move(redo_.back());
     redo_.pop_back();
-    project_.nextId = std::max(project_.nextId, current.nextId);
-    pushUndo(std::move(current));
+    project_.nextId = nextId;
     ++version_;
     return true;
 }
@@ -58,14 +74,6 @@ bool Editor::redo() {
 void Editor::setUndoLimit(std::size_t limit) {
     undoLimit_ = limit;
     while (undo_.size() > limit) {
-        undo_.pop_front();
-    }
-}
-
-void Editor::pushUndo(Project snapshot) {
-    if (undoLimit_ == 0) return;
-    undo_.push_back(std::move(snapshot));
-    if (undo_.size() > undoLimit_) {
         undo_.pop_front();
     }
 }

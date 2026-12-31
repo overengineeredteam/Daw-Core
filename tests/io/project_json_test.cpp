@@ -1428,8 +1428,8 @@ TEST_CASE(v1MigrationShiftsRelativeTicksAndClampsLength) {
     const Clip& clip = loaded.project.tracks[0].clips[0];
     // Earliest event is the control event at 900.
     CHECK(clip.startTick == 900);
-    // max(note end 1200, control 1500) - 900 = 600.
-    CHECK(clip.lengthTicks == 600);
+    // max(note end 1200, control 1500 + 1) - 900 = 601.
+    CHECK(clip.lengthTicks == 601);
     CHECK(clip.notes[0].startTick == 100);
     CHECK(clip.notes[0].durationTicks == 200);
     CHECK(clip.controlEvents[0].tick == 0);

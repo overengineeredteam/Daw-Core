@@ -34,6 +34,10 @@
 
 - `tests`：`tests/cli_test.cpp` 追加 `cliSessionDeviceExitCleansUpBeforeNextCommand`、`cliSessionDeviceExitDoesNotPublishSnapshotOnEdit`；`tests/core/tempo_map_test.cpp` 追加 `tempoMapEquivalentSegmentsAreExactAtHalfFrame`、`tempoMapEquivalentSegmentsMatchExactOracleOnGrid`、`tempoMapMultiSegmentMatchesExactOracle`、`tempoMapClampsPastMaxTick`、`tempoMapHalfFrameBoundariesRoundUp`。
 
+- `io`：导入器与 v1 迁移的 clip `lengthTicks` 覆盖最后一条控制事件（`midi_importer.cpp` 的 `clipContentLength`、`project_json.cpp` 的 `migrateV1`）：控制事件占 `[tick, tick+1)`，`lengthTicks = min(max(音符结束跨度, 最后控制事件相对 tick + 1), kMaxTick - clipStart)`（零跨度取 1、上限截断不变；仅含音符轨道结果不变；`buildRenderSnapshot`/`Renderer` 窗口语义不变）；末尾 CC64 松踏板不再落在半开窗口右端点之外（`docs/data-models.md` 17.8）。
+
+- `tests`：`tests/io/midi_importer_test.cpp` 追加 `importerClipLengthCoversTrailingControlEvent`（pedal 字节 → `lengthTicks == 961`、事件含 tick 960 CC64=0、`renderOffline` 26400 帧、往返相等）、`importerClipLengthForControlOnlyAndMixedContent`；`tests/io/project_json_test.cpp` 的 `v1MigrationShiftsRelativeTicksAndClampsLength` `lengthTicks` 600 → 601；`tests/io/roundtrip_test.cpp` 的 `makeRichProject` 夹具 `pianoClip.lengthTicks` 960 → 961。
+
 ## v0.9.1 - 2026-12-30
 
 ### Fixed

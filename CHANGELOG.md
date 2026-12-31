@@ -20,6 +20,10 @@
 
 - `tests`：`tests/core/editor_test.cpp` 追加 `editorHistoryAllocationFailureLeavesStateUnchanged`（`failAllocationsAfter` 对 `executeBatch`/`undo`/`redo` 逐分配点注入，`project() == 原工程`、`version`/两栈深度不变，之后继续编辑结果与对照一致）、`editorZeroUndoLimitExecuteBatchClearsRedo`、`editorZeroUndoLimitConstructorExecuteBatchClearsRedo`；`tests/core/document_test.cpp` 追加 `documentAllocateIdRejectsAtMaxIdSequence`、`documentExhaustedIdSequenceRollsBackEditorBatch`；`tests/io/project_json_test.cpp` 更新 `allocateId` 上限断言（`nextId = kMaxIdSequence - 1` 分配 `t4294967294`、`nextId == kMaxIdSequence`、再分配抛 `std::out_of_range`）（814 测试）。
 
+- `cli`：跨目录另存重算相对音频源路径（`cli_app.cpp`）：`edit <in> <commands> <out>` 与 `session save <out>` 写盘前在局部工程副本上把相对 `audioSources[].path` 从旧基准（输入工程父目录 / 会话当前基准）重算为相对新输出目录（`oldAbs = absolute(oldBase).lexically_normal()` 与 `newAbs` 相同则不改；绝对路径不变；`abs = (oldAbs / stored).lexically_normal()`，`rel = abs.lexically_relative(newAbs)`，空则写 `abs` 的 `/` 分隔 UTF-8、`"."` 保留原串、否则写 `rel`）；不修改 `Editor` 手中的工程；`session <project.json>` 的当前基准初始为工程文件父目录、每次成功 `save` 后更新为输出目录、失败不变；公开 `runSession` 签名不变（无工程路径时跳过重算，v0.8.0 FR-5 按 CWD 解析不变）；`docs/data-models.md` 17.2。
+
+- `tests`：`tests/cli_test.cpp` 追加 `cliEditCrossDirectorySaveRebasesAudioSourcePaths`、`cliEditSameDirectorySaveKeepsAudioSourcePaths`、`cliEditSourcePathResolvingToNewBaseKeepsOriginalString`、`cliEditTargetDirectoryWithoutSourceStillResolvesToOriginalSource`、`cliEditAbsoluteAudioSourcePathIsUnchanged`、`cliSessionSaveRebasesAudioSourcePathsAcrossDirectories`（6 个用例，含跨目录渲染 PCM 逐字节相等与首样本 +1000、同目录/等价写法不变、绝对路径不变、`session` 连续 `save` 与失败不改基准、内存工程 `path` 不变）。
+
 ## v0.9.1 - 2026-12-30
 
 ### Fixed

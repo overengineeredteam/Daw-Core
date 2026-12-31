@@ -10,6 +10,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -42,6 +43,49 @@ Tick convertTick(Tick tick, int sourcePpq, int projectPpq) {
 
 void addWarning(ImportReport& report, std::string message) {
     report.warnings.push_back(std::move(message));
+}
+
+// Strict RFC 3629 check: rejects overlong forms, surrogates, code points above U+10FFFF,
+// truncated sequences and lone continuation bytes. ProjectJson writes strings verbatim,
+// so a non-UTF-8 track name would produce a project file that cannot be parsed back.
+bool isValidUtf8(std::string_view text) {
+    std::size_t i = 0;
+    const std::size_t size = text.size();
+    while (i < size) {
+        const auto lead = static_cast<std::uint8_t>(text[i]);
+        if (lead < 0x80) {
+            ++i;
+            continue;
+        }
+        std::size_t length = 0;
+        std::uint32_t codePoint = 0;
+        std::uint32_t minimum = 0;
+        if (lead >= 0xC2 && lead <= 0xDF) {
+            length = 2;
+            codePoint = lead & 0x1FU;
+            minimum = 0x80U;
+        } else if (lead >= 0xE0 && lead <= 0xEF) {
+            length = 3;
+            codePoint = lead & 0x0FU;
+            minimum = 0x800U;
+        } else if (lead >= 0xF0 && lead <= 0xF4) {
+            length = 4;
+            codePoint = lead & 0x07U;
+            minimum = 0x10000U;
+        } else {
+            return false;
+        }
+        if (size - i < length) return false;
+        for (std::size_t k = 1; k < length; ++k) {
+            const auto next = static_cast<std::uint8_t>(text[i + k]);
+            if ((next & 0xC0U) != 0x80U) return false;
+            codePoint = (codePoint << 6) | (next & 0x3FU);
+        }
+        if (codePoint < minimum || codePoint > 0x10FFFFU) return false;
+        if (codePoint >= 0xD800U && codePoint <= 0xDFFFU) return false;
+        i += length;
+    }
+    return true;
 }
 
 template <typename T, typename TickFn>
@@ -463,9 +507,17 @@ ImportResult importSmf(const SmfFile& smf) {
 
         core::Track track;
         track.id = core::allocateId(project, core::IdKind::Track);
-        track.name = smfTrack.name.empty()
-                         ? ("Track " + std::to_string(trackIndex + 1))
-                         : smfTrack.name;
+        const std::string defaultName = "Track " + std::to_string(trackIndex + 1);
+        if (smfTrack.name.empty()) {
+            track.name = defaultName;
+        } else if (isValidUtf8(smfTrack.name)) {
+            track.name = smfTrack.name;
+        } else {
+            track.name = defaultName;
+            addWarning(report,
+                       "SMF track " + std::to_string(trackIndex + 1) +
+                           ": non-UTF-8 track name replaced with \"" + defaultName + "\"");
+        }
 
         std::vector<core::Note> notes;
         for (const auto& temp : tempNotes) {

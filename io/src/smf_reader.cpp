@@ -35,6 +35,14 @@ std::string decodeText(const std::vector<std::uint8_t>& data) {
     return std::string(data.begin(), data.end());
 }
 
+std::string hexByte(std::uint8_t value) {
+    constexpr char kDigits[] = "0123456789abcdef";
+    std::string text = "0x";
+    text.push_back(kDigits[(value >> 4) & 0x0F]);
+    text.push_back(kDigits[value & 0x0F]);
+    return text;
+}
+
 class Reader {
 public:
     explicit Reader(std::span<const std::uint8_t> data) : data_(data) {}
@@ -54,6 +62,14 @@ public:
     std::uint8_t u8(std::size_t end) {
         if (pos_ >= end) fail("unexpected end of track");
         return data_[pos_++];
+    }
+
+    // Channel-message data bytes must have bit 7 clear (MIDI data bytes are 0..127).
+    // Meta/SysEx payloads and skipped system messages keep using u8/skip unchecked.
+    std::uint8_t readDataByte(std::size_t end) {
+        const std::uint8_t byte = u8(end);
+        if (byte >= 0x80) fail("data byte out of range: " + hexByte(byte));
+        return byte;
     }
 
     void skip(std::uint32_t count, std::size_t end) {
@@ -132,38 +148,38 @@ SmfTrack parseTrack(std::span<const std::uint8_t> data) {
             switch (status & 0xF0) {
                 case 0x80:
                     event.kind = ChannelEventKind::NoteOff;
-                    event.data1 = reader.u8(end);
-                    event.data2 = reader.u8(end);
+                    event.data1 = reader.readDataByte(end);
+                    event.data2 = reader.readDataByte(end);
                     break;
                 case 0x90:
                     event.kind = ChannelEventKind::NoteOn;
-                    event.data1 = reader.u8(end);
-                    event.data2 = reader.u8(end);
+                    event.data1 = reader.readDataByte(end);
+                    event.data2 = reader.readDataByte(end);
                     break;
                 case 0xA0:
                     event.kind = ChannelEventKind::PolyPressure;
-                    event.data1 = reader.u8(end);
-                    event.data2 = reader.u8(end);
+                    event.data1 = reader.readDataByte(end);
+                    event.data2 = reader.readDataByte(end);
                     break;
                 case 0xB0:
                     event.kind = ChannelEventKind::ControlChange;
-                    event.data1 = reader.u8(end);
-                    event.data2 = reader.u8(end);
+                    event.data1 = reader.readDataByte(end);
+                    event.data2 = reader.readDataByte(end);
                     break;
                 case 0xC0:
                     event.kind = ChannelEventKind::ProgramChange;
-                    event.data1 = reader.u8(end);
+                    event.data1 = reader.readDataByte(end);
                     event.data2 = 0;
                     break;
                 case 0xD0:
                     event.kind = ChannelEventKind::ChannelPressure;
-                    event.data1 = reader.u8(end);
+                    event.data1 = reader.readDataByte(end);
                     event.data2 = 0;
                     break;
                 case 0xE0:
                     event.kind = ChannelEventKind::PitchBend;
-                    event.data1 = reader.u8(end);
-                    event.data2 = reader.u8(end);
+                    event.data1 = reader.readDataByte(end);
+                    event.data2 = reader.readDataByte(end);
                     break;
                 default:
                     fail("unsupported channel status");

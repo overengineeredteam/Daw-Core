@@ -3606,3 +3606,49 @@ TEST_CASE(cliRunPlayReportsErrorsWithoutSummary) {
     CHECK(startFailStats.startCalls == 1);
     CHECK(startFailStats.stopCalls == 1);
 }
+
+TEST_CASE(cliMidiToJsonReplacesNonUtf8TrackNameWithWarning) {
+    const auto dir = tempDir();
+    const auto midiPath = dir / "gbk_track_name.mid";
+    const auto jsonPath = dir / "gbk_track_name.json";
+    std::filesystem::remove(jsonPath);
+    std::filesystem::remove(std::filesystem::path(jsonPath.string() + ".tmp"));
+
+    // issue #128 item 3 (FR-3): 960 PPQ, format 0, single track named with GBK bytes
+    // D2 F4 C9 AB, one note C4 (0x3C) velocity 100 held for 0x81 0x70 delta ticks.
+    const auto midiBytes = bytes({
+        0x4D, 0x54, 0x68, 0x64, 0x00, 0x00, 0x00, 0x06,
+        0x00, 0x00, 0x00, 0x01, 0x03, 0xC0,
+        0x4D, 0x54, 0x72, 0x6B, 0x00, 0x00, 0x00, 0x15,
+        0x00, 0xFF, 0x03, 0x04, 0xD2, 0xF4, 0xC9, 0xAB,
+        0x00, 0x90, 0x3C, 0x64,
+        0x81, 0x70, 0x80, 0x3C, 0x00,
+        0x00, 0xFF, 0x2F, 0x00,
+    });
+    writeBytes(midiPath, midiBytes);
+
+    const CapturedOutput converted =
+        runCliCapturingBoth({"daw_cli", "midi2json", midiPath.string(), jsonPath.string()});
+    CHECK(converted.exitCode == 0);
+    CHECK(std::filesystem::exists(jsonPath));
+    CHECK(converted.stderrText ==
+          "warning: SMF track 1: non-UTF-8 track name replaced with \"Track 1\"\n");
+
+    // The written project is valid JSON and reads back with the default track name.
+    const std::string jsonText = readText(jsonPath);
+    CHECK(jsonText.find("\"name\": \"Track 1\"") != std::string::npos);
+    const daw::io::LoadResult loaded = daw::io::ProjectJson::loadFile(jsonPath);
+    CHECK(loaded.project.tracks.size() == 1U);
+    CHECK(loaded.project.tracks[0].name == "Track 1");
+    CHECK(loaded.project.tracks[0].clips.size() == 1U);
+    CHECK(loaded.project.tracks[0].clips[0].notes.size() == 1U);
+    CHECK(loaded.project.tracks[0].clips[0].notes[0].pitch == 60);
+    CHECK(loaded.project.tracks[0].clips[0].notes[0].durationTicks == 240);
+
+    const CapturedOutput shown =
+        runCliCapturingBoth({"daw_cli", "show", jsonPath.string()});
+    CHECK(shown.exitCode == 0);
+    CHECK(shown.stderrText.empty());
+    CHECK(shown.stdoutText.find("tracks=1") != std::string::npos);
+    CHECK(shown.stdoutText == "ppq=960 tracks=1 clips=1 notes=1 controlEvents=0\n");
+}

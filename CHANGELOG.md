@@ -38,6 +38,8 @@
 
 - `tests`：`tests/io/midi_importer_test.cpp` 追加 `importerClipLengthCoversTrailingControlEvent`（pedal 字节 → `lengthTicks == 961`、事件含 tick 960 CC64=0、`renderOffline` 26400 帧、往返相等）、`importerClipLengthForControlOnlyAndMixedContent`；`tests/io/project_json_test.cpp` 的 `v1MigrationShiftsRelativeTicksAndClampsLength` `lengthTicks` 600 → 601；`tests/io/roundtrip_test.cpp` 的 `makeRichProject` 夹具 `pianoClip.lengthTicks` 960 → 961。
 
+- `tests`：独立黑盒验收套件 `tests/acceptance/acceptance_test.cpp` 更新到 v0.9.2：4 处既有 `lengthTicks` 断言按 FR-8 更新（`testAllControlEventsMapping` 1020→1021、`testPitchBendCombinationExhaustive` 0→1、`testJsonShape` 960→961、`testV1MigrationEdgeCases` 400→401）；新增 `testV092`（分组 `v0.9.2 test feedback fix`，107 项新检查：预置 `.tmp`/`.1.tmp` 保留且无编号临时文件、目录目标精确消息、跨目录另存 `audioSources[0].path == "../v092_a/take.wav"` 且渲染逐字节相等首样本 +1000、GBK 轨道名 warning 与 `show` 可读、末尾 CC64 `lengthTicks == 961` 且 `frames=26400`、原始 NUL 的 `show`/`edit`/`query`/`json2midi` 精确消息、SMF 数据字节 `0x80` 精确消息与合法弯音对照）；运行 `checks=3206 failures=0`。
+
 ## v0.9.1 - 2026-12-30
 
 ### Fixed

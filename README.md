@@ -4,6 +4,8 @@
 
 ## 当前版本
 
+**v0.10.0：Android 音频后端**（设计已冻结，2027-01-01：AAudio 音频后端（`platform` 的 Android 实现 + 可注入的 AAudio 函数表用于假实现单测）、自动保存与崩溃恢复（`io` 的自动保存槽与恢复入口、`daw.project` 流/字节串写读入口）、生命周期回调约定（`platform` 的音频焦点丢失/设备热插拔/前后台约定）、Android NDK 交叉编译 preset `android-arm64`；不改 `daw.project` schema/命令/查询/正常输出；发送/返回与总线、轨道分组、延迟补偿、插件宿主抽象另立后续；待实现）
+
 **v0.9.2：测试反馈修复**（已发布，2026-12-31：修 issue #128 的 12 项：原子写唯一临时文件、跨目录另存重算音频源路径、非 UTF-8 轨道名替换警告、`Editor` 历史栈分配失败不变、`nextId` 上限、JSON 原始 NUL 拒绝、`eq` 按采样率校验频段频率、导入 `lengthTicks` 覆盖最后控制事件、`session` 设备退出清理、`TempoMap` 精确累计、旁路效果不参与 `locate` 重置、SMF 数据字节 7 位校验；验收套件追加 v0.9.2 检查、3206 检查；issue #128 第 13/14/16 项为设计取舍不改、第 15 项补往返保证范围文档；不改数据结构/schema/命令/查询/正常输出）
 **v0.9.1：审计修复**（已发布，2026-12-30：修复 6 项实现与冻结文档不一致的问题：`PlaybackSession` 状态发布 release/acquire、`Renderer::prepare` 强异常安全、`automation` lane 唯一性、文件读写目录路径、`WavWriter` 的 `sampleRate` 上限、CLI `play` 观察设备退出；验收套件追加 v0.9.1 检查、3099 检查；不改数据结构/schema/命令/查询/正常输出）
 
@@ -71,6 +73,7 @@ build/dev/bin/daw_cli.exe play project.json --seconds 5   # 实时播放（Windo
 - [ADR-0008：效果与插件决策](docs/decisions/0008-effects-decisions.md)
 - [ADR-0009：审计修复决策](docs/decisions/0009-audit-fix-decisions.md)
 - [ADR-0010：测试反馈修复决策](docs/decisions/0010-test-feedback-fix-decisions.md)
+- [ADR-0011：Android 音频决策](docs/decisions/0011-android-audio-decisions.md)
 - [Backlog](docs/backlog.md)
 - [开发约束](CLAUDE.md)
 

@@ -1,6 +1,6 @@
 # 需求文档
 
-本文档按版本分节：v0.1.0（已发布）；v0.2.0（模型地基，已实现，2026-12-24 发布）；v0.3.0（离线引擎，已实现，2026-12-25 发布）；v0.4.0（实时播放，已实现，2026-12-25 发布）；v0.5.0（命令/查询入口完善，已实现，2026-12-26 发布）；v0.6.0（MIDI 语义补全，已实现，2026-12-27 发布）；v0.7.0（编辑增强，已实现，2026-12-27 发布）；v0.8.0（音频能力，已实现，2026-12-28 发布）；v0.9.0（效果与插件，已实现，2026-12-29 发布）；v0.9.1（审计修复，已实现，2026-12-30 发布）；v0.9.2（测试反馈修复，已实现，2026-12-31 发布）。
+本文档按版本分节：v0.1.0（已发布）；v0.2.0（模型地基，已实现，2026-12-24 发布）；v0.3.0（离线引擎，已实现，2026-12-25 发布）；v0.4.0（实时播放，已实现，2026-12-25 发布）；v0.5.0（命令/查询入口完善，已实现，2026-12-26 发布）；v0.6.0（MIDI 语义补全，已实现，2026-12-27 发布）；v0.7.0（编辑增强，已实现，2026-12-27 发布）；v0.8.0（音频能力，已实现，2026-12-28 发布）；v0.9.0（效果与插件，已实现，2026-12-29 发布）；v0.9.1（审计修复，已实现，2026-12-30 发布）；v0.9.2（测试反馈修复，已实现，2026-12-31 发布）；v0.10.0（Android 音频后端，设计已冻结，2027-01-01）。
 
 # v0.1.0：MIDI ↔ JSON 双向转换
 
@@ -2013,3 +2013,168 @@
 - FR-2 的旧基准目录：`edit` 取输入工程文件目录；`session` 取创建会话时的 `session <project.json>` 参数目录（`runSession` 公开签名不变，内部上下文传递）；直接调用公开 `runSession`（无工程路径）时跳过重算、不改任何 `path`（v0.8.0 FR-5 的会话相对路径按 CWD 解析不变）。
 - 不处理 `split_clip`/`merge_clips` 与循环 MIDI clip 的组合（v0.9.1 已列为规格缺口，v0.9.2 不变）；SMF 同 tick 导出顺序与窗口/循环处理不变；`session` 相对路径按 CWD（v0.8.0 FR-5）不变。
 - FR-10 的精确算术实现：`U`（`≤ 4.5e15`）、`q`、`whole = q × sampleRate`（`< 2^54`）、`2·r·sampleRate + D`（`< 2^62`）全部在 `uint64_t` 内，无 128 位、无饱和规则；实现只用 64 位整数（不依赖 GCC 专用扩展）；结果必须与精确有理数一致。
+
+---
+
+# 需求文档：Android 音频后端（v0.10.0）
+
+- 状态：已确认（2027-01-01 冻结；实现以此为准，变更需先改文档并说明原因）
+- 日期：2027-01-01
+- 设计依据：`docs/decisions/0011-android-audio-decisions.md`、`docs/data-models.md` 第 18 节。
+- 来源：`docs/roadmap.md` 第 4 节阶段 8「Android 音频后端」（Oboe/AAudio 后端、后台播放、生命周期适配；自动保存与崩溃恢复；CI 加 Android NDK 交叉编译）。本版本在 `daw-core` 仓库边界（不含 Android 应用壳、UI、Gradle/Kotlin、权限、生命周期代码）内做库级部分，范围收窄为：`platform` 的 AAudio 后端、`io` 的自动保存槽与字节入口、库级生命周期约定、Android NDK 交叉编译 preset。
+
+本节术语：自动保存槽（autosave slot，磁盘上一个独立的自动保存文件，内含代际号与一份完整 `daw.project` 文本）、代际号（generation，每次成功写入自增 1 的正整数）、AAudio 函数表（`AaudioApi`，把 AAudio C API 的函数指针抽成可注入的表，使设备实现能在非 Android 平台上用假实现测试）、生命周期约定（库对 Android 壳在音频焦点变化、设备热插拔、前后台切换时调用哪些接口的书面约定；壳不在本仓库）。
+
+## 目标
+
+在仓库边界内完成阶段 8 的库级部分：
+
+1. `platform` 提供 Android 的 AAudio 音频后端（API 26+、共享模式、float32 双声道、数据回调与错误回调；`running()` 在设备断连或错误后为 false；设备可以重新创建），并把 AAudio 调用抽象为可注入的函数表，使核心逻辑可在开发机（Windows/Linux）用假 AAudio 实现做单元测试；
+2. `io` 提供自动保存槽（`AutoSave::write`/`read`/`exists`/`remove`）与 `ProjectJson` 的字节数组读写入口（供 Android 存储访问框架 SAF 等在壳层以字节流读写工程），恢复入口只接受完整有效的工程文档，写入沿用 17.1 的原子写规则；
+3. CLI 增加 `autosave save` / `autosave recover` 两个黑盒入口，使自动保存与恢复能被独立黑盒验收套件验证；
+4. 写明库级生命周期约定（焦点丢失、设备断连、前后台切换时壳应调用什么；库不自动暂停/恢复）；
+5. 增加 `android-arm64` 交叉编译 preset（NDK Clang），交叉编译 `core`、`io`、`engine`、`platform` 四个静态库通过。
+
+不改 `daw.project` schema（仍 v5）、命令 JSON（仍 47 个 op）、查询 op（仍 10 个）、正常输入下的渲染/JSON/CLI 输出与既有测试断言（新增命令与新增 API 除外）。
+
+## 范围
+
+### 做（v0.10.0）
+
+- `platform`（FR-1）：新头文件 `platform/include/daw/platform/aaudio_device.hpp`（`AaudioApi` 函数表、AAudio 常量、`createAaudioAudioDevice(const AaudioApi&)`）；`platform/src/aaudio_device.cpp`（平台无关的 `AaudioDevice` 实现，使用函数表，所有平台编译）；`platform/src/audio_device_aaudio.cpp`（仅 `ANDROID` 编译：把真实 AAudio C API 包装为 `AaudioApi`，`createDefaultAudioDevice()` 返回 `createAaudioAudioDevice(realAaudioApi())`）；`platform/CMakeLists.txt` 的 `ANDROID` 分支（链接 `aaudio`）。
+- `io`（FR-2）：`io::AutoSave`（`io/include/daw/io/autosave.hpp`、`io/src/autosave.cpp`，加入 `daw_io`）：自动保存槽的写/读/存在/删除；`ProjectJson::toBytes` / `ProjectJson::fromBytes` 字节入口。
+- `cli`（FR-3）：`daw_cli autosave save <project.json> <slot>` 与 `daw_cli autosave recover <slot> <out.json>`；`printUsage` 增加两行。
+- `platform`/文档（FR-4）：库级生命周期约定写入 `docs/data-models.md` 18.5 与 `audio_device.hpp`/`aaudio_device.hpp` 注释；测试用假 AAudio 函数表验证错误回调后 `running()` 为 false、可重新创建新设备。
+- CMake（FR-5）：`CMakePresets.json` 增加 `android-arm64` configure/build preset；顶层 `CMakeLists.txt` 在 `ANDROID` 时跳过 `cli/` 与 `tests/`；`platform/CMakeLists.txt` 增加 `ANDROID` 分支。
+- 测试：新增 `tests/platform/aaudio_device_test.cpp`（假 AAudio 函数表 + `createAaudioAudioDevice`）、`tests/io/autosave_test.cpp`、`tests/io/project_json_test.cpp` 追加字节入口用例、`tests/cli_test.cpp` 追加 `autosave save/recover` 用例；独立黑盒验收套件追加 `autosave save`/`autosave recover` 检查（`tests/acceptance/acceptance_test.cpp`）。
+- 文档：`docs/data-models.md` 第 18 节、`docs/decisions/0011-android-audio-decisions.md`、`docs/backlog.md` 表 A-1..A-5、`docs/roadmap.md`、`CLAUDE.md`、`README.md` 同步。
+
+### 不做（v0.10.0 非目标）
+
+- 不引入 Oboe（新第三方依赖）或其他新依赖；`platform` 只用 NDK 自带的 `aaudio` C API（API 26 起）。
+- 不改 CI（`.github/workflows/ci.yml` 保持只跑 `ubuntu-latest` 的 `dev` preset；NDK 交叉编译由开发机 `android-arm64` preset 验证，是否加入 CI 另行立项）。
+- 不在本仓库创建 Android 应用壳、Gradle/Kotlin 工程、JNI 绑定、权限/前台服务、SAF 的 URI 解析；`AutoSave` 与字节入口只处理字节与本地文件路径。
+- 不实现真机播放验证、不安装 Android 模拟器（本机无模拟器/真机）；真机播放与前后台切换由未来的 Android 壳验收，本版本的退出标准只覆盖库级可验证部分（见下文「退出标准说明」）。
+- 不做发送/返回与总线、轨道分组、延迟补偿、插件宿主抽象（阶段 7 推迟项，另立后续版本）；不做阶段 6 推迟的流式磁盘读取、时间拉伸/变调；不做撤销历史的持久化（roadmap §2.1 已定只做自动保存槽与恢复入口，undo 历史仍只在内存）。
+- 不改 `PlaybackSession`/`Renderer`/`ClickTrack`/`core` 的现有行为与任何既有测试断言；`project_json`/`wav_writer`/CLI 原子写实现不改（`AutoSave` 按 17.1 规则自行实现，不重构为公共 helper）。
+- 不自动在后台停顿/恢复播放、不自动触发自动保存（由壳或 CLI 调用方决定时机；库只提供 API 与约定）。
+
+## 退出标准说明（范围界定）
+
+`docs/roadmap.md` 阶段 8 原退出标准为「真机播放；NDK 交叉编译通过；切后台/回前台状态正确；恢复后工程可继续编辑」。其中：
+
+- **NDK 交叉编译通过**：本版本直接用 `android-arm64` preset 在开发机验证（NDK 28.2.13676358）。
+- **恢复后工程可继续编辑**：由 `AutoSave` 单元测试（读取槽 → 构造 `Editor` → 继续 `executeBatch` → 序列化）与 CLI/验收套件 `autosave save`/`recover` 验证。
+- **真机播放、切后台/回前台状态正确**：本仓库不含 Android 壳，本机也没有模拟器或真机，**本版本不在本机验证**。库级可验证部分改为：假 AAudio 函数表上验证「错误回调/断连后 `running()` 变为 false、`stop()` 安全幂等、可用同一函数表重新创建新设备」；真机播放与前后台切换留待未来的 Android 壳验收。这是有意的范围界定（ADR-0011 决策 1），不是遗漏。
+
+## 功能需求
+
+### FR-1 Android AAudio 音频后端（`platform`）
+
+- 依据：`docs/data-models.md` 10.2（`AudioDevice` 抽象：`info`/`running`/`start`/`stop`、`AudioDeviceInfo`、`AudioRenderCallback`）、`docs/roadmap.md` 阶段 8、`docs/roadmap.md` §2.1；`docs/data-models.md` 18.1–18.2。
+- 新头文件 `platform/include/daw/platform/aaudio_device.hpp`（公开 API，所有平台可用）：
+  - 类型：`using AaudioBuilderHandle = void*; using AaudioStreamHandle = void*; using AaudioResult = std::int32_t; using AaudioDataCallbackResult = std::int32_t; using AaudioStreamState = std::int32_t;`
+  - 回调类型（与 AAudio 一致）：`using AaudioDataCallback = AaudioDataCallbackResult (*)(AaudioStreamHandle stream, void* userData, void* audioData, std::int32_t numFrames);`、`using AaudioErrorCallback = void (*)(AaudioStreamHandle stream, void* userData, AaudioResult error);`
+  - `struct AaudioApi`：函数指针表，字段覆盖 `createStreamBuilder`、`builderDelete`、`setDirection`、`setSharingMode`、`setFormat`、`setChannelCount`、`setSampleRate`、`setPerformanceMode`、`setDataCallback`、`setErrorCallback`、`openStream`、`streamClose`、`requestStart`、`requestStop`、`waitForStateChange`、`getState`、`getSampleRate`、`getChannelCount`、`getFormat`、`getBufferSizeInFrames`、`getFramesPerDataCallback`、`convertResultToText`（函数签名见 18.1；每个字段都是裸函数指针，可注入假实现）。
+  - 常量（与 NDK `<aaudio/AAudio.h>` 数值一致，见 18.1）：`kAaudioOk = 0`、`kAaudioErrorBase = -900`、方向 `kAaudioDirectionOutput = 0`、格式 `kAaudioFormatPcmFloat = 2`、共享模式 `kAaudioSharingModeShared = 1`、性能模式 `kAaudioPerformanceModeLowLatency = 12`、流状态 `kAaudioStateOpen = 2`、`kAaudioStateStarting = 3`、`kAaudioStateStarted = 4`、`kAaudioStateStopping = 9`、`kAaudioStateStopped = 10`、`kAaudioStateClosing = 11`、`kAaudioStateClosed = 12`、回调结果 `kAaudioCallbackContinue = 0`、`kAaudioCallbackStop = 1`、`kAaudioUnspecified = 0`。
+  - `std::unique_ptr<AudioDevice> createAaudioAudioDevice(const AaudioApi& api);`（工厂；在 API 表中任一必填函数指针为空时抛 `std::invalid_argument("aaudio: API function table is incomplete")`）。
+- `platform/src/aaudio_device.cpp`（所有平台编译，无 AAudio 头文件依赖）：`AaudioDevice final : public AudioDevice`，按 `docs/data-models.md` 18.2 的规则：
+  - **构造（工厂）**：`createStreamBuilder` → 设置 direction=OUTPUT、sharing=SHARED、format=PCM_FLOAT、channelCount=2、sampleRate=AAUDIO_UNSPECIFIED、performanceMode=LOW_LATENCY → `setDataCallback` 与 `setErrorCallback`（`userData` 指向设备对象；若 API 表提供）→ `openStream` → `builderDelete`（无论成败都要删 builder）→ 读 `getSampleRate`（必须 `> 0`）、`getChannelCount`（必须 `== 2`）、`getFormat`（必须 `== PCM_FLOAT`），不满足时关闭流并抛 `std::runtime_error("aaudio: device format is not float32 stereo")`；否则 `info = {sampleRate, 2, llround(0.02 × sampleRate)}`（启动前 `bufferFrames` 为 20 毫秒请求值，与 WASAPI 同口径）。任何 AAudio 调用失败抛 `std::runtime_error("aaudio: <operation> failed: <convertResultToText(result)>")`（`<operation>` ∈ `createStreamBuilder`/`openStream`/`requestStart`/`requestStop`；成功时 `convertResultToText` 可为空指针，则不追加文本，消息为 `aaudio: <operation> failed`）。
+  - **`start(callback, context)`**：`callback == nullptr` → `std::runtime_error("aaudio: callback must not be null")`；已 `start` 过（已启动或已停止）→ `std::runtime_error("aaudio: device can only be started once")`；`requestStart` 失败 → 抛 `aaudio: requestStart failed: ...`、`running()` 保持 false；成功后 `running()` 为 true，`info().bufferFrames` 更新为 `max(1, getBufferSizeInFrames(stream))`（实际缓冲帧数，此后不变）并记录为 `bufferFrames_`；`getBufferSizeInFrames <= 0` 时取 20 毫秒请求值。
+  - **数据回调**：若回调已禁用（`stop` 开始后）或错误已发生，向 `audioData` 填零（`numFrames × 2` 个 float）并返回 `kAaudioCallbackStop`，不调用宿主回调；否则按 `bufferFrames_` 分块依次调用宿主回调（每块 `1 <= chunk <= bufferFrames_`；`numFrames <= bufferFrames_` 时一次调用），返回 `kAaudioCallbackContinue`。数据回调线程上不分配、不加锁、不做 IO、不抛异常（红线 3）；只使用原子量与固定成员。
+  - **错误回调**：只记录错误码并把 `running` 置 false（`std::atomic`）；不调用任何 AAudio 控制函数（AAudio 文档禁止在错误回调里 `requestStop`/`close`/`waitForStateChange`）。
+  - **`running()`**：`start` 成功且未 `stop` 且未发生错误回调时为 true；`start` 之前、`stop` 之后、错误回调之后为 false。
+  - **`stop()`**：`noexcept`、幂等；未 `start` 过也可调用（关闭流）。顺序：置回调禁用（数据回调此后只补零并返回 STOP）→ `requestStop`（忽略失败）→ 轮询 `getState`/`waitForStateChange` 等状态成为 `STOPPED`/`CLOSED`（单次等待 100 ms、至多 50 次）→ 等待在飞回调计数归零（数据回调入口递增、出口递减原子计数；控制线程每 1 ms 让出直到为 0，至多 1 s）→ `streamClose` → 轮询等待状态 `CLOSED`（100 ms×10）→ `running` 置 false。`stop()` 返回后不再调用宿主回调（与 10.2 既有契约一致）。析构时若未 `stop` 则自动调用 `stop()`。
+  - **设备断连/重建**：错误回调后 `running()` 为 false；调用方（壳或 CLI）按 10.2/16.6/17.9 的既有方式停止会话并销毁设备，再次调用 `createDefaultAudioDevice()`（或 `createAaudioAudioDevice(api)`）得到新的设备实例；旧设备 `stop()`/析构安全（幂等）。
+- `platform/src/audio_device_aaudio.cpp`（仅 `ANDROID` 编译）：把 NDK `<aaudio/AAudio.h>` 的 C 函数包装为 `AaudioApi`（每个函数一个薄适配层；回调指针类型直接兼容），实现 `std::unique_ptr<AudioDevice> createDefaultAudioDevice() { return createAaudioAudioDevice(realAaudioApi()); }`；`realAaudioApi()` 中全部必填函数非空（编译期由 `aaudio` 库提供，API 26 起）。
+- `platform/CMakeLists.txt`：`if(ANDROID)` → 源码 `src/aaudio_device.cpp`、`src/audio_device_aaudio.cpp`，`target_link_libraries(daw_platform PRIVATE aaudio)`；`elseif(WIN32)` → 既有 WASAPI 分支 + `src/aaudio_device.cpp`；`else()` → 既有 `src/audio_device.cpp`（抛错桩）+ `src/aaudio_device.cpp`。`audio_device.cpp` 不在 `ANDROID` 编译。
+- 不改 `AudioDevice` 接口（10.2）与 `AudioDeviceInfo`/`AudioRenderCallback`；Windows WASAPI 行为不变；Linux 上 `createDefaultAudioDevice()` 仍抛 `std::runtime_error`。
+- 验收（新 `tests/platform/aaudio_device_test.cpp`，加入 `tests/CMakeLists.txt`；使用测试内假 AAudio 函数表 `tests/platform/fake_aaudio_api.hpp`）：
+  - 构造：假函数表记录 builder 调用：direction=OUTPUT、sharing=SHARED、format=PCM_FLOAT、channelCount=2、sampleRate=AAUDIO_UNSPECIFIED、performanceMode=LOW_LATENCY；`builderDelete` 被调用；`info()` 为 `{fakeSampleRate, 2, llround(0.02 × fakeSampleRate)}`；格式不是 float32 或声道数不是 2 → 工厂抛 `aaudio: device format is not float32 stereo` 且流被关闭；`createStreamBuilder`/`openStream` 返回错误 → 抛 `aaudio: <op> failed: <text>`（`convertResultToText` 返回固定文本的假实现）；API 表函数指针为空 → `std::invalid_argument("aaudio: API function table is incomplete")`。
+  - `start`：空回调抛 `aaudio: callback must not be null`；成功后 `running() == true`、`info().bufferFrames == getBufferSizeInFrames` 假值；再次 `start` 与 `stop` 后 `start` 抛 `aaudio: device can only be started once`；`requestStart` 失败 → 抛 `aaudio: requestStart failed: ...` 且 `running() == false`。
+  - 数据回调：假实现调用 `dataCallback(stream, userData, buffer, numFrames)`：`numFrames <= bufferFrames` 时宿主回调调用一次且收到相同指针/帧数；`numFrames = 1000, bufferFrames = 480` 时宿主回调依次收到 `480, 480, 40` 帧且写出的样本连续；结束后返回 `kAaudioCallbackContinue`。
+  - 错误回调：调用 `errorCallback(stream, userData, -899)`（`AAUDIO_ERROR_DISCONNECTED` 的数值）后 `running() == false`；此后数据回调返回 `kAaudioCallbackStop`、缓冲被填零、不调用宿主回调；`stop()` 幂等且不抛；用同一假函数表再次 `createAaudioAudioDevice` 得到新设备并可 `start`。
+  - `stop`：`stop()` 调用 `requestStop`、等待状态、`streamClose`（假实现记录顺序：`requestStop` 在 `streamClose` 之前）；`stop()` 前 `getState` 从 `STARTED` 变为 `STOPPED`、`streamClose` 后为 `CLOSED`；析构未 `stop` 时自动 `stop`；`stop()` 返回后宿主回调不再被调用（用原子计数断言）；在飞回调阻塞时另一线程 `stop()` 等待该回调退出后才返回（假实现的回调阻塞在条件变量上，测试释放后断言顺序）。
+  - 既有 `tests/platform/audio_device_test.cpp` 全部通过；非 Android 平台不包含 `<aaudio/AAudio.h>`（用 grep/编译验证）。
+
+### FR-2 `io::AutoSave` 自动保存槽与 `ProjectJson` 字节入口
+
+- 依据：`docs/roadmap.md` §2.1「进程可能随时被终止：文档状态应可序列化，并有自动保存/恢复入口…保存接口不假设只能用本地文件路径（预留流/字节串入口），供 Android 存储访问框架（SAF）使用」；`docs/data-models.md` 18.3–18.4。
+- `io/include/daw/io/autosave.hpp`（加入 `daw_io`，`io/src/autosave.cpp`）：
+  - `class AutoSaveError : public std::runtime_error`（消息以 `AutoSave: ` 开头）。
+  - `struct AutoSaveInfo { std::uint64_t generation = 0; std::int64_t savedAtEpochSeconds = 0; bool operator==(const AutoSaveInfo&) const = default; };`
+  - `struct AutoSaveLoad { AutoSaveInfo info; core::Project project; };`
+  - `class AutoSave { public: static constexpr int kVersion = 1; static AutoSaveInfo write(const std::filesystem::path& slotPath, const core::Project& project); static AutoSaveLoad read(const std::filesystem::path& slotPath); static bool exists(const std::filesystem::path& slotPath) noexcept; static void remove(const std::filesystem::path& slotPath) noexcept; };`
+- 槽文件格式（18.3，UTF-8 JSON，顶层键序固定 `format`、`version`、`generation`、`savedAtEpochSeconds`、`project`）：
+  `{"format": "daw.autosave", "version": 1, "generation": <正整数>, "savedAtEpochSeconds": <非负整数>, "project": "<ProjectJson::serialize(project) 的完整文本作为 JSON 字符串>"}`（实际排版用 `format` 风格的缩进 JSON；读取时不依赖空白）。
+- `write(slotPath, project)`：
+  - 先用 `ProjectJson::serialize(project)` 校验并序列化（非法工程抛既有 `ProjectJsonError`，此时不读写槽文件）；
+  - 代际号：若 `slotPath` 存在且可被 `read` 成功读取则 `generation = 旧 generation + 1`（旧代际号已为 `UINT64_MAX` 时抛 `AutoSaveError("AutoSave: generation overflow")`）；否则（不存在、目录、读失败/损坏）`generation = 1`（损坏的旧槽被覆盖）；
+  - `savedAtEpochSeconds` = `std::chrono::system_clock::now()` 自 epoch 起的秒数（向下取整；非负）；
+  - 写入沿用 `docs/data-models.md` 17.1 的原子写规则（本函数自行实现同一规则：写前目录检查、独占创建 `<目标文件名>.<N>.tmp`（N 1..32，Windows `_wfopen(..., L"wbx")`，其他平台 `fopen(..., "wbx")`）、写失败只删本次临时文件、`rename` 任何失败不 `remove(slotPath)`）：`AutoSave: output path is a directory: <path>` / `AutoSave: cannot open output file: <tempPath>` / `AutoSave: failed to write output file: <tempPath>` / `AutoSave: failed to replace output file: <path>`；
+  - 返回 `AutoSaveInfo{generation, savedAtEpochSeconds}`。
+- `read(slotPath)`：
+  - 目录检查与打开沿用 16.4/17.1 读侧规则：目录或打不开 → `AutoSaveError("AutoSave: cannot open file: <path>")`；
+  - 解析失败（非 JSON、结构/字段类型错）→ `AutoSaveError("AutoSave: <detail>")`，`<detail>` 沿用 `ProjectJson` 的错误措辞（`invalid JSON: ...`、`root must be an object`、`<key> is required`、`<key> must be a string`/`must be an integer` 等），字段用 `/` 路径写为 `AutoSave: project must be a string at /project` 形式；
+  - `format != "daw.autosave"` → `AutoSave: unsupported format`；`version != 1` → `AutoSave: unsupported version <n>`；`generation < 1`（或非整数）→ `AutoSave: generation must be at least 1 at /generation`；`savedAtEpochSeconds < 0` → `AutoSave: savedAtEpochSeconds must not be negative at /savedAtEpochSeconds`；`project` 文本经 `ProjectJson::read` 解析，失败 → `AutoSave: invalid project: <ProjectJsonError 的完整消息>`；
+  - 成功返回 `AutoSaveLoad{info, project}`。
+- `exists(slotPath)`：`std::filesystem::exists(slotPath, ec)`（不抛）；`remove(slotPath)`：`std::filesystem::remove(slotPath, ec)`（不抛，幂等）。
+- `ProjectJson` 字节入口（`io/include/daw/io/project_json.hpp`）：`static std::vector<std::uint8_t> toBytes(const core::Project& project);`（等价于 `serialize` 文本的字节数组，逐字节相同）；`static core::Project fromBytes(std::span<const std::uint8_t> bytes);`（按 `read` 的同一规则解析与报错；空字节数组与非法 UTF-8 等按既有 JSON 错误处理）。
+- 测试（新 `tests/io/autosave_test.cpp`；`tests/io/project_json_test.cpp` 追加）：
+  - `write` + `read` 往返：`project == loaded.project`、`info.generation == 1`、`savedAtEpochSeconds` 在 [`now-2`, `now+2`] 内；连续三次 `write` 同一槽 `generation` 为 1、2、3；槽文本顶层键序 `format`、`version`、`generation`、`savedAtEpochSeconds`、`project`；`project` 字段内容等于 `ProjectJson::serialize(project)`；
+  - 损坏槽：手写坏 JSON / `format` 错 / `version` 2 / `generation` 0 / 负数 `savedAtEpochSeconds` / `project` 非字符串 / `project` 内部是非法工程 → `read` 抛 `AutoSaveError`，消息逐条精确断言；随后 `write` 覆盖损坏槽得 `generation == 1`；
+  - 目录槽：`read(dir)` 抛 `AutoSave: cannot open file: <dir>`；`write(project, dir)` 抛 `AutoSave: output path is a directory: <dir>` 且目录保留、无临时文件；
+  - 原子写：目标旁预置 `<slot>.tmp` 与 `<slot>.1.tmp` 内容在成功写入后不变、无编号临时文件残留；父目录不存在 → `AutoSave: cannot open output file: <path>.32.tmp`；
+  - `remove` 幂等、`exists` 反映状态；非法工程 `write` 抛 `ProjectJsonError` 且不改槽文件；
+  - 恢复后继续编辑：`read` 得工程 → `Editor(project)` → `executeBatch` 成功 → `ProjectJson::serialize` 成功；
+  - `toBytes`/`fromBytes`：与 `serialize` 文本字节相同；`fromBytes(toBytes(p)) == p`；`fromBytes` 含非法 JSON、原始 NUL、空数组 → 与 `read` 相同错误消息；
+  - 既有 `tests/io/project_json_test.cpp` 断言不变并通过。
+
+### FR-3 CLI `autosave save` / `autosave recover` 与独立黑盒验收
+
+- 依据：`docs/data-models.md` 18.6；`docs/requirements.md` v0.10.0 FR-3。
+- `cli/cli_app.cpp`：新增命令 `autosave`，`argv[2]` 为子命令：
+  - `daw_cli autosave save <project.json> <slot>`（`argv` 个数必须恰好 5，否则退出码 2 + usage）：`loadProject`（含迁移提示）→ `AutoSave::write(slot, project)` → stdout 一行 `autosave: generation=<g>`（`<g>` 为 `AutoSaveInfo.generation`）；失败 `error: <message>`、退出码 1（含工程不存在/非法、槽为目录、槽不可写）。
+  - `daw_cli autosave recover <slot> <out.json>`（`argv` 个数必须恰好 5，否则退出码 2 + usage）：`AutoSave::read(slot)` → `ProjectJson::save(project, outPath)`（原子写与目录规则同 `edit`）→ stdout 一行 `recovered: generation=<g> tracks=<t> notes=<n> controlEvents=<e>`（`<g>` 为槽代际号，计数取 `core::summarizeProject`）；失败 `error: <message>`、退出码 1（槽不存在、目录、损坏、工程无效、输出为目录等），不写输出。
+  - `printUsage` 增加两行：`daw_cli autosave save <project.json> <slot>`、`daw_cli autosave recover <slot> <out.json>`；未知子命令（`argv[2]` 不是 `save`/`recover`）→ 与顶层未知命令一致：stderr 打印 `unknown command: <sub>` 与 usage，退出码 2（在 `run()` 的参数个数检查之前处理）。
+  - 既有命令与 `printUsage` 既有文本不变（仅追加两行；既有 `cli` 内对 `printUsage` 全文断言的测试若存在需按 FR-5 的「既有测试断言更新清单」处理——以实际代码为准，实现时核对）。
+- 独立黑盒验收套件 `tests/acceptance/acceptance_test.cpp` 追加 `testV010`（分组名 `"v0.10.0 android audio and autosave"`）：`autosave save <valid-project> <slot>` 退出码 0、stdout 恰为 `autosave: generation=1\n`、stderr 为空；对旧工程文本修改后再次 `autosave save` → `generation=2`；`autosave recover <slot> <out.json>` 退出码 0、stdout `recovered: generation=2 tracks=... notes=... controlEvents=...`（按夹具计数）、`out.json` 可 `show` 且文本等于当前工程；损坏槽（手写坏 JSON）`autosave recover` 退出码 1、stderr 以 `error: AutoSave: ` 开头、不写输出；槽不存在 `error: AutoSave: cannot open file: <slot>\n`；`autosave save` 槽为目录 → `error: AutoSave: output path is a directory: <dir>\n`；参数个数错（4 或 6 个）退出码 2；`autosave bogus a b` 退出码 2。
+- 测试（`tests/cli_test.cpp` 追加）：同上各路径，另含 `autosave save` 对非法工程 → `error: Project JSON: ...`（或校验消息）退出码 1、槽不创建；`autosave recover` 恢复后可 `show`、可 `edit`。
+
+### FR-4 库级生命周期约定
+
+- 依据：`docs/data-models.md` 18.5；`docs/roadmap.md` 阶段 8「后台播放、生命周期适配」；`docs/data-models.md` 10.2/16.6/17.9 的既有规则。
+- 约定内容（写入 `docs/data-models.md` 18.5，并在 `audio_device.hpp`、`aaudio_device.hpp` 注释引用）：
+  1. **设备错误/断连**（AAudio 错误回调，如 `AAUDIO_ERROR_DISCONNECTED`）：设备自身只把 `running()` 置 false，不停止/关闭流（AAudio 禁止在错误回调内控制流）；壳观察到 `running()` 为 false 后调用 `device->stop()`（幂等、安全）并销毁设备，再调用 `PlaybackSession::stop()`、销毁会话；恢复播放时重新 `createDefaultAudioDevice()` 得到新设备，重新构造 `PlaybackSession`（位置可先用 `locateFrame` 恢复）；库不自动重建。
+  2. **音频焦点丢失（transient）/电话打断**：AAudio 可能使流暂停/断开并触发错误回调；壳应调用 `device->stop()` 并销毁设备与会话，记录当前 `positionFrames()`；焦点恢复后重建设备与会话并 `locateFrame` 到记录位置再 `play()`。若库处于「焦点丢失但流仍 `running()`」的中间状态，壳应主动 `stop()`（库不依赖 `running()` 自动变 false）。
+  3. **前后台切换**：库不感知前后台、不自动暂停或恢复；后台继续播放由壳决定（Android 上需要壳启动前台服务并持有 `PARTIAL_WAKE_LOCK`）；壳切到后台时若选择暂停，按 (2) 的方式停止设备与会话；切回前台时按 (2) 恢复。
+  4. **进程被杀与恢复**：壳在每次成功编辑（`Editor::version()` 递增）后调用 `AutoSave::write(slot, editor.project())`（槽路径由壳选择，约定为 `<project>.autosave` 或壳自己的存储位置；SAF 场景由壳用 `ProjectJson::toBytes`/`fromBytes` 与自己的字节存储）；下次启动时若槽存在且 `AutoSave::read` 成功，壳向用户提供恢复；恢复后以槽内工程构造 `Editor` 继续编辑，`AutoSave::remove(slot)` 清除已恢复的槽。
+  5. 以上均为壳必须遵守的调用约定（壳不在本仓库）；库侧保证：`stop()` 幂等、错误回调后 `stop()`/析构安全、`createDefaultAudioDevice()` 可重复调用得到独立设备实例。
+- 验收：假 AAudio 函数表测试覆盖 (1)（错误回调后 `running()` false、`stop()` 安全、同一函数表重新创建并 `start` 新设备——见 FR-1 验收）；`AutoSave` 测试覆盖 (4)（见 FR-2 验收）；约定文本写入 18.5 并由评审检查完整性。
+
+### FR-5 Android NDK 交叉编译 preset
+
+- 依据：`docs/roadmap.md` 第 34 行「阶段 8 起 CI 需要 Android NDK（Clang）交叉编译验证」、`docs/data-models.md` 18.7。
+- `CMakePresets.json`（version 6）增加 configure preset `android-arm64`：`generator: "Ninja"`，`binaryDir: "${sourceDir}/build/android-arm64"`，`cacheVariables`：`"CMAKE_TOOLCHAIN_FILE": "$env{ANDROID_HOME}/ndk/28.2.13676358/build/cmake/android.toolchain.cmake"`、`"ANDROID_ABI": "arm64-v8a"`、`"ANDROID_PLATFORM": "android-26"`、`"ANDROID_STL": "c++_static"`、`"CMAKE_BUILD_TYPE": "Debug"`；build preset `android-arm64`（`configurePreset: "android-arm64"`）。依赖环境变量 `ANDROID_HOME`（本机为 `D:\dev\android-sdk`，CLAUDE.md 记录）。
+- 顶层 `CMakeLists.txt`：`if(NOT ANDROID)` 才 `add_subdirectory(cli)` 与 `add_subdirectory(tests)`；`core`/`io`/`engine`/`platform` 始终加入。`MINGW` 静态链接选项不变。
+- `platform/CMakeLists.txt` 的 `ANDROID` 分支见 FR-1。
+- 不改 `.github/workflows/ci.yml`（CI 仍只跑 `ubuntu-latest` `dev` preset）。
+- 验收：在设置了 `ANDROID_HOME` 的开发机上 `cmake --preset android-arm64 && cmake --build --preset android-arm64` 成功，产出 `build/android-arm64/lib/libdaw_core.a`、`libdaw_io.a`、`libdaw_engine.a`、`libdaw_platform.a`（`daw_platform` 含 `aaudio_device.cpp` 与 `audio_device_aaudio.cpp`、链接 `aaudio`）；`-Wall -Wextra -Wpedantic -Werror`（由 `daw_set_warnings` 施加）在 NDK Clang 下无警告；`cmake --preset dev && cmake --build --preset dev && ctest --preset dev` 在开发机上仍全绿（Windows MinGW）；`cli`/`tests` 不在 Android 构建中。
+
+## 非功能需求
+
+- NFR-1 实时线程纪律：AAudio 数据回调路径（`AaudioDevice` 的数据回调与宿主回调）不分配、不加锁、不做 IO、不抛异常；只使用原子量、固定成员与栈上局部变量（红线 3）。
+- NFR-2 跨平台：Windows MinGW、Linux（CI）、Android NDK `arm64-v8a`（API 26）均可编译；`platform/src/aaudio_device.cpp` 与 `io/src/autosave.cpp` 无平台专有头文件（`_wfopen` 分支同 17.1）。
+- NFR-3 测试：FR-1 用假 AAudio 函数表单测；FR-2 单元测试；FR-3 CLI 测试 + 独立黑盒验收套件新增 `testV010`；FR-5 由 `android-arm64` preset 构建验证（记录在 PR）；既有全部测试与验收断言不变并通过。
+- NFR-4 依赖：不新增第三方依赖；`platform` 仅增加 NDK 自带 `aaudio` 库链接（Android 构建时）。
+- NFR-5 性能：AAudio 数据回调只做一次宿主回调（或按 `bufferFrames_` 分块的少量调用），无额外缓冲拷贝（宿主回调直接写入 AAudio 提供的 `audioData` 缓冲，分块时传偏移指针）。
+- NFR-6 错误处理：AAudio 失败抛 `std::runtime_error`（`aaudio: ` 前缀）；`AutoSave` 失败抛 `AutoSaveError`（`AutoSave: ` 前缀）或既有 `ProjectJsonError`；`stop()`/`exists`/`remove` 不抛；任何失败不留下本次临时文件、不破坏既有槽文件。
+
+## 约束与假设
+
+- 本版本只做阶段 8 的库级部分；Android 壳、真机播放、前后台切换验证不在本仓库、本机不可验证（本机无模拟器/真机），退出标准按上文「退出标准说明」界定（ADR-0011 决策 1）。
+- `daw.project` 仍为 schema v5；命令 JSON 仍 47 个 op；查询 op 仍 10 个；新增 CLI 命令 `autosave save|recover` 不进入命令 JSON。
+- 既有断言更新清单：如 `tests/cli_test.cpp` 有对 `printUsage` 全文的断言，需追加两行（实现时核对并列入 PR 描述）；其余既有断言不改。
+- `AaudioApi` 的常量数值以 NDK 28.2.13676358 的 `<aaudio/AAudio.h>` 为准（18.1 列出），实现与测试共用同一组常量；`platform/src/audio_device_aaudio.cpp` 的适配层用 `static_assert` 固定这些数值与 AAudio 枚举一致（Android 编译时检查）。
+- `AutoSave` 的时间戳用系统时钟（测试只做范围断言）；不注入时钟。
+- `AutoSave` 与字节入口不依赖 `core` 以外的模块；`platform` 的 `aaudio_device.cpp` 只依赖标准库与 `audio_device.hpp`（红线 9 不变）。

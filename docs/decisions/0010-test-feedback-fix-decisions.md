@@ -27,16 +27,16 @@
 
 - 三处入口：`ProjectJson::save`、`WavWriter::save`、CLI `writeBytesAtomically`。每处：
   1. 创建临时文件前 `is_directory(path, ec)` → 既有 `output path is a directory: <path>` 消息（`WavWriter::save` 从「`rename` 失败后检查」改为「创建前检查」）；
-  2. 临时路径 `<目标文件名>.<N>.tmp`（与目标同目录），`N` 从 1 递增到 32，`std::fopen(tempPath, "wbx")` 独占创建（已存在则失败、不截断）；32 次失败报既有 `cannot open output file: <tempPath>`；
+  2. 临时路径 `tempPath = path.parent_path() / (path.filename() + "." + N + ".tmp")`（`std::filesystem::path` 拼接，不经窄字符串转换），`N` 从 1 递增到 32；独占打开在 Windows 用 `_wfopen(tempPath.c_str(), L"wbx")`（宽字符路径，非 ASCII 目标安全）、其他平台用 `std::fopen(tempPath.c_str(), "wbx")`（C11 独占创建模式，已存在则失败、不截断）；32 次失败报既有 `cannot open output file: <tempPath>`；
   3. 写失败只删本次创建的文件，报既有 `failed to write output file: <tempPath>`；
   4. 替换直接 `std::filesystem::rename(tempPath, path, ec)`（Windows `MOVEFILE_REPLACE_EXISTING` 与 POSIX 都直接替换已存在的普通文件）；失败时若目标已变成目录 → 清理临时文件报 `output path is a directory: <path>`，否则清理临时文件报既有 `failed to replace output file: <path>`，**不**先 `remove(path)`（旧目标保留）。
-- 理由：`fopen("wbx")` 是 C11/C++ 标准的独占创建（`O_CREAT|O_EXCL` 语义），不引入新依赖；`<目标文件名>.<N>.tmp` 确定性、可测试（不依赖随机数），预置的 `<目标>.tmp` 与 `<目标>.1.tmp` 等都被跳过；并发写同一目标时先到者得 `N = 1`、后到者试 `N = 2`；保留既有 `.tmp` 后缀便于排查。不先删旧目标的依据：v0.9.1 实测 MinGW `std::filesystem::rename` 直接覆盖已存在普通文件成功，旧代码的 `remove(path)` 重试只在非 Windows 语义下才需要，却会在第二次 `rename` 失败时丢失旧目标。
+- 理由：`"wbx"` 是 C11 的独占创建模式（`O_CREAT|O_EXCL` 语义；MinGW UCRT 支持），Windows 上必须走 `_wfopen` 宽字符路径，否则非 ASCII 目标路径按 ANSI 代码页解析会打开失败（既有夹具 `testdata/midi/鸟之诗.mid` 的输出路径就是非 ASCII）；不引入新依赖；`<目标文件名>.<N>.tmp` 确定性、可测试（不依赖随机数），预置的 `<目标>.tmp` 与 `<目标>.1.tmp` 等都被跳过；并发写同一目标时先到者得 `N = 1`、后到者试 `N = 2`；保留既有 `.tmp` 后缀便于排查。不先删旧目标的依据：v0.9.1 实测 MinGW `std::filesystem::rename` 直接覆盖已存在普通文件成功，旧代码的 `remove(path)` 重试只在非 Windows 语义下才需要，却会在第二次 `rename` 失败时丢失旧目标。
 - 被否方案：三处抽公共 helper（改动跨 `io` 与 `cli`、需要新内部头文件；v0.9.1 16.4 已决定不抽，本版沿用「行为一致、实现独立」）；随机后缀（引入随机数源依赖、测试不可确定）；保留 `remove(path)` 重试（违背「失败保留旧目标」）。
 
 ## 决策 3：跨目录另存重算 `audioSources[].path`；`runSession` 公开签名不变
 
-- `edit <in> <commands> <out>` 与 `session save <out>` 在写盘前把相对 `audioSources[].path` 从旧基准（输入工程父目录 / 会话原始工程父目录；直接调用 `runSession` 为空则按 CWD）重算为相对新输出父目录的路径：`rel = (oldBase / stored).lexically_normal().lexically_relative(newBase)`，用 `/` 分隔的 UTF-8 文本写回；绝对路径不变；新旧基准相同（绝对化后比较）不改；`rel` 为空或 `"."` 保留原字符串。
-- `runSession` 公开签名（v0.5.0 冻结）保持不变：`run()` 把原工程路径放进内部会话上下文，公开 `runSession` 重载保持原签名（无路径 → CWD 旧基准）；测试可通过 `run()` 或内部重载覆盖。
+- `edit <in> <commands> <out>` 与 `session save <out>` 在写盘前把相对 `audioSources[].path` 从旧基准（输入工程父目录 / 会话 `session <project.json>` 的工程父目录）重算为相对新输出父目录的路径：两边基准先 `std::filesystem::absolute(...).lexically_normal()` 比较，相同则不改；否则 `rel = (oldAbs / stored).lexically_normal().lexically_relative(newAbs)`，`rel` 为空时退化为 `abs.generic_string()`，用 `/` 分隔的 UTF-8 文本写回；绝对路径不变；`rel` 为空或 `"."` 保留原字符串；直接调用公开 `runSession`（无工程路径）时跳过重算。
+- `runSession` 公开签名（v0.5.0 冻结）保持不变：`run()` 把原工程路径放进内部会话上下文，公开 `runSession` 重载保持原签名（无路径 → 跳过重算，v0.8.0 FR-5 的会话相对路径按 CWD 解析不变）；测试可通过 `run()` 或内部重载覆盖。
 - 保存失败不改变内存工程：重算作用于局部副本或先校验再提交；`session` 中 `save` 成功后内存工程使用新路径（后续再 `save` 以新基准为旧基准）。
 - 理由：14.3 的基准定义本身不变，缺的是「基准变化时如何保持引用同一源」；重算使 `edit`/`session save` 的落盘结果与在目标目录里直接编辑一致，且不改变 `render`/`play` 的解析规则（与 v0.9.1 已判为设计的 P1-8a `session` 相对路径按 CWD 不冲突——另存只改落盘文件里的 `path` 字符串）。
 - 被否方案：`ProjectJson::save` 增加 `oldBase` 参数并重算（改 `io` API 与既有调用者，且 `save` 是纯序列化写出、不应依赖基准目录）；另存时拒绝跨目录（破坏现有工作流）；用 `weakly_canonical` 真实文件系统解析（需要文件存在、可抛 IO 错误，且与原路径字符串可能不相等）。
@@ -77,7 +77,7 @@
 ## 决策 9：其余四项（session 设备退出、`TempoMap` 精确累计、旁路 `reset`、SMF 数据字节校验）
 
 - `session`：每条非空命令前若 `active && !device->running()` → `stopPlayback()`（`device->stop()`、销毁会话与设备、`active = false`），不输出 `stopped`、保留 `SessionPlaybackConfig`（loop/metronome），该行按 `inactive` 处理；`PlaybackSession` 不新增 API、`startPlayback` 启动顺序不变（11.5/17.9）。
-- `TempoMap`：内部以整数「微秒·tick」精确累计（从 tick 0 起），`secondsForTick` 返回精确有理数的 `double` 投影，`framesForTick` 对精确有理数做 `llround` 半离零（`floor((2N + D) / (2D))` 整数运算），`framesPerTick`/`tickForSeconds` 契约不变；等价分段（插入同速事件）结果对所有 tick 完全一致（9.5/17.10）。实现不使用 GCC 专用扩展（128 位整数若用则用标准 C++ 等价实现，保证 Clang/NDK 可编译）。
+- `TempoMap`：内部以 64 位整数「微秒·tick」精确累计（`U ≤ kMaxTick × 0xFFFFFF ≈ 4.5e15 < 2^52`；`tick > kMaxTick` 夹取到 `kMaxTick`），`U = q·D + r` 商余后 `framesForTick = q·sampleRate + (2·r·sampleRate + D) / (2·D)`（各中间量：`q × sampleRate < 2^54`、`2·r·sampleRate + D < 2^62`，全部 64 位安全，无 128 位、无饱和、不依赖 GCC 专用扩展），`secondsForTick` 为该精确值的 `double` 投影（误差 ≤ 1 ULP），`framesPerTick`/`tickForSeconds` 契约不变；等价分段（插入同速事件）结果对所有 tick 完全一致（9.5/17.10）。
 - 旁路效果：`EffectProcessor::reset()` 在 `bypassed_ == true` 时直接返回（状态恒为初值，15.3 旁路不更新状态），`Renderer::locate` 其余复位不变；不做「有效长度」等其他优化（15.3/17.11）。
 - SMF 数据字节：通道消息 `data1`/`data2` 读到 `>= 0x80` 抛 `SmfParseError("SMF: data byte out of range: 0xNN")`（两位小写十六进制），显式与 running status 共用；元事件/SysEx/系统消息/VLQ 不检查（1.3/1.4/17.12）。
 - 理由：分别是 10.2/11.5 缺失、v0.2.0 FR-6 精确要求、15.3 旁路语义与实时预算、1.4 数据字节范围的直接补全；均为最小改动、不改模型与正常输出。

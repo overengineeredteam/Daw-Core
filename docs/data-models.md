@@ -2353,7 +2353,7 @@ issue #111 各条的逐条结论见 `docs/requirements.md` v0.9.1 节「对 issu
 | 15.2/15.3 `eq` 频段频率 | 静态参数表范围（`lowFreqHz` 20..2000、`midFreqHz` 100..10000、`highFreqHz` 1000..16000），未与采样率关联 | `EffectProcessor::prepare` 对 `eq` 的每个非恒等频段要求 `freqHz < sampleRate/2`，否则抛 `std::invalid_argument(prefix + "effect '<id>' parameter '<name>' is out of range for sampleRate")`（按 low → mid → high 首个违规项）；恒等段不检查（17.7） |
 | 8.6 导入片段 `lengthTicks` | 「内容跨度（最大结束 tick − `startTick`，零跨度时为 0，截断到 `0x0FFFFFFF - startTick`）」 | 内容跨度中每个控制事件占 `[tick, tick+1)`：`lengthTicks = min(max(音符结束跨度, 最后控制事件相对 tick + 1), kMaxTick - startTick)`；v1 迁移（8.5）同公式（17.8） |
 | 11.5 `session` 的 `active` 与 `play` | 「`active` 是会话层标记……`active` 且未 `finished` → `error: already playing`」 | 补：每次处理会话命令前若 `active` 且 `device->running()` 为 false，先清理为 `inactive`（不输出 `stopped`、保留 loop/metronome 配置），该行命令按 `inactive` 处理（17.9） |
-| 9.5 tick → sample（`TempoMap`） | 「`TempoMap` 内部累计秒用 `long double`……`framesForTick` 内部用 `long double` 精确秒数 `llround`」 | 改为精确整数/有理数累计后做 `llround` 半离零；等价分段（相邻同速事件）对所有 tick 结果完全一致（17.10）；`secondsForTick` 是精确值的 `double` 投影；`framesPerTick` 不变（17.10） |
+| 9.5 tick → sample（`TempoMap`） | 「`TempoMap` 内部累计秒用 `long double`……`framesForTick` 内部用 `long double` 精确秒数 `llround`」 | 改为 64 位精确整数累计（微秒·tick 单位）后做整数 `llround` 半离零；`tick > kMaxTick` 夹取到 `kMaxTick`；等价分段（相邻同速事件）对所有 tick 结果完全一致（17.10）；`secondsForTick` 是精确值的 `double` 投影；`framesPerTick` 不变（17.10） |
 | 15.3 效果 `reset`/`locate` | 「`locate(frame)` 把所有效果状态复位到初值」 | 补：`enabled == false`（旁路）的效果状态恒为初值，`EffectProcessor::reset()` 对旁路直接返回；`locate` 对旁路效果不写缓冲（17.11） |
 | 1.3/1.4 SMF 通道消息数据字节 | 「`data1`/`data2` 0..127」（只描述范围，未规定解析时校验） | `SmfReader` 读数据字节时 `>= 0x80` 抛 `SmfParseError("SMF: data byte out of range: 0xNN")`（两位小写十六进制）；显式状态与 running status 共用；元事件/SysEx/系统消息/VLQ 不套用（17.12） |
 | v0.1.0 FR-6 往返保证 | 「JSON → MIDI → JSON：对满足约束的 `Project`，得到的 `Project` 逐字段相等」 | 写明约束：同一轨道同一通道同一音高不得嵌套/重叠（SMF 普通 NoteOff 不带音符实例 ID）；超出该约束时不做无损保证（17.13） |
@@ -2388,10 +2388,10 @@ issue #111 各条的逐条结论见 `docs/requirements.md` v0.9.1 节「对 issu
 
 ### 17.4 `Editor` 历史栈分配失败时状态不变（`editor.hpp` 事务语义）
 
-- `executeBatch`：命令在局部 `Project result = project_` 上执行（失败即丢弃、`project_` 不变，既有行为）；成功后若 `undoLimit_ > 0` 先把事务前的 `snapshot` 写入 undo 栈（`std::deque::push_back` 可能抛 `std::bad_alloc`）；入栈成功后清空 `redo_`（`clear()` 不抛）、提交 `project_ = std::move(result)`、`++version_`、按 `undoLimit_` 裁剪 undo 栈（`pop_front` 不抛）。若入栈抛出，`project_`、`version_`、`undo_`、`redo_` 与调用前完全相同。
-- `undo`：先完成 `redo_` 的存储（`redo_.push_back` 可能抛），再把栈顶切到 `project_` 并 `pop_back`、`++version_`；`push_back` 抛 `std::bad_alloc` 时 `project_`、`version_`、两栈不变。实现上必须保证 `project_` 在抛错时仍是原值（可用局部副本或先以移动备份、失败时移回）。
-- `redo`：先完成 `pushUndo`（可能抛），再弹 `redo_` 与切 `project_`、`++version_`；抛错时状态不变。
-- 成功路径的语义（版本 +1、栈内容、`nextId = max` 规则、redo 清空时机）不变。
+- `executeBatch`：命令在局部 `Project result = project_` 上执行（执行失败丢弃 `result`，`project_` 不变，既有行为）；成功后若 `undoLimit_ > 0`，先把事务前的 `project_` 拷贝入 `undo_`（`undo_.push_back(project_)`，可能抛 `std::bad_alloc`；抛错时 `project_`、`version_`、两栈均未改）；入栈成功后提交：`project_ = std::move(result)`、`++version_`、`redo_.clear()`（无论 `undoLimit_` 是否为 0，成功事务都清空 `redo_`，v0.2.0 FR-2）、按 `undoLimit_` 裁剪 `undo_`（`pop_front` 不抛）；提交段全部不抛。
+- `undo`：`undo_` 为空返回 false；先把当前 `project_` 拷贝入 `redo_`（`redo_.push_back(project_)`，可能抛 `std::bad_alloc`；抛错时 `project_`、`version_`、两栈均未改）；入栈成功后提交：先算 `nextId = std::max(project_.nextId, redo_.back().nextId)`，再 `project_ = std::move(undo_.back())`、`undo_.pop_back()`、`project_.nextId = nextId`、`++version_`（全部不抛）。
+- `redo`：`redo_` 为空返回 false；读旧 `nextId = std::max(project_.nextId, redo_.back().nextId)`；若 `undoLimit_ > 0` 先把当前 `project_` 拷贝入 `undo_`（可能抛；`undoLimit_ == 0` 时不入栈、不分配）；入栈成功后提交：`project_ = std::move(redo_.back())`、`redo_.pop_back()`、`project_.nextId = nextId`、`++version_`（全部不抛）。
+- 成功路径的语义（版本 +1、栈内容、`nextId = max` 规则、redo 清空时机、`undoLimit_ == 0` 时成功事务仍清空 `redo_`）不变。
 
 ### 17.5 `nextId` 上限与 `allocateId`（8.3/8.4 修订）
 
@@ -2425,14 +2425,14 @@ issue #111 各条的逐条结论见 `docs/requirements.md` v0.9.1 节「对 issu
 
 ### 17.10 `TempoMap` 精确累计（9.5 修订）
 
-- 9.5 的 `secondsForTick`/`framesForTick` 定义改为精确值：
-  - 对 `tick`（先按既有规则把 `< 0` 夹到 0），设它落在段 `s`（起始 tick `s.tick`、速度 `s.us` 微秒/四分音符）；从 tick 0 到该点的总「微秒·tick 单位」为 `U = Σ_{i<s} (next(i).tick − i.tick) × i.us + (tick − s.tick) × s.us`（精确整数，无浮点误差）；
-  - `seconds = U / (ppq × 1e6)`（精确有理数）；`secondsForTick` 返回该精确值的最近 `double`；
-  - `framesForTick(tick, sampleRate) = llround_half_away( (U × sampleRate) / (ppq × 1e6) )`：对精确有理数 `N/D`（`N = U × sampleRate`、`D = ppq × 1e6`，均正整数）取 `floor((2N + D) / (2D))`（正数半离零；整数运算无浮点误差）；`sampleRate <= 0` 仍抛 `std::invalid_argument`；
-  - `framesPerTick(tick, sampleRate)` 不变（该段 `sampleRate × us / (ppq × 1e6)` 的 `double`）；
-  - `tickForSeconds` 契约不变（负/NaN → 0；有限正数按段线性外推；`llround` 半离零）。
-- **等价分段不变性**：在任意 tick 插入一个 `microsecondsPerQuarter` 与所在段相同的事件不改变任何 `tick` 的 `secondsForTick`/`framesForTick`/`framesPerTick` 结果（`U` 对同一 `tick` 的精确值相同）。
-- 8.5/8.6 的「ID/顺序」与 `TempoMap` 构造校验不变（首项 tick 0、严格升序、`us` 范围）。
+- 9.5 的 `secondsForTick`/`framesForTick` 定义改为精确整数计算（只用 64 位整数，不依赖 GCC 专用扩展）：
+  - `tick` 夹取：`< 0` → 0（既有规则），`> kMaxTick` → `kMaxTick`（新增，保证 `U` 不溢出）；
+  - 段 `s`（起始 tick `s.tick`、速度 `s.us` 微秒/四分音符）：`U(tick) = startU[s] + (tick − s.tick) × s.us`，`startU[s] = Σ_{i<s} (next(i).tick − i.tick) × i.us` 在构造函数里对事件数组逐段累加；`U ≤ kMaxTick × 0xFFFFFF ≈ 4.50e15 < 2^52`；
+  - 精确秒数 `= U / D`，`D = ppq × 1e6 = 960 000 000`；`secondsForTick` 返回该精确值的正确舍入 `double`（误差 ≤ 1 ULP）；
+  - `framesForTick(tick, sampleRate) = llround_half_away(U × sampleRate / D)`，只用 64 位整数：`U = q·D + r`（`q = U / D ≤ 4.7e6`，`r = U % D < D < 2^30`）；`whole = q × sampleRate`（`≤ 4.7e6 × (2^31−1) ≈ 1.0e16 < 2^54`）；`round = (2·r·sampleRate + D) / (2·D)` 的整数除法（分子 `< 2^62`；`D` 为偶数，与 `llround` 半离零等价，恰半帧向上）；返回 `whole + round`（`< 2^55`，不溢出）；`sampleRate <= 0` 仍抛 `std::invalid_argument`；
+  - `framesPerTick(tick, sampleRate)` 不变（该段 `sampleRate × us / (ppq × 1e6)` 的 `double`）；`tickForSeconds` 契约不变（负/NaN → 0；有限正数按段线性外推；`llround` 半离零）。
+- **等价分段不变性**：在任意 tick 插入一个 `microsecondsPerQuarter` 与所在段相同的事件不改变任何 `tick` 的 `U`，因此 `secondsForTick`/`framesForTick`/`framesPerTick` 结果完全相同。
+- `TempoMap` 构造校验不变（首项 tick 0、严格升序、`us` 范围）。
 
 ### 17.11 旁路效果不参与 `locate` 的重置（15.3 修订）
 

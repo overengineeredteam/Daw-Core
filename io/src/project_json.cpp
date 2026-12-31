@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -857,6 +858,11 @@ std::string ProjectJson::serialize(const core::Project& project) {
     return formatProject(project);
 }
 
+std::vector<std::uint8_t> ProjectJson::toBytes(const core::Project& project) {
+    const std::string text = serialize(project);
+    return std::vector<std::uint8_t>(text.begin(), text.end());
+}
+
 LoadResult ProjectJson::read(std::string_view json) {
     // nlohmann treats a raw 0x00 as end of input; RFC 8259 forbids unescaped control
     // characters, so reject any raw NUL before the parser runs (docs/data-models.md 17.6).
@@ -909,6 +915,14 @@ LoadResult ProjectJson::read(std::string_view json) {
 
 core::Project ProjectJson::deserialize(std::string_view json) {
     return read(json).project;
+}
+
+core::Project ProjectJson::fromBytes(std::span<const std::uint8_t> bytes) {
+    // One view path into read() so validation, raw-NUL and error messages stay identical.
+    const std::string_view view = bytes.empty()
+        ? std::string_view{}
+        : std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    return read(view).project;
 }
 
 void ProjectJson::save(const core::Project& project, const std::filesystem::path& path) {

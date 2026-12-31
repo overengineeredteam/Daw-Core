@@ -2,6 +2,7 @@
 #include "smf_builder.hpp"
 
 #include "daw/io/midi_importer.hpp"
+#include "daw/io/project_json.hpp"
 #include "daw/io/smf_reader.hpp"
 
 #include <cstdint>
@@ -599,4 +600,139 @@ TEST_CASE(exporterSkipsAudioClipsAndCountsThem) {
     const SmfFile audioSmf = SmfReader::parse(audioBytes);
     CHECK(audioSmf.tracks.size() == 1U);
     for (const auto& track : audioSmf.tracks) CHECK(track.channelEvents.empty());
+}
+
+namespace {
+
+// Single-track SMF with the given raw FF 03 track name bytes and one note.
+Bytes namedNoteTrack(const Bytes& nameBytes) {
+    Bytes events;
+    addMeta(events, 0, 0x03, nameBytes);
+    addEvent(events, 0, channelMessage(0x90, 60, 100));
+    addEvent(events, 480, channelMessage(0x80, 60, 0));
+    addMeta(events, 0, 0x2F, {});
+    return events;
+}
+
+}  // namespace
+
+TEST_CASE(importerKeepsValidUtf8TrackNames) {
+    // 3-byte U+97F3 U+8272, 2-byte U+00E9, 3-byte U+20AC, 4-byte U+1F600,
+    // boundary code points U+0080 and U+10FFFF, plain ASCII, ASCII mixed with UTF-8.
+    const Bytes names[] = {
+        bytes({0xE9, 0x9F, 0xB3, 0xE8, 0x89, 0xB2}),
+        bytes({0xC3, 0xA9}),
+        bytes({0xE2, 0x82, 0xAC}),
+        bytes({0xF0, 0x9F, 0x98, 0x80}),
+        bytes({0xC2, 0x80}),
+        bytes({0xF4, 0x8F, 0xBF, 0xBF}),
+        ascii("Piano"),
+        bytes({0x41, 0xC3, 0xA9, 0x42}),
+    };
+    const std::string expected[] = {
+        std::string("\xE9\x9F\xB3\xE8\x89\xB2", 6),
+        std::string("\xC3\xA9", 2),
+        std::string("\xE2\x82\xAC", 3),
+        std::string("\xF0\x9F\x98\x80", 4),
+        std::string("\xC2\x80", 2),
+        std::string("\xF4\x8F\xBF\xBF", 4),
+        "Piano",
+        std::string("A\xC3\xA9" "B", 4),
+    };
+    for (std::size_t i = 0; i < 8; ++i) {
+        const ImportResult result = importBytes(smf(0, 480, {namedNoteTrack(names[i])}));
+        CHECK(result.project.tracks.size() == 1U);
+        CHECK(result.project.tracks[0].name == expected[i]);
+        CHECK(result.report.warnings.empty());
+        CHECK(ProjectJson::read(ProjectJson::serialize(result.project)).project == result.project);
+    }
+}
+
+TEST_CASE(importerReplacesNonUtf8TrackNamesWithDefaultAndWarning) {
+    struct Case {
+        const char* label;
+        Bytes nameBytes;
+    };
+    const Case cases[] = {
+        {"GBK", bytes({0xD2, 0xF4, 0xC9, 0xAB})},
+        {"Shift-JIS", bytes({0x82, 0xA0, 0x82, 0xA2})},
+        {"truncated 3-byte", bytes({0xE9, 0x9F})},
+        {"truncated 2-byte", bytes({0xC2})},
+        {"lone continuation", bytes({0x80})},
+        {"lone continuation after ASCII", bytes({0x41, 0x80})},
+        {"overlong 2-byte", bytes({0xC0, 0xAF})},
+        {"overlong 3-byte", bytes({0xE0, 0x80, 0xAF})},
+        {"overlong 4-byte", bytes({0xF0, 0x80, 0x80, 0xAF})},
+        {"surrogate U+D800", bytes({0xED, 0xA0, 0x80})},
+        {"above U+10FFFF", bytes({0xF4, 0x90, 0x80, 0x80})},
+        {"5-byte lead", bytes({0xF8, 0x88, 0x80, 0x80, 0x80})},
+        {"0xFF byte", bytes({0xFF})},
+        {"0xFE byte", bytes({0xC3, 0xFE})},
+    };
+    for (const Case& testCase : cases) {
+        const ImportResult result = importBytes(smf(0, 480, {namedNoteTrack(testCase.nameBytes)}));
+        CHECK(result.project.tracks.size() == 1U);
+        CHECK(result.project.tracks[0].name == "Track 1");
+        CHECK(result.report.warnings.size() == 1U);
+        CHECK(result.report.warnings[0] ==
+              std::string("SMF track 1: non-UTF-8 track name replaced with \"Track 1\""));
+        // The serialized project is valid UTF-8 JSON and round-trips through ProjectJson.
+        const std::string text = ProjectJson::serialize(result.project);
+        CHECK(text.find("\"name\": \"Track 1\"") != std::string::npos);
+        const LoadResult loaded = ProjectJson::read(text);
+        CHECK(loaded.project == result.project);
+        CHECK(ProjectJson::serialize(loaded.project) == text);
+    }
+}
+
+TEST_CASE(importerEmptyTrackNameUsesDefaultWithoutWarning) {
+    // No FF 03 meta event at all.
+    Bytes noName;
+    addEvent(noName, 0, channelMessage(0x90, 60, 100));
+    addEvent(noName, 480, channelMessage(0x80, 60, 0));
+    addMeta(noName, 0, 0x2F, {});
+    const ImportResult withoutName = importBytes(smf(0, 480, {noName}));
+    CHECK(withoutName.project.tracks[0].name == "Track 1");
+    CHECK(withoutName.report.warnings.empty());
+
+    // Zero-length FF 03 name meta event.
+    const ImportResult emptyName = importBytes(smf(0, 480, {namedNoteTrack({})}));
+    CHECK(emptyName.project.tracks[0].name == "Track 1");
+    CHECK(emptyName.report.warnings.empty());
+}
+
+TEST_CASE(importerUsesSourceTrackNumberForReplacedNames) {
+    // Format 1: [conductor, invalid-named track, valid-named track].
+    // Track 1 (conductor) is skipped; the invalid name is on source track index 1, so N = 2.
+    const Bytes conductor = tempoTrack(500000);
+    const ImportResult withConductor = importBytes(smf(1, 480, {
+        conductor,
+        namedNoteTrack(bytes({0xD2, 0xF4, 0xC9, 0xAB})),
+        namedNoteTrack(bytes({0xE9, 0x9F, 0xB3, 0xE8, 0x89, 0xB2})),
+    }));
+    CHECK(withConductor.project.tracks.size() == 2U);
+    CHECK(withConductor.report.skippedTracks == 1);
+    CHECK(withConductor.project.tracks[0].name == "Track 2");
+    CHECK(withConductor.project.tracks[1].name == std::string("\xE9\x9F\xB3\xE8\x89\xB2", 6));
+    CHECK(withConductor.report.warnings.size() == 1U);
+    CHECK(withConductor.report.warnings[0] ==
+          std::string("SMF track 2: non-UTF-8 track name replaced with \"Track 2\""));
+    CHECK(ProjectJson::read(ProjectJson::serialize(withConductor.project)).project ==
+          withConductor.project);
+
+    // Three content tracks: the middle and last are replaced; N and default name use source index.
+    const ImportResult threeTracks = importBytes(smf(1, 480, {
+        namedNoteTrack(ascii("Lead")),
+        namedNoteTrack(bytes({0x82, 0xA0, 0x82, 0xA2})),
+        namedNoteTrack(bytes({0xC0, 0xAF})),
+    }));
+    CHECK(threeTracks.project.tracks.size() == 3U);
+    CHECK(threeTracks.project.tracks[0].name == "Lead");
+    CHECK(threeTracks.project.tracks[1].name == "Track 2");
+    CHECK(threeTracks.project.tracks[2].name == "Track 3");
+    CHECK(threeTracks.report.warnings.size() == 2U);
+    CHECK(threeTracks.report.warnings[0] ==
+          std::string("SMF track 2: non-UTF-8 track name replaced with \"Track 2\""));
+    CHECK(threeTracks.report.warnings[1] ==
+          std::string("SMF track 3: non-UTF-8 track name replaced with \"Track 3\""));
 }

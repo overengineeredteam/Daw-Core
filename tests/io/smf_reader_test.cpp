@@ -334,3 +334,168 @@ TEST_CASE(smfReaderReadFileRejectsDirectory) {
     CHECK(message == "SMF: cannot open file: " + dir.string());
     CHECK(std::filesystem::is_directory(dir));
 }
+
+namespace {
+
+std::string parseErrorMessage(const Bytes& file) {
+    try {
+        (void)SmfReader::parse(file);
+    } catch (const SmfParseError& error) {
+        return error.what();
+    }
+    return "<no error>";
+}
+
+Bytes eventTrack(const Bytes& eventBytes) {
+    Bytes events;
+    addEvent(events, 0, eventBytes);
+    addMeta(events, 0, 0x2F, {});
+    return events;
+}
+
+}  // namespace
+
+TEST_CASE(smfReaderRejectsOutOfRangeChannelDataBytes) {
+    // Pitch bend low (data1) byte out of range.
+    CHECK(parseErrorMessage(smf(0, 480, {eventTrack(bytes({0xE0, 0x80, 0x00}))})) ==
+          "SMF: data byte out of range: 0x80");
+    // Pitch bend high (data2) byte out of range.
+    CHECK(parseErrorMessage(smf(0, 480, {eventTrack(bytes({0xE0, 0x00, 0x80}))})) ==
+          "SMF: data byte out of range: 0x80");
+    // NoteOn, NoteOff, ProgramChange (one-byte) and ChannelPressure (one-byte).
+    CHECK(parseErrorMessage(smf(0, 480, {eventTrack(bytes({0x90, 0x80, 0x64}))})) ==
+          "SMF: data byte out of range: 0x80");
+    CHECK(parseErrorMessage(smf(0, 480, {eventTrack(bytes({0x80, 0x3C, 0x80}))})) ==
+          "SMF: data byte out of range: 0x80");
+    CHECK(parseErrorMessage(smf(0, 480, {eventTrack(bytes({0xC0, 0x80}))})) ==
+          "SMF: data byte out of range: 0x80");
+    CHECK(parseErrorMessage(smf(0, 480, {eventTrack(bytes({0xD0, 0x80}))})) ==
+          "SMF: data byte out of range: 0x80");
+    // PolyPressure, ControlChange and other out-of-range values: two lowercase hex digits.
+    CHECK(parseErrorMessage(smf(0, 480, {eventTrack(bytes({0xA0, 0x3C, 0xFF}))})) ==
+          "SMF: data byte out of range: 0xff");
+    CHECK(parseErrorMessage(smf(0, 480, {eventTrack(bytes({0xB0, 0xFF, 0x00}))})) ==
+          "SMF: data byte out of range: 0xff");
+    CHECK(parseErrorMessage(smf(0, 480, {eventTrack(bytes({0xE5, 0xFF, 0x00}))})) ==
+          "SMF: data byte out of range: 0xff");
+    CHECK(parseErrorMessage(smf(0, 480, {eventTrack(bytes({0xE5, 0x00, 0x81}))})) ==
+          "SMF: data byte out of range: 0x81");
+    // Status-like byte in place of data1 after a valid data byte is still rejected.
+    CHECK(parseErrorMessage(smf(0, 480, {eventTrack(bytes({0x90, 0x3C, 0xF0}))})) ==
+          "SMF: data byte out of range: 0xf0");
+}
+
+TEST_CASE(smfReaderRejectsOutOfRangeDataBytesWithRunningStatus) {
+    // Running-status two-byte message (NoteOn): second data byte invalid. The first data
+    // byte is valid, so the parser stays in the running-status branch with status 0x90.
+    Bytes twoByteSecond;
+    addEvent(twoByteSecond, 0, channelMessage(0x90, 0x3C, 0x64));
+    addEvent(twoByteSecond, 10, bytes({0x3E, 0xFF}));
+    addMeta(twoByteSecond, 0, 0x2F, {});
+    CHECK(parseErrorMessage(smf(0, 480, {twoByteSecond})) ==
+          "SMF: data byte out of range: 0xff");
+
+    // Running-status PolyPressure and ControlChange (second data byte invalid).
+    Bytes poly;
+    addEvent(poly, 0, channelMessage(0xA0, 60, 30));
+    addEvent(poly, 10, bytes({0x3C, 0x80}));
+    addMeta(poly, 0, 0x2F, {});
+    CHECK(parseErrorMessage(smf(0, 480, {poly})) ==
+          "SMF: data byte out of range: 0x80");
+
+    Bytes control;
+    addEvent(control, 0, channelMessage(0xB0, 7, 100));
+    addEvent(control, 10, bytes({0x40, 0x90}));
+    addMeta(control, 0, 0x2F, {});
+    CHECK(parseErrorMessage(smf(0, 480, {control})) ==
+          "SMF: data byte out of range: 0x90");
+
+    // Running-status one-byte message (ProgramChange) followed by 0x80 0x3C 0x00: 0x80 is
+    // a status byte so it starts an explicit NoteOff (existing dispatch); the parser fails
+    // because the event's own data bytes are out of range, not as a running-status data byte.
+    Bytes oneByte;
+    addEvent(oneByte, 0, channelMessage(0xC0, 0x01));
+    addEvent(oneByte, 10, bytes({0x80, 0x3C, 0x80}));
+    addMeta(oneByte, 0, 0x2F, {});
+    CHECK(parseErrorMessage(smf(0, 480, {oneByte})) ==
+          "SMF: data byte out of range: 0x80");
+
+    // Running-status one-byte ProgramChange followed by a lone 0x80: 0x80 is taken as
+    // the new status (NoteOff) and the event still fails to parse (the following bytes
+    // are consumed as NoteOff data), so the malformed stream is never accepted.
+    Bytes loneStatus;
+    addEvent(loneStatus, 0, channelMessage(0xC0, 0x01));
+    addEvent(loneStatus, 10, bytes({0x80}));
+    addMeta(loneStatus, 0, 0x2F, {});
+    CHECK(parseThrows(smf(0, 480, {loneStatus})));
+
+    // Running-status one-byte ChannelPressure followed by 0xC0 0x81: 0xC0 is the new
+    // status (ProgramChange), and its single data byte 0x81 is checked and rejected.
+    Bytes pressure;
+    addEvent(pressure, 0, channelMessage(0xD0, 0x01));
+    addEvent(pressure, 10, bytes({0xC0, 0x81}));
+    addMeta(pressure, 0, 0x2F, {});
+    CHECK(parseErrorMessage(smf(0, 480, {pressure})) ==
+          "SMF: data byte out of range: 0x81");
+}
+
+TEST_CASE(smfReaderAllowsHighBytesInNonChannelData) {
+    Bytes events;
+    // Meta track name with UTF-8 bytes >= 0x80 is kept as raw bytes.
+    addMeta(events, 0, 0x03, bytes({0xE9, 0x9F, 0xB3, 0xE8, 0x89, 0xB2}));
+    // Meta payload longer than 127 bytes: payload and VLQ length both unchecked.
+    addMeta(events, 0, 0x01, Bytes(200, 0x80));
+    // SysEx F0/F7 payload with high-bit bytes.
+    events.push_back(0x00);
+    events.push_back(0xF0);
+    events.push_back(0x03);
+    events.push_back(0x80);
+    events.push_back(0x81);
+    events.push_back(0xF7);
+    events.push_back(0x00);
+    events.push_back(0xF7);
+    events.push_back(0x02);
+    events.push_back(0x80);
+    events.push_back(0xFF);
+    // System messages skipped without checking their data bytes.
+    events.push_back(0x00);
+    events.push_back(0xF2);
+    events.push_back(0x80);
+    events.push_back(0x81);
+    events.push_back(0x00);
+    events.push_back(0xF1);
+    events.push_back(0x80);
+    events.push_back(0x00);
+    events.push_back(0xF3);
+    events.push_back(0xFF);
+    events.push_back(0x00);
+    events.push_back(0xF6);
+    // VLQ delta time whose byte has bit 7 set (delta 128) is not a data byte.
+    addEvent(events, 0x80, channelMessage(0x90, 0x00, 0x7F));
+    // Boundary data bytes 0x00 and 0x7F are valid for every message kind.
+    addEvent(events, 0, channelMessage(0x80, 0x7F, 0x00));
+    addEvent(events, 0, channelMessage(0xE0, 0x00, 0x7F));
+    addEvent(events, 0, channelMessage(0xC0, 0x7F));
+    addEvent(events, 0, channelMessage(0xD0, 0x00));
+    addMeta(events, 0, 0x2F, {});
+
+    const SmfFile parsed = SmfReader::parse(smf(0, 480, {events}));
+    const SmfTrack& track = parsed.tracks[0];
+    CHECK(track.name == std::string("\xE9\x9F\xB3\xE8\x89\xB2", 6));
+    CHECK(track.sysexCount == 2);
+    CHECK(track.channelEvents.size() == 5U);
+    CHECK(track.channelEvents[0].kind == ChannelEventKind::NoteOn);
+    CHECK(track.channelEvents[0].tick == 0x80);
+    CHECK(track.channelEvents[0].data1 == 0x00);
+    CHECK(track.channelEvents[0].data2 == 0x7F);
+    CHECK(track.channelEvents[1].kind == ChannelEventKind::NoteOff);
+    CHECK(track.channelEvents[1].data1 == 0x7F);
+    CHECK(track.channelEvents[1].data2 == 0x00);
+    CHECK(track.channelEvents[2].kind == ChannelEventKind::PitchBend);
+    CHECK(track.channelEvents[2].data1 == 0x00);
+    CHECK(track.channelEvents[2].data2 == 0x7F);
+    CHECK(track.channelEvents[3].kind == ChannelEventKind::ProgramChange);
+    CHECK(track.channelEvents[3].data1 == 0x7F);
+    CHECK(track.channelEvents[4].kind == ChannelEventKind::ChannelPressure);
+    CHECK(track.channelEvents[4].data1 == 0x00);
+}

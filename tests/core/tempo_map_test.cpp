@@ -208,8 +208,9 @@ bool withinOneUlp(double actual, double expected) {
 
 TEST_CASE(tempoMapEquivalentSegmentsAreExactAtHalfFrame) {
     // 625000 us/quarter at 48000 Hz: 3082 ticks is exactly 96312.5 frames. The old long
-    // double accumulation rounded the single-segment map down to 96312 once a same-tempo
-    // event was inserted at tick 960 (issue #128 item 10; docs/data-models.md 17.10).
+    // double accumulation rounded the inserted-segment map down to 96312 (single segment:
+    // 96313) once a same-tempo event was inserted at tick 960 (issue #128 item 10;
+    // docs/data-models.md 17.10).
     const TempoMap single(std::vector<TempoEvent>{{0, 625000}});
     const TempoMap inserted(std::vector<TempoEvent>{{0, 625000}, {960, 625000}, {1440, 625000}});
     CHECK(single.framesForTick(3082, 48000) == 96313);

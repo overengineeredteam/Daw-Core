@@ -159,3 +159,185 @@ TEST_CASE(tempoMapRejectsInvalidInput) {
     CHECK(throwsInvalidArgument([&] { map.framesPerTick(0, 0); }));
     CHECK(throwsInvalidArgument([&] { map.framesPerTick(0, -1); }));
 }
+
+namespace {
+
+constexpr std::uint64_t kTestUnitsPerSecond = 960ULL * 1000000ULL;  // D = ppq * 1e6
+
+// Independent oracle: re-accumulates U straight from the event list (never calls TempoMap).
+std::uint64_t oracleUnits(const std::vector<TempoEvent>& events, Tick tick) {
+    std::size_t segment = 0;
+    for (std::size_t i = 0; i < events.size(); ++i) {
+        if (events[i].tick <= tick) segment = i;
+    }
+    std::uint64_t units = 0;
+    for (std::size_t i = 1; i <= segment; ++i) {
+        units += static_cast<std::uint64_t>(events[i].tick - events[i - 1].tick) *
+                 static_cast<std::uint64_t>(events[i - 1].microsecondsPerQuarter);
+    }
+    units += static_cast<std::uint64_t>(tick - events[segment].tick) *
+             static_cast<std::uint64_t>(events[segment].microsecondsPerQuarter);
+    return units;
+}
+
+// Direct oracle formula without q/r split: llround half away of U * sr / D equals
+// (2*U*sr + D) / (2*D). Only valid while 2*U*sr fits in uint64: for U <= 9600*0xFFFFFF and
+// sr <= 192000 that is about 6.2e16 < 2^64.
+std::uint64_t directOracleFrames(std::uint64_t units, std::uint64_t sampleRate) {
+    return (2ULL * units * sampleRate + kTestUnitsPerSecond) /
+           (2ULL * kTestUnitsPerSecond);
+}
+
+// At kMaxTick 2*U*sr overflows 64 bits, so the test oracle splits U = q*D + r before the
+// round-half-up division (kept in the test, independent of the implementation).
+std::uint64_t splitOracleFrames(std::uint64_t units, std::uint64_t sampleRate) {
+    const std::uint64_t q = units / kTestUnitsPerSecond;
+    const std::uint64_t r = units % kTestUnitsPerSecond;
+    return q * sampleRate + (2ULL * r * sampleRate + kTestUnitsPerSecond) /
+                                (2ULL * kTestUnitsPerSecond);
+}
+
+bool withinOneUlp(double actual, double expected) {
+    if (actual == expected) return true;
+    const double below = std::nextafter(expected, -std::numeric_limits<double>::infinity());
+    const double above = std::nextafter(expected, std::numeric_limits<double>::infinity());
+    return actual == below || actual == above;
+}
+
+}  // namespace
+
+TEST_CASE(tempoMapEquivalentSegmentsAreExactAtHalfFrame) {
+    // 625000 us/quarter at 48000 Hz: 3082 ticks is exactly 96312.5 frames. The old long
+    // double accumulation rounded the single-segment map down to 96312 once a same-tempo
+    // event was inserted at tick 960 (issue #128 item 10; docs/data-models.md 17.10).
+    const TempoMap single(std::vector<TempoEvent>{{0, 625000}});
+    const TempoMap inserted(std::vector<TempoEvent>{{0, 625000}, {960, 625000}, {1440, 625000}});
+    CHECK(single.framesForTick(3082, 48000) == 96313);
+    CHECK(inserted.framesForTick(3082, 48000) == 96313);
+    CHECK(single.framesForTick(3072, 48000) == 96000);
+    CHECK(inserted.framesForTick(3072, 48000) == 96000);
+    // The exact value at 3082 ticks is 96312.5, so half away from zero rounds up.
+    CHECK(directOracleFrames(3082ULL * 625000ULL, 48000ULL) == 96313);
+}
+
+TEST_CASE(tempoMapEquivalentSegmentsMatchExactOracleOnGrid) {
+    const int sampleRates[] = {8000, 16000, 22050, 44100, 48000, 96000, 192000};
+    const int tempos[] = {333333, 500000, 625000, 1000000, 1000001,
+                          250000, 750000, 400000, 600000};
+    for (const int us : tempos) {
+        const std::vector<TempoEvent> singleEvents{{0, us}};
+        const std::vector<TempoEvent> splitEvents{{0, us}, {960, us}, {1440, us}};
+        const TempoMap single(singleEvents);
+        const TempoMap split(splitEvents);
+        for (const int rate : sampleRates) {
+            for (Tick tick = 0; tick <= 9600; ++tick) {
+                const std::uint64_t units = oracleUnits(singleEvents, tick);
+                const std::uint64_t expected =
+                    directOracleFrames(units, static_cast<std::uint64_t>(rate));
+                CHECK(single.framesForTick(tick, rate) == expected);
+                CHECK(split.framesForTick(tick, rate) == expected);
+                CHECK(single.framesForTick(tick, rate) == split.framesForTick(tick, rate));
+                CHECK(single.secondsForTick(tick) == split.secondsForTick(tick));
+                // The double projection is within 1 ULP of the exact U / D.
+                const double exactSeconds =
+                    static_cast<double>(static_cast<long double>(units) /
+                                        static_cast<long double>(kTestUnitsPerSecond));
+                CHECK(withinOneUlp(single.secondsForTick(tick), exactSeconds));
+                // Same tempo in every segment: framesPerTick is identical too.
+                CHECK(near(single.framesPerTick(tick, rate),
+                           split.framesPerTick(tick, rate), 0.0));
+            }
+        }
+    }
+}
+
+TEST_CASE(tempoMapMultiSegmentMatchesExactOracle) {
+    // Real tempo changes: inserting same-tempo events must not move any tick's result,
+    // and every sample must match the independent rational oracle.
+    const std::vector<TempoEvent> base{{0, 500000},
+                                       {480, 333333},
+                                       {1440, 1000000},
+                                       {9600, 625000}};
+    const std::vector<TempoEvent> withInserts{{0, 500000},    {240, 500000},
+                                              {480, 333333},  {960, 333333},
+                                              {1440, 1000000}, {4320, 1000000},
+                                              {9600, 625000}, {10000, 625000}};
+    const TempoMap baseMap(base);
+    const TempoMap insertMap(withInserts);
+    const int sampleRates[] = {8000, 22050, 44100, 48000, 96000, 192000};
+    for (const int rate : sampleRates) {
+        for (Tick tick = 0; tick <= 12000; tick += (tick < 2000 ? 1 : 37)) {
+            const std::uint64_t units = oracleUnits(base, tick);
+            const std::uint64_t expected =
+                directOracleFrames(units, static_cast<std::uint64_t>(rate));
+            CHECK(baseMap.framesForTick(tick, rate) == expected);
+            CHECK(insertMap.framesForTick(tick, rate) == expected);
+            CHECK(baseMap.framesForTick(tick, rate) == insertMap.framesForTick(tick, rate));
+            CHECK(baseMap.secondsForTick(tick) == insertMap.secondsForTick(tick));
+        }
+    }
+}
+
+TEST_CASE(tempoMapClampsPastMaxTick) {
+    // U <= kMaxTick * 0xFFFFFF < 2^52 keeps every intermediate in 64 bits.
+    CHECK(static_cast<std::uint64_t>(kMaxTick) * 0xFFFFFFULL < (1ULL << 52));
+
+    const std::vector<TempoEvent> fast{{0, 0xFFFFFF}};
+    const TempoMap fastMap(fast);
+    const std::uint64_t fastUnits = oracleUnits(fast, kMaxTick);
+    CHECK(fastUnits == static_cast<std::uint64_t>(kMaxTick) * 0xFFFFFFULL);
+    CHECK(fastMap.framesForTick(kMaxTick, 48000) == splitOracleFrames(fastUnits, 48000ULL));
+    CHECK(fastMap.framesForTick(kMaxTick, 44100) == splitOracleFrames(fastUnits, 44100ULL));
+    CHECK(fastMap.framesForTick(kMaxTick, 96000) == splitOracleFrames(fastUnits, 96000ULL));
+
+    const std::vector<TempoEvent> multi{{0, 500000}, {960, 1000000}, {kMaxTick / 2, 250000}};
+    const TempoMap multiMap(multi);
+    const std::uint64_t multiUnits = oracleUnits(multi, kMaxTick);
+    CHECK(multiMap.framesForTick(kMaxTick, 48000) == splitOracleFrames(multiUnits, 48000ULL));
+    CHECK(multiMap.framesForTick(kMaxTick, 44100) == splitOracleFrames(multiUnits, 44100ULL));
+    CHECK(multiMap.framesForTick(kMaxTick, 96000) == splitOracleFrames(multiUnits, 96000ULL));
+
+    // Ticks past kMaxTick clamp to kMaxTick instead of overflowing U.
+    CHECK(fastMap.framesForTick(kMaxTick + 100, 48000) == fastMap.framesForTick(kMaxTick, 48000));
+    CHECK(multiMap.framesForTick(kMaxTick + 100, 48000) ==
+          multiMap.framesForTick(kMaxTick, 48000));
+    CHECK(fastMap.secondsForTick(kMaxTick + 100) == fastMap.secondsForTick(kMaxTick));
+    CHECK(multiMap.secondsForTick(kMaxTick + 100) == multiMap.secondsForTick(kMaxTick));
+
+    // Negative ticks clamp to 0.
+    CHECK(fastMap.framesForTick(-1, 48000) == 0);
+    CHECK(fastMap.framesForTick(-960, 48000) == 0);
+    CHECK(multiMap.framesForTick(-1, 48000) == 0);
+    CHECK(multiMap.framesForTick(-960, 48000) == 0);
+    CHECK(multiMap.secondsForTick(kMaxTick * 2) == multiMap.secondsForTick(kMaxTick));
+}
+
+TEST_CASE(tempoMapHalfFrameBoundariesRoundUp) {
+    // 625000 us/quarter at 48000 Hz: tick 3082 is exactly 96312.5 frames.
+    const TempoMap mid(std::vector<TempoEvent>{{0, 625000}});
+    CHECK(mid.framesForTick(3082, 48000) == 96313);
+    CHECK(splitOracleFrames(oracleUnits({{0, 625000}}, 3082), 48000ULL) == 96313);
+    CHECK(mid.framesForTick(3072, 48000) == 96000);
+
+    // 1000000 us/quarter at 44100 Hz: 45.9375 frames per tick; tick 8 = 367.5 -> 368.
+    const TempoMap slow(std::vector<TempoEvent>{{0, 1000000}});
+    CHECK(slow.framesForTick(1, 44100) == 46);
+    CHECK(slow.framesForTick(8, 44100) == 368);
+    CHECK(slow.framesForTick(16, 44100) == 735);
+
+    // 500000 us/quarter at 48000 Hz is exactly 25 frames per tick.
+    const TempoMap exact(std::vector<TempoEvent>{{0, 500000}});
+    for (const Tick tick : {0, 1, 7, 960, 1920, 9600}) {
+        CHECK(exact.framesForTick(tick, 48000) == static_cast<Frame>(tick) * 25ULL);
+    }
+    // 500000 us/quarter at 44100 Hz: 735/32 frames per tick; tick 16 = 367.5 -> 368.
+    CHECK(exact.framesForTick(16, 44100) == 368);
+    CHECK(splitOracleFrames(oracleUnits({{0, 500000}}, 16), 44100ULL) == 368);
+
+    // Very fast tempo: 1 us/quarter makes a single tick a tiny fraction of a frame.
+    const TempoMap tiny(std::vector<TempoEvent>{{0, 1}});
+    CHECK(tiny.framesForTick(1, 48000) == 0);
+    CHECK(tiny.framesForTick(960, 48000) == 0);
+    // 19200 ticks at 1 us/quarter = 20 us -> 0.96 frames at 48 kHz, rounds to 1.
+    CHECK(tiny.framesForTick(19200, 48000) == 1);
+}

@@ -40,6 +40,8 @@ public:
     // CommandError is thrown before anything runs. Any command failure (CommandError or
     // another exception from a command, both propagate unchanged) leaves project, version
     // and both stacks untouched; redo history is cleared only after the whole batch succeeds.
+    // A failure to allocate history storage (std::bad_alloc) also leaves all four untouched
+    // (docs/data-models.md 17.4).
     CommandResult executeBatch(std::span<const EditCommand> commands, std::uint64_t baseVersion);
 
     // Return false when there is nothing to undo/redo.
@@ -47,8 +49,6 @@ public:
     bool redo();
 
 private:
-    void pushUndo(Project snapshot);
-
     Project project_;
     std::uint64_t version_ = 0;
     std::size_t undoLimit_ = kDefaultUndoLimit;

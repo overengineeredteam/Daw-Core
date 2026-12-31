@@ -2,6 +2,13 @@
 
 #include "daw/core/document.hpp"
 #include "daw/core/editor.hpp"
+#include "allocation_hook.hpp"
+
+#include <atomic>
+#include <cstddef>
+#include <new>
+#include <stdexcept>
+#include <utility>
 
 #include <chrono>
 #include <cstdint>
@@ -419,7 +426,7 @@ TEST_CASE(editorSetUndoLimitTrimsOldestSnapshots) {
     CHECK(editor.undoDepth() == 1U);
     CHECK(editor.canUndo());
 
-    // pushUndo keeps applying the new cap: each further transaction drops the oldest.
+    // Each further transaction keeps applying the new cap and drops the oldest.
     editor.executeBatch(std::vector<EditCommand>{addTrack("Four")}, 5);
     CHECK(editor.version() == 6U);
     CHECK(editor.undoDepth() == 1U);
@@ -485,7 +492,7 @@ TEST_CASE(editorSetUndoLimitZeroPreservesRedoStack) {
     CHECK(editor.project().tracks.size() == 2U);
     CHECK(editor.project().tracks[1].name == "Two");
     CHECK(editor.redoDepth() == 0U);
-    // redo pushes the replaced state through pushUndo, which keeps nothing at limit 0.
+    // redo pushes the replaced state into the undo stack, which keeps nothing at limit 0.
     CHECK(editor.undoDepth() == 0U);
     CHECK(!editor.canUndo());
     CHECK(!editor.undo());
@@ -548,7 +555,7 @@ TEST_CASE(editorZeroLimitConstructorRecoversHistoryAfterSetUndoLimit) {
     CHECK(editor.undoDepth() == 0U);
     CHECK(!editor.canUndo());
 
-    // pushUndo now follows the new limit.
+    // History pushes now follow the new limit.
     editor.executeBatch(std::vector<EditCommand>{addTrack("Two")}, 1);
     CHECK(editor.version() == 2U);
     CHECK(editor.undoDepth() == 1U);
@@ -560,4 +567,203 @@ TEST_CASE(editorZeroLimitConstructorRecoversHistoryAfterSetUndoLimit) {
     CHECK(editor.undoDepth() == 0U);
     CHECK(!editor.canUndo());
     CHECK(editor.canRedo());
+}
+
+namespace {
+
+// Clears any active allocation-failure injection when leaving scope, so a failing CHECK
+// (which throws) cannot leak an enabled hook into later test cases.
+struct AllocationFailureGuard {
+    AllocationFailureGuard() noexcept { clearAllocationFailure(); }
+    ~AllocationFailureGuard() { clearAllocationFailure(); }
+    AllocationFailureGuard(const AllocationFailureGuard&) = delete;
+    AllocationFailureGuard& operator=(const AllocationFailureGuard&) = delete;
+};
+
+// One track with one clip holding one note; the ids are t1, c2, n3 and nextId is 4.
+Project historyTestProject() {
+    Project project;
+    project.tempoMap = {TempoEvent{0, 500000}};
+    project.timeSignatures = {TimeSignatureEvent{0, 4, 4}};
+    Track track;
+    track.id = allocateId(project, IdKind::Track);
+    track.name = "Track";
+    Clip clip;
+    clip.id = allocateId(project, IdKind::Clip);
+    clip.startTick = 0;
+    clip.lengthTicks = 1920;
+    Note note;
+    note.id = allocateId(project, IdKind::Note);
+    note.pitch = 60;
+    note.velocity = 100;
+    note.channel = 0;
+    note.startTick = 0;
+    note.durationTicks = 480;
+    clip.notes.push_back(std::move(note));
+    track.clips.push_back(std::move(clip));
+    project.tracks.push_back(std::move(track));
+    return project;
+}
+
+enum class HistoryOp { ExecuteRename, ExecuteAddTrack, Undo, Redo };
+
+// Runs `renames` rename transactions; for Redo a normal undo follows so the redo stack is
+// non-empty. Injection is off while this runs.
+void setUpHistory(Editor& editor, HistoryOp op, std::size_t renames) {
+    for (std::size_t i = 0; i < renames; ++i) {
+        editor.executeBatch(
+            std::vector<EditCommand>{SetTrackNameCommand{"t1", "Renamed " + std::to_string(i)}},
+            editor.version());
+    }
+    if (op == HistoryOp::Redo) {
+        CHECK(editor.undo());
+    }
+}
+
+struct HistoryState {
+    Project project;
+    std::uint64_t version = 0;
+    std::size_t undoDepth = 0;
+    std::size_t redoDepth = 0;
+};
+
+HistoryState snapshot(const Editor& editor) {
+    return HistoryState{editor.project(), editor.version(), editor.undoDepth(), editor.redoDepth()};
+}
+
+}  // namespace
+
+TEST_CASE(editorHistoryAllocationFailureLeavesStateUnchanged) {
+    AllocationFailureGuard outerGuard;
+    const std::vector<EditCommand> renameCommands{SetTrackNameCommand{"t1", "RenamedFinal"}};
+    const std::vector<EditCommand> addTrackCommands{AddTrackCommand{"Added"}};
+    const std::vector<EditCommand> followUpRename{SetTrackNameCommand{"t1", "After"}};
+    const std::vector<EditCommand> followUpAddTrack{AddTrackCommand{"AfterTrack"}};
+
+    std::size_t totalFailures = 0;
+    std::size_t treatedSignatures = 0;
+    for (const HistoryOp op : {HistoryOp::ExecuteRename, HistoryOp::ExecuteAddTrack, HistoryOp::Undo,
+                               HistoryOp::Redo}) {
+        const std::size_t firstRenames = (op == HistoryOp::Undo || op == HistoryOp::Redo) ? 1 : 0;
+        for (std::size_t renames = firstRenames; renames <= 6; ++renames) {
+            bool sawFailure = false;
+            bool followUpChecked = false;
+            for (std::size_t allowed = 0;; ++allowed) {
+                Editor editor(historyTestProject());
+                setUpHistory(editor, op, renames);
+                const HistoryState before = snapshot(editor);
+
+                bool threwBadAlloc = false;
+                bool threwOther = false;
+                {
+                    AllocationFailureGuard guard;
+                    failAllocationsAfter(allowed);
+                    // Nothing between failAllocationsAfter and the try may allocate.
+                    try {
+                        switch (op) {
+                            case HistoryOp::ExecuteRename:
+                                editor.executeBatch(renameCommands, editor.version());
+                                break;
+                            case HistoryOp::ExecuteAddTrack:
+                                editor.executeBatch(addTrackCommands, editor.version());
+                                break;
+                            case HistoryOp::Undo:
+                                (void)editor.undo();
+                                break;
+                            case HistoryOp::Redo:
+                                (void)editor.redo();
+                                break;
+                        }
+                    } catch (const std::bad_alloc&) {
+                        // Only scalars and clearAllocationFailure() here: no allocation.
+                        clearAllocationFailure();
+                        threwBadAlloc = true;
+                    } catch (...) {
+                        clearAllocationFailure();
+                        threwOther = true;
+                    }
+                }
+                CHECK(!threwOther);
+                if (threwBadAlloc) {
+                    ++totalFailures;
+                    sawFailure = true;
+                    CHECK(editor.project() == before.project);
+                    CHECK(editor.version() == before.version);
+                    CHECK(editor.undoDepth() == before.undoDepth);
+                    CHECK(editor.redoDepth() == before.redoDepth);
+
+                    if (!followUpChecked) {
+                        // After the injected failures, normal edits and undo/redo keep
+                        // working and match a control editor that was never injected.
+                        Editor control(historyTestProject());
+                        setUpHistory(control, op, renames);
+                        auto step = [&](auto&& action) {
+                            action(editor);
+                            action(control);
+                            CHECK(editor.project() == control.project());
+                            CHECK(editor.version() == control.version());
+                            CHECK(editor.undoDepth() == control.undoDepth());
+                            CHECK(editor.redoDepth() == control.redoDepth());
+                        };
+                        step([&](Editor& e) { e.executeBatch(followUpRename, e.version()); });
+                        step([](Editor& e) { CHECK(e.undo()); });
+                        step([](Editor& e) { CHECK(e.redo()); });
+                        step([&](Editor& e) { e.executeBatch(followUpAddTrack, e.version()); });
+                        step([](Editor& e) { CHECK(e.undo()); });
+                        step([](Editor& e) { CHECK(e.redo()); });
+                        step([](Editor& e) { e.undo(); });
+                        step([](Editor& e) { e.undo(); });
+                        step([](Editor& e) { e.redo(); });
+                        followUpChecked = true;
+                    }
+                    continue;
+                }
+                // Success: `allowed` covered every allocation and the operation committed.
+                CHECK(editor.project() != before.project);
+                ++treatedSignatures;
+                break;
+            }
+            CHECK(sawFailure);
+        }
+    }
+    CHECK(totalFailures > 0);
+    CHECK(treatedSignatures > 0);
+}
+
+TEST_CASE(editorZeroUndoLimitExecuteBatchClearsRedo) {
+    Editor editor(historyTestProject(), 5);
+    editor.executeBatch(std::vector<EditCommand>{SetTrackNameCommand{"t1", "First"}}, 0);
+    editor.executeBatch(std::vector<EditCommand>{SetTrackNameCommand{"t1", "Second"}}, 1);
+    CHECK(editor.undo());
+    CHECK(editor.undoDepth() == 1U);
+    CHECK(editor.redoDepth() == 1U);
+    editor.setUndoLimit(0);
+    CHECK(editor.undoDepth() == 0U);
+    CHECK(editor.redoDepth() == 1U);
+
+    const Project before = editor.project();
+    const std::vector<EditCommand> commands{SetTrackNameCommand{"t1", "Third"}};
+    editor.executeBatch(commands, editor.version());
+    // A successful transaction clears the redo stack even with undo history disabled.
+    CHECK(editor.redoDepth() == 0U);
+    CHECK(!editor.canRedo());
+    CHECK(!editor.redo());
+    CHECK(editor.undoDepth() == 0U);
+    CHECK(!editor.canUndo());
+    CHECK(!editor.undo());
+    CHECK(editor.version() == 4U);
+    CHECK(editor.project() != before);
+    CHECK(editor.project().tracks[0].name == "Third");
+}
+
+TEST_CASE(editorZeroUndoLimitConstructorExecuteBatchClearsRedo) {
+    Editor editor(historyTestProject(), 0);
+    editor.executeBatch(std::vector<EditCommand>{SetTrackNameCommand{"t1", "First"}}, 0);
+    CHECK(editor.redoDepth() == 0U);
+    CHECK(editor.undoDepth() == 0U);
+    CHECK(editor.version() == 1U);
+    CHECK(editor.project().tracks[0].name == "First");
+    CHECK(!editor.redo());
+    CHECK(!editor.undo());
+    CHECK(editor.project().tracks[0].name == "First");
 }

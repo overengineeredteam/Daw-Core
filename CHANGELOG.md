@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- `engine`：`eq` 按采样率校验非恒等频段频率（`effects.cpp` 的 `EffectProcessor::prepare`）：对 `lowGainDb`/`midGainDb`/`highGainDb` 不为 0 的频段按 low → mid → high 顺序检查 `2.0 * freqHz >= sampleRate`，不满足抛 `std::invalid_argument(prefix + "effect '<id>' parameter '<name>' is out of range for sampleRate")`（`<name>` 为 `lowFreqHz`/`midFreqHz`/`highFreqHz`）；恒等段（gain 为 0）不检查；15.2 静态参数表与 `validateEffectParameters`/`buildRenderSnapshot` 不变，静态表范围错误仍在采样率检查之前；失败保留旧 prepared 状态（`docs/data-models.md` 17.7）。
+
+- `engine`：旁路效果不参与 `locate` 的重置开销（`effects.cpp` 的 `EffectProcessor::reset()`）：`bypassed_ == true` 时直接返回（旁路效果照常不更新状态，状态恒为 `prepare` 后的初值），`enabled == true` 的清零语义不变；`reset()` 仍 `noexcept`、零分配（`docs/data-models.md` 17.11）。
+
+- `tests`：`tests/engine/render_snapshot_effects_test.cpp` 追加 `effectProcessorEqRejectsBandFrequenciesAtOrAboveNyquist`（16 kHz 高架 12000 拒绝与精确消息、8000/8001 拒绝、7999 与 48 kHz 16000 通过、中/低频段边界、多违规 low→mid→high 顺序、恒等段与全零 gain 通过、静态表错误仍在先、失败保留旧输出）与 `eqAt16kHighShelfImpulseStaysFinite`（16 kHz 合法高架单位脉冲 4096 帧有限且峰值 < 10）；`tests/engine/renderer_effects_test.cpp` 追加 `rendererPrepareRejectsEqBandsAtNyquistAndKeepsPriorState`、`rendererLocateBypassedEffectsMatchEmptyChain`、`rendererLocateBypassedChainDoesNotAllocate`、`rendererLocateBypassedDelayChainStaysWithinBudget`（8 个旁路 delay 1000 次 `locate` < 200 ms）、`rendererLocateStillResetsEnabledDelay`；`tests/engine/renderer_locate_test.cpp` 追加 `locateBypassedEffectsMatchEmptyChain`、`locateBypassedDelayChainWithinBudget`、`locateEnabledDelayStillResetsState`（819 测试）。
+
 - `io`：三处原子写（`ProjectJson::save`、`WavWriter::save`、CLI `writeBytesAtomically`）改为独占创建唯一临时文件 `<目标文件名>.<N>.tmp`（`std::filesystem::path` 拼接；Windows `_wfopen(..., L"wbx")` 宽字符路径、其他平台 `std::fopen(..., "wbx")`，`N` 1..32；全部失败报既有 `cannot open output file: <tempPath>`），写失败只删本次临时文件；替换直接 `rename`，**任何**失败都不再 `remove(path)`（旧目标保留），失败后目标为目录时报 `output path is a directory: <path>`；三处都在创建临时文件前做目录检查（`WavWriter::save` 由 `rename` 失败后移到创建前）；预先存在的 `<目标>.tmp`/`<目标>.1.tmp` 不再被截断或删除，非 ASCII 目标路径可保存（`docs/data-models.md` 17.1）。
 
 - `io`/`cli`：`ProjectJson::read`、`CommandJson::parse`、`QueryJson::run` 在解析前拒绝原始 `0x00` 字节，抛 `ProjectJsonError`/`CommandJsonError`/`QueryJsonError` 的 `invalid JSON: raw NUL byte in input`（`Project JSON: `/`Command JSON: `/`Query JSON: ` 前缀；`\u0000` 转义与末尾空白仍合法；不修改 nlohmann；`docs/data-models.md` 17.6）。

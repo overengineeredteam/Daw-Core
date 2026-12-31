@@ -90,7 +90,9 @@ Project makeRichProject() {
     Clip pianoClip;
     pianoClip.id = "c2";
     pianoClip.startTick = 0;
-    pianoClip.lengthTicks = 960;
+    // Control event e12 sits at relative tick 960 and occupies [960, 961), so the clip
+    // length that covers it is 961 (docs/data-models.md 17.8).
+    pianoClip.lengthTicks = 961;
     pianoClip.notes = {
         Note{"n3", 60, 100, 0, 192, 384},
         Note{"n4", 48, 80, 1, 480, 384},

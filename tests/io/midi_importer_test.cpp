@@ -1,10 +1,13 @@
 #include "test_framework.hpp"
 #include "smf_builder.hpp"
 
+#include "daw/engine/render_snapshot.hpp"
+#include "daw/engine/renderer.hpp"
 #include "daw/io/midi_importer.hpp"
 #include "daw/io/project_json.hpp"
 #include "daw/io/smf_reader.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 
@@ -735,4 +738,128 @@ TEST_CASE(importerUsesSourceTrackNumberForReplacedNames) {
           std::string("SMF track 2: non-UTF-8 track name replaced with \"Track 2\""));
     CHECK(threeTracks.report.warnings[1] ==
           std::string("SMF track 3: non-UTF-8 track name replaced with \"Track 3\""));
+}
+
+namespace {
+
+// issue #128 item 8: format 0, 960 PPQ, 120 BPM; tick 0 CC64=127 + NoteOn 60, tick 240
+// NoteOff 60, tick 960 CC64=0. The trailing pedal release sits on the old clip end point.
+Bytes pedalMidi() {
+    return bytes({
+        0x4D, 0x54, 0x68, 0x64, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01, 0x03, 0xC0,
+        0x4D, 0x54, 0x72, 0x6B, 0x00, 0x00, 0x00, 0x16,
+        0x00, 0xB0, 0x40, 0x7F,
+        0x00, 0x90, 0x3C, 0x64,
+        0x81, 0x70, 0x80, 0x3C, 0x00,
+        0x85, 0x50, 0xB0, 0x40, 0x00,
+        0x00, 0xFF, 0x2F, 0x00,
+    });
+}
+
+}  // namespace
+
+TEST_CASE(importerClipLengthCoversTrailingControlEvent) {
+    const ImportResult result = importBytes(pedalMidi());
+    CHECK(result.project.tracks.size() == 1U);
+    const Track& track = result.project.tracks[0];
+    CHECK(track.clips.size() == 1U);
+    const Clip& clip = firstClip(track);
+    CHECK(clip.startTick == 0);
+    // Control events occupy [tick, tick + 1): max(note end 240, 960 + 1) = 961.
+    CHECK(clip.lengthTicks == 961);
+    CHECK(clip.controlEvents.size() == 2U);
+    CHECK(clip.controlEvents[0].tick == 0);
+    CHECK(clip.controlEvents[0].number == 64);
+    CHECK(clip.controlEvents[0].value == 127);
+    CHECK(clip.controlEvents[1].tick == 960);
+    CHECK(clip.controlEvents[1].number == 64);
+    CHECK(clip.controlEvents[1].value == 0);
+
+    // The pedal release at tick 960 is inside the half-open window [0, 961).
+    const daw::engine::RenderSnapshot snapshot = daw::engine::buildRenderSnapshot(result.project);
+    CHECK(snapshot.events.size() == 4U);
+    CHECK(std::any_of(snapshot.events.begin(), snapshot.events.end(),
+                      [](const daw::engine::RenderEvent& event) {
+                          return event.kind == daw::engine::RenderEventKind::ControlChange &&
+                                 event.controller == 64 && event.value == 0 && event.tick == 960;
+                      }));
+
+    // 960 ticks x 25 frames (120 BPM, 48 kHz) sustain the NoteOff at 240 until the pedal
+    // lifts, then the default preset release tail adds 0.05 s = 2400 frames.
+    const daw::engine::OfflineRenderResult rendered =
+        daw::engine::renderOffline(snapshot, daw::engine::RenderConfig{48000, 512});
+    CHECK(rendered.frameCount == 960U * 25U + 2400U);
+
+    // MIDI -> JSON -> MIDI -> JSON keeps the same lengthTicks.
+    const Project loaded = ProjectJson::deserialize(ProjectJson::serialize(result.project));
+    CHECK(loaded == result.project);
+    ExportReport report;
+    const Bytes exported = exportSmf(loaded, report);
+    const ImportResult second = importSmf(SmfReader::parse(exported));
+    CHECK(second.project == result.project);
+    CHECK(second.project.tracks[0].clips[0].lengthTicks == 961);
+}
+
+TEST_CASE(importerClipLengthForControlOnlyAndMixedContent) {
+    {
+        // Single on/off pair at tick 0: the control event occupies [0, 1).
+        Bytes events;
+        addEvent(events, 0, channelMessage(0xB0, 7, 100));
+        addMeta(events, 0, 0x2F, {});
+        const ImportResult result = importBytes(smf(0, 960, {events}));
+        const Clip& clip = firstClip(result.project.tracks[0]);
+        CHECK(clip.startTick == 0);
+        CHECK(clip.lengthTicks == 1);
+        CHECK(clip.controlEvents.size() == 1U);
+    }
+    {
+        // Control-only track with events at 0 and 100: start 0, length 100 + 1 = 101.
+        Bytes events;
+        addEvent(events, 0, channelMessage(0xB0, 7, 100));
+        addEvent(events, 100, channelMessage(0xB0, 7, 0));
+        addMeta(events, 0, 0x2F, {});
+        const ImportResult result = importBytes(smf(0, 960, {events}));
+        const Clip& clip = firstClip(result.project.tracks[0]);
+        CHECK(clip.startTick == 0);
+        CHECK(clip.lengthTicks == 101);
+        CHECK(clip.controlEvents[0].tick == 0);
+        CHECK(clip.controlEvents[1].tick == 100);
+    }
+    {
+        // Single control event at tick 100 becomes relative tick 0: 0 + 1 - 0 = 1.
+        Bytes events;
+        addEvent(events, 100, channelMessage(0xB0, 7, 100));
+        addMeta(events, 0, 0x2F, {});
+        const ImportResult result = importBytes(smf(0, 960, {events}));
+        const Clip& clip = firstClip(result.project.tracks[0]);
+        CHECK(clip.startTick == 100);
+        CHECK(clip.lengthTicks == 1);
+        CHECK(clip.controlEvents[0].tick == 0);
+    }
+    {
+        // Note end (960) dominates the control event at 480: length stays 960.
+        Bytes events;
+        addEvent(events, 0, channelMessage(0xB0, 7, 100));
+        addEvent(events, 480, channelMessage(0x90, 60, 100));
+        addEvent(events, 480, channelMessage(0x80, 60, 0));
+        addMeta(events, 0, 0x2F, {});
+        const ImportResult result = importBytes(smf(0, 960, {events}));
+        const Clip& clip = firstClip(result.project.tracks[0]);
+        CHECK(clip.startTick == 0);
+        CHECK(clip.controlEvents[0].tick == 0);
+        CHECK(clip.notes[0].startTick == 480);
+        CHECK(clip.notes[0].durationTicks == 480);
+        CHECK(clip.lengthTicks == 960);
+    }
+    {
+        // Zero-duration note without control events keeps the zero span length of 0.
+        Bytes events;
+        addEvent(events, 480, channelMessage(0x90, 60, 100));
+        addEvent(events, 0, channelMessage(0x80, 60, 0));
+        addMeta(events, 0, 0x2F, {});
+        const ImportResult result = importBytes(smf(0, 480, {events}));
+        const Clip& clip = firstClip(result.project.tracks[0]);
+        CHECK(clip.startTick == 960);
+        CHECK(clip.lengthTicks == 0);
+    }
 }

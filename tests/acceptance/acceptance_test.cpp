@@ -7300,6 +7300,165 @@ void testV092(const std::string& cliPath) {
     }
 }
 
+void testV010(const std::string& cliPath) {
+    (void)cliPath;  // the suite drives the CLI through gCliPath / runCli; kept for the issue signature
+    const std::string group = "v0.10.0 android audio and autosave";
+
+    // Valid project (kBaseV2: 2 tracks, 2 clips, 3 notes, 2 control events) written to disk.
+    const fs::path validPath = gTmpDir / "v010_valid.json";
+    writeTextFile(validPath, kBaseV2);
+    const std::string validText = readTextFile(validPath);
+
+    // The second project text (for generation 2) is the fixture with track t1 renamed through
+    // the CLI's `edit` command, so the recovered text equals a project the CLI itself wrote.
+    const fs::path renameCmd = gTmpDir / "v010_rename_commands.json";
+    const json renameCommands =
+        commandFile(json::array({cmd("set_track_name", json{{"trackId", "t1"}, {"name", "Renamed"}})}));
+    writeTextFile(renameCmd, renameCommands.dump());
+    const fs::path changedPath = gTmpDir / "v010_changed.json";
+    const RunResult editRun = runCli({"edit", validPath.string(), renameCmd.string(), changedPath.string()});
+    CHECK_EQ(group, "edit changed project: exit 0", editRun.exitCode, 0);
+    const std::string changedText = readTextFile(changedPath);
+    CHECK_TRUE(group, "changed project text differs from original", changedText != validText);
+
+    const fs::path slotPath = gTmpDir / "v010_slot.autosave";
+    fs::remove(slotPath);
+    {
+        const RunResult run = runCli({"autosave", "save", validPath.string(), slotPath.string()});
+        CHECK_EQ(group, "autosave save: exit 0", run.exitCode, 0);
+        CHECK_EQ(group, "autosave save: exact stdout", run.out, std::string("autosave: generation=1\n"));
+        CHECK_EQ(group, "autosave save: stderr empty", run.err, std::string());
+    }
+    {
+        const RunResult run = runCli({"autosave", "save", changedPath.string(), slotPath.string()});
+        CHECK_EQ(group, "autosave save changed: exit 0", run.exitCode, 0);
+        CHECK_EQ(group, "autosave save changed: exact stdout", run.out, std::string("autosave: generation=2\n"));
+        CHECK_EQ(group, "autosave save changed: stderr empty", run.err, std::string());
+    }
+
+    // Recover the generation-2 slot: counts are the kBaseV2 fixture's.
+    const fs::path outPath = gTmpDir / "v010_recovered.json";
+    fs::remove(outPath);
+    {
+        const RunResult run = runCli({"autosave", "recover", slotPath.string(), outPath.string()});
+        CHECK_EQ(group, "autosave recover: exit 0", run.exitCode, 0);
+        CHECK_EQ(group, "autosave recover: exact stdout", run.out,
+                 std::string("recovered: generation=2 tracks=2 notes=3 controlEvents=2\n"));
+        CHECK_EQ(group, "autosave recover: stderr empty", run.err, std::string());
+        CHECK_TRUE(group, "autosave recover: output written", fs::exists(outPath));
+        CHECK_EQ(group, "autosave recover: output text equals current project", readTextFile(outPath), changedText);
+    }
+    {
+        const RunResult run = runCli({"show", outPath.string()});
+        CHECK_EQ(group, "autosave recover: show exit 0", run.exitCode, 0);
+        CHECK_EQ(group, "autosave recover: show stderr empty", run.err, std::string());
+        CHECK_EQ(group, "autosave recover: show summary", run.out,
+                 std::string("ppq=960 tracks=2 clips=2 notes=3 controlEvents=2\n"));
+    }
+
+    // Recovered output can be edited further (rename t1 to Edited, distinct from the slot text).
+    {
+        const fs::path editCmd = gTmpDir / "v010_edit_commands.json";
+        const json editCommands =
+            commandFile(json::array({cmd("set_track_name", json{{"trackId", "t1"}, {"name", "Edited"}})}));
+        writeTextFile(editCmd, editCommands.dump());
+        const fs::path editOut = gTmpDir / "v010_recovered_edited.json";
+        fs::remove(editOut);
+        const RunResult run = runCli({"edit", outPath.string(), editCmd.string(), editOut.string()});
+        CHECK_EQ(group, "autosave recover then edit: exit 0", run.exitCode, 0);
+        CHECK_EQ(group, "autosave recover then edit: stderr empty", run.err, std::string());
+        const json edited = fs::exists(editOut) ? parseJsonOrNull(readTextFile(editOut)) : json();
+        bool editedName = false;
+        for (const auto& track : edited.value("tracks", json::array())) {
+            if (track.value("id", "") == "t1" && track.value("name", "") == "Edited") editedName = true;
+        }
+        CHECK_TRUE(group, "autosave recover then edit: command applied", editedName);
+    }
+
+    // Corrupt slot (hand-written bad JSON): error prefix, no output written.
+    {
+        const fs::path badSlot = gTmpDir / "v010_bad.autosave";
+        writeTextFile(badSlot, "{ not valid json");
+        const fs::path badOut = gTmpDir / "v010_bad_out.json";
+        fs::remove(badOut);
+        // The corrupt slot is a fixed error path; the message is asserted by prefix.
+        const RunResult run = runCli({"autosave", "recover", badSlot.string(), badOut.string()});
+        CHECK_EQ(group, "autosave recover bad slot: exit 1", run.exitCode, 1);
+        CHECK_EQ(group, "autosave recover bad slot: stdout empty", run.out, std::string());
+        CHECK_TRUE(group, "autosave recover bad slot: stderr prefix",
+                   run.err.rfind("error: AutoSave: ", 0) == 0);
+        CHECK_TRUE(group, "autosave recover bad slot: no output", !fs::exists(badOut));
+    }
+
+    // Missing slot: exact cannot-open message, no output.
+    {
+        const fs::path missingSlot = gTmpDir / "v010_missing.autosave";
+        fs::remove(missingSlot);
+        const fs::path missingOut = gTmpDir / "v010_missing_out.json";
+        fs::remove(missingOut);
+        const RunResult run = runCli({"autosave", "recover", missingSlot.string(), missingOut.string()});
+        CHECK_EQ(group, "autosave recover missing slot: exit 1", run.exitCode, 1);
+        CHECK_EQ(group, "autosave recover missing slot: stdout empty", run.out, std::string());
+        CHECK_EQ(group, "autosave recover missing slot: exact stderr", run.err,
+                 std::string("error: AutoSave: cannot open file: ") + missingSlot.string() + "\n");
+        CHECK_TRUE(group, "autosave recover missing slot: no output", !fs::exists(missingOut));
+    }
+
+    // Slot path is a directory (save and recover): exact directory message.
+    {
+        const fs::path slotDir = gTmpDir / "v010_slot_dir";
+        fs::remove_all(slotDir);
+        fs::create_directories(slotDir);
+        const RunResult saveRun = runCli({"autosave", "save", validPath.string(), slotDir.string()});
+        CHECK_EQ(group, "autosave save slot directory: exit 1", saveRun.exitCode, 1);
+        CHECK_EQ(group, "autosave save slot directory: stdout empty", saveRun.out, std::string());
+        CHECK_EQ(group, "autosave save slot directory: exact stderr", saveRun.err,
+                 std::string("error: AutoSave: output path is a directory: ") + slotDir.string() + "\n");
+        CHECK_TRUE(group, "autosave save slot directory: directory retained", fs::is_directory(slotDir));
+
+        const fs::path dirOut = gTmpDir / "v010_slot_dir_out.json";
+        fs::remove(dirOut);
+        const RunResult recoverRun = runCli({"autosave", "recover", slotDir.string(), dirOut.string()});
+        CHECK_EQ(group, "autosave recover slot directory: exit 1", recoverRun.exitCode, 1);
+        CHECK_EQ(group, "autosave recover slot directory: exact stderr", recoverRun.err,
+                 std::string("error: AutoSave: cannot open file: ") + slotDir.string() + "\n");
+        CHECK_TRUE(group, "autosave recover slot directory: no output", !fs::exists(dirOut));
+    }
+
+    // Argument count errors: 4 or 6 args, exit 2, stdout empty, stderr contains usage:.
+    for (const std::vector<std::string>& args :
+         {std::vector<std::string>{"autosave", "save", validPath.string()},
+          std::vector<std::string>{"autosave", "save", validPath.string(), slotPath.string(), "extra"},
+          std::vector<std::string>{"autosave", "recover", slotPath.string()},
+          std::vector<std::string>{"autosave", "recover", slotPath.string(), outPath.string(), "extra"}}) {
+        const RunResult run = runCli(args);
+        CHECK_EQ(group, "autosave arg count: exit 2", run.exitCode, 2);
+        CHECK_EQ(group, "autosave arg count: stdout empty", run.out, std::string());
+        CHECK_TRUE(group, "autosave arg count: stderr contains usage:",
+                   run.err.find("usage:") != std::string::npos);
+    }
+
+    // Unknown subcommand: unknown command line first, then usage.
+    {
+        const RunResult run = runCli({"autosave", "bogus", "a", "b"});
+        CHECK_EQ(group, "autosave bogus: exit 2", run.exitCode, 2);
+        CHECK_EQ(group, "autosave bogus: stdout empty", run.out, std::string());
+        CHECK_TRUE(group, "autosave bogus: stderr starts with unknown command",
+                   run.err.rfind("unknown command: bogus\n", 0) == 0);
+        CHECK_TRUE(group, "autosave bogus: stderr contains usage:",
+                   run.err.find("usage:") != std::string::npos);
+    }
+
+    // Bare `autosave` (2 args): exit 2, stderr contains usage:.
+    {
+        const RunResult run = runCli({"autosave"});
+        CHECK_EQ(group, "bare autosave: exit 2", run.exitCode, 2);
+        CHECK_EQ(group, "bare autosave: stdout empty", run.out, std::string());
+        CHECK_TRUE(group, "bare autosave: stderr contains usage:",
+                   run.err.find("usage:") != std::string::npos);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -7390,6 +7549,7 @@ int main(int argc, char** argv) {
     testV09EffectsRender();
     testV091();
     testV092(gCliPath.string());
+    testV010(gCliPath.string());
 
     std::cout << "\nchecks=" << gChecks << " failures=" << gFailures << "\n";
     return gFailures == 0 ? 0 : 1;

@@ -5,6 +5,7 @@
 #include "daw/engine/playback.hpp"
 #include "daw/engine/render_snapshot.hpp"
 #include "daw/engine/renderer.hpp"
+#include "daw/io/autosave.hpp"
 #include "daw/io/command_json.hpp"
 #include "daw/io/midi_importer.hpp"
 #include "daw/io/project_json.hpp"
@@ -124,7 +125,9 @@ void printUsage(std::ostream& out) {
         << "  daw_cli play <project.json> [--seconds N]\n"
         << "  daw_cli query <project.json> <query.json>\n"
         << "  daw_cli automation <project.json> <trackId>\n"
-        << "  daw_cli session <project.json>\n";
+        << "  daw_cli session <project.json>\n"
+        << "  daw_cli autosave save <project.json> <slot>\n"
+        << "  daw_cli autosave recover <slot> <out.json>\n";
 }
 
 // Every command that reads a project goes through loadProject so the migration notice
@@ -289,6 +292,28 @@ int editProject(const std::filesystem::path& inPath, const std::filesystem::path
         std::cout << result.createdIds[i];
     }
     std::cout << '\n';
+    return 0;
+}
+
+// docs/data-models.md 18.6: thin wrappers over loadProject / AutoSave / ProjectJson::save.
+// Errors propagate to run()'s catch, which prints `error: <message>` and returns 1.
+int autosaveSave(const std::filesystem::path& projectPath, const std::filesystem::path& slotPath) {
+    const daw::core::Project project = loadProject(projectPath);
+    const daw::io::AutoSaveInfo info = daw::io::AutoSave::write(slotPath, project);
+    std::cout << "autosave: generation=" << info.generation << '\n';
+    return 0;
+}
+
+// The slot carries no original project directory, so relative audioSources[].path values are
+// written as stored (no 17.2 rebase, unlike edit); they resolve against out.json's directory.
+int autosaveRecover(const std::filesystem::path& slotPath, const std::filesystem::path& outPath) {
+    const daw::io::AutoSaveLoad loaded = daw::io::AutoSave::read(slotPath);
+    daw::io::ProjectJson::save(loaded.project, outPath);
+    const daw::core::ProjectSummary summary = daw::core::summarizeProject(loaded.project);
+    std::cout << "recovered: generation=" << loaded.info.generation
+              << " tracks=" << summary.tracks
+              << " notes=" << summary.notes
+              << " controlEvents=" << summary.controlEvents << '\n';
     return 0;
 }
 
@@ -979,14 +1004,31 @@ int run(int argc, char** argv) {
     const bool known = command == "midi2json" || command == "json2midi" || command == "edit" ||
                        command == "show" || command == "notes" || command == "controls" ||
                        command == "render" || command == "play" || command == "query" ||
-                       command == "automation" || command == "session";
+                       command == "automation" || command == "session" || command == "autosave";
     if (!known) {
         std::cerr << "unknown command: " << command << '\n';
         printUsage(std::cerr);
         return 2;
     }
     PlayOptions playOptions;
-    if (command == "play") {
+    if (command == "autosave") {
+        // Fixed parse order (docs/data-models.md 18.6): bare `autosave`, then the subcommand
+        // (same diagnostics as an unknown top-level command), then the argument count.
+        if (args.size() < 3) {
+            printUsage(std::cerr);
+            return 2;
+        }
+        const std::string& subcommand = args[2];
+        if (subcommand != "save" && subcommand != "recover") {
+            std::cerr << "unknown command: " << subcommand << '\n';
+            printUsage(std::cerr);
+            return 2;
+        }
+        if (args.size() != 5) {
+            printUsage(std::cerr);
+            return 2;
+        }
+    } else if (command == "play") {
         if (!parsePlayArgs(args, playOptions)) {
             printUsage(std::cerr);
             return 2;
@@ -1041,6 +1083,12 @@ int run(int argc, char** argv) {
             return runSessionWithProjectPath(editor, std::cin, std::cout, std::cerr,
                                              &daw::platform::createDefaultAudioDevice,
                                              projectPath);
+        }
+        if (command == "autosave") {
+            if (args[2] == "save") {
+                return autosaveSave(pathFromUtf8(args[3]), pathFromUtf8(args[4]));
+            }
+            return autosaveRecover(pathFromUtf8(args[3]), pathFromUtf8(args[4]));
         }
         return printControls(pathFromUtf8(args[2]), args[3]);
     } catch (const std::exception& error) {

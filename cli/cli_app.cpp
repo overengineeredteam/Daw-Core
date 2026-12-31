@@ -27,6 +27,7 @@
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string_view>
@@ -215,6 +216,58 @@ int jsonToMidi(const std::filesystem::path& inPath, const std::filesystem::path&
     return 0;
 }
 
+// docs/requirements.md v0.9.2 FR-2 (docs/data-models.md 17.2): relative audio source paths
+// are resolved against the project file's directory. When a save moves the project to
+// another directory, the stored relative paths are rewritten against the new directory so
+// they keep pointing at the same files.
+std::string genericPathToUtf8(const std::filesystem::path& path) {
+    const std::u8string utf8 = path.generic_u8string();
+    return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+}
+
+// The base directory of a project file: its parent, or the process working directory when
+// the file path has no parent (plain file name).
+std::filesystem::path audioSourceBaseDirectory(const std::filesystem::path& projectPath) {
+    const std::filesystem::path parent = projectPath.parent_path();
+    if (parent.empty()) return std::filesystem::current_path();
+    return parent;
+}
+
+// Returns a copy of `project` whose relative audioSources[].path values are recomputed
+// from `oldBase` to `newBase`. The Editor's project is never modified (architecture red
+// line 1: the document changes only through commands, and no command edits source paths).
+daw::core::Project rebaseAudioSourcePathsForCopy(const daw::core::Project& project,
+                                                 const std::filesystem::path& oldBase,
+                                                 const std::filesystem::path& newBase) {
+    daw::core::Project copy = project;
+    const std::filesystem::path oldAbs = std::filesystem::absolute(oldBase).lexically_normal();
+    const std::filesystem::path newAbs = std::filesystem::absolute(newBase).lexically_normal();
+    // Same directory (including different spellings of it): nothing to rewrite.
+    if (oldAbs == newAbs) return copy;
+    for (daw::core::AudioSource& source : copy.audioSources) {
+        const std::filesystem::path stored = pathFromUtf8(source.path);
+        if (stored.is_absolute()) continue;
+        const std::filesystem::path abs = (oldAbs / stored).lexically_normal();
+        const std::filesystem::path rel = abs.lexically_relative(newAbs);
+        if (rel.empty()) {
+            // No relative path exists (e.g. different drives): store the absolute path.
+            source.path = genericPathToUtf8(abs);
+        } else if (rel == std::filesystem::path(".")) {
+            // The source is the new base directory itself: keep the original spelling.
+        } else {
+            source.path = genericPathToUtf8(rel);
+        }
+    }
+    return copy;
+}
+
+void saveProjectRebased(const daw::core::Project& project, const std::filesystem::path& oldBase,
+                        const std::filesystem::path& outPath) {
+    const daw::core::Project copy =
+        rebaseAudioSourcePathsForCopy(project, oldBase, audioSourceBaseDirectory(outPath));
+    daw::io::ProjectJson::save(copy, outPath);
+}
+
 // The project JSON format has no version field, so one `edit` invocation is one editing
 // session starting at Editor version 0: the command file's top-level baseVersion must be
 // 0 unless a future format persists the version.
@@ -224,7 +277,7 @@ int editProject(const std::filesystem::path& inPath, const std::filesystem::path
     const daw::io::CommandBatch batch = daw::io::CommandJson::loadFile(commandsPath);
     const daw::core::CommandResult result =
         editor.executeBatch(batch.commands, batch.baseVersion);
-    daw::io::ProjectJson::save(editor.project(), outPath);
+    saveProjectRebased(editor.project(), audioSourceBaseDirectory(inPath), outPath);
 
     const daw::core::ProjectSummary summary = daw::core::summarizeProject(editor.project());
     std::cout << "tracks=" << summary.tracks
@@ -703,10 +756,21 @@ int runPlay(const std::filesystem::path& projectPath, bool hasSeconds, double se
     }
 }
 
-int runSession(daw::core::Editor& editor, std::istream& in, std::ostream& out,
-               std::ostream& err, AudioDeviceFactory deviceFactory) {
+namespace {
+
+// Internal overload used by `run()` and the CLI tests. `projectPath` is the project file
+// named on the `session <project.json>` command line; the session's current audio source
+// base starts at that file's directory and follows each successful `save`. Without a
+// project path (the public runSession) relative audio source paths are left untouched
+// (docs/requirements.md v0.9.2 FR-2).
+int runSessionWithProjectPath(daw::core::Editor& editor, std::istream& in, std::ostream& out,
+                              std::ostream& err, AudioDeviceFactory deviceFactory,
+                              const std::optional<std::filesystem::path>& projectPath) {
     SessionPlayback playback;
     playback.deviceFactory = std::move(deviceFactory);
+    // Empty when the session has no known project base: save then skips the rebase.
+    std::filesystem::path currentBase;
+    if (projectPath) currentBase = audioSourceBaseDirectory(*projectPath);
 
     std::string line;
     while (std::getline(in, line)) {
@@ -863,7 +927,16 @@ int runSession(daw::core::Editor& editor, std::istream& in, std::ostream& out,
                 continue;
             }
             try {
-                daw::io::ProjectJson::save(editor.project(), pathFromUtf8(argument));
+                const std::filesystem::path outPath = pathFromUtf8(argument);
+                const std::filesystem::path newBase = audioSourceBaseDirectory(outPath);
+                // The current base only moves after a successful write, so a failed save
+                // leaves both the base and the in-memory project unchanged.
+                if (currentBase.empty()) {
+                    daw::io::ProjectJson::save(editor.project(), outPath);
+                } else {
+                    saveProjectRebased(editor.project(), currentBase, outPath);
+                    currentBase = newBase;
+                }
                 out << "saved: " << argument << '\n';
             } catch (const std::exception& error) {
                 writeError(err, error.what());
@@ -874,6 +947,14 @@ int runSession(daw::core::Editor& editor, std::istream& in, std::ostream& out,
     }
     playback.stopPlayback();
     return 0;
+}
+
+}  // namespace
+
+int runSession(daw::core::Editor& editor, std::istream& in, std::ostream& out,
+               std::ostream& err, AudioDeviceFactory deviceFactory) {
+    return runSessionWithProjectPath(editor, in, out, err, std::move(deviceFactory),
+                                     std::nullopt);
 }
 
 int run(int argc, char** argv) {
@@ -946,9 +1027,11 @@ int run(int argc, char** argv) {
             return printAutomation(pathFromUtf8(args[2]), args[3]);
         }
         if (command == "session") {
-            daw::core::Editor editor(loadProject(pathFromUtf8(args[2])));
-            return runSession(editor, std::cin, std::cout, std::cerr,
-                              &daw::platform::createDefaultAudioDevice);
+            const std::filesystem::path projectPath = pathFromUtf8(args[2]);
+            daw::core::Editor editor(loadProject(projectPath));
+            return runSessionWithProjectPath(editor, std::cin, std::cout, std::cerr,
+                                             &daw::platform::createDefaultAudioDevice,
+                                             projectPath);
         }
         return printControls(pathFromUtf8(args[2]), args[3]);
     } catch (const std::exception& error) {

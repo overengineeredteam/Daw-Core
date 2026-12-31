@@ -426,7 +426,7 @@ TEST_CASE(editorSetUndoLimitTrimsOldestSnapshots) {
     CHECK(editor.undoDepth() == 1U);
     CHECK(editor.canUndo());
 
-    // pushUndo keeps applying the new cap: each further transaction drops the oldest.
+    // Each further transaction keeps applying the new cap and drops the oldest.
     editor.executeBatch(std::vector<EditCommand>{addTrack("Four")}, 5);
     CHECK(editor.version() == 6U);
     CHECK(editor.undoDepth() == 1U);
@@ -492,7 +492,7 @@ TEST_CASE(editorSetUndoLimitZeroPreservesRedoStack) {
     CHECK(editor.project().tracks.size() == 2U);
     CHECK(editor.project().tracks[1].name == "Two");
     CHECK(editor.redoDepth() == 0U);
-    // redo pushes the replaced state through pushUndo, which keeps nothing at limit 0.
+    // redo pushes the replaced state into the undo stack, which keeps nothing at limit 0.
     CHECK(editor.undoDepth() == 0U);
     CHECK(!editor.canUndo());
     CHECK(!editor.undo());
@@ -555,7 +555,7 @@ TEST_CASE(editorZeroLimitConstructorRecoversHistoryAfterSetUndoLimit) {
     CHECK(editor.undoDepth() == 0U);
     CHECK(!editor.canUndo());
 
-    // pushUndo now follows the new limit.
+    // History pushes now follow the new limit.
     editor.executeBatch(std::vector<EditCommand>{addTrack("Two")}, 1);
     CHECK(editor.version() == 2U);
     CHECK(editor.undoDepth() == 1U);

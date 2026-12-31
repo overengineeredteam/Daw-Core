@@ -1,8 +1,8 @@
 # 数据模型说明
 
-- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 冻结；已实现并发布 v0.5.0）；第 12 节为 v0.6.0 MIDI 语义补全模型（2026-12-26 冻结；已实现并发布 v0.6.0）；第 13 节为 v0.7.0 编辑增强模型（2026-12-27 冻结；已实现并发布 v0.7.0）；第 14 节为 v0.8.0 音频能力模型（2026-12-28 冻结；已实现并发布 v0.8.0）；第 15 节为 v0.9.0 效果与插件模型（2026-12-29 冻结；已实现并发布 v0.9.0）；第 16 节为 v0.9.1 审计修复模型（2026-12-30 冻结；已实现并发布 v0.9.1）
-- 日期：2026-12-22（第 9 节 2026-12-24；第 10 节 2026-12-25；第 11 节 2026-12-26；第 12 节 2026-12-26；第 13 节 2026-12-27；第 14 节 2026-12-28；第 15 节 2026-12-29；第 16 节 2026-12-30）
-- 说明：v0.2.0 的模型与 JSON 见第 8 节；v0.3.0 离线引擎的模型见第 9 节；v0.4.0 实时播放的模型见第 10 节；v0.5.0 命令/查询入口的请求/响应模型见第 11 节；v0.8.0 音频能力的模型见第 14 节；v0.9.0 效果与插件的模型见第 15 节；v0.9.1 审计修复的模型见第 16 节；第 2、3 节保留为 v0.1.0 的历史格式（`version 1`），并可由 8.5 节迁移。
+- 状态：v0.2.0 已确认（2026-12-23 冻结；第 8 节为 v0.2.0 权威模型）；第 9 节为 v0.3.0 离线引擎数据模型（2026-12-24 冻结）；第 10 节为 v0.4.0 实时播放数据模型（2026-12-25 冻结）；第 11 节为 v0.5.0 命令/查询入口完善模型（2026-12-26 冻结；已实现并发布 v0.5.0）；第 12 节为 v0.6.0 MIDI 语义补全模型（2026-12-26 冻结；已实现并发布 v0.6.0）；第 13 节为 v0.7.0 编辑增强模型（2026-12-27 冻结；已实现并发布 v0.7.0）；第 14 节为 v0.8.0 音频能力模型（2026-12-28 冻结；已实现并发布 v0.8.0）；第 15 节为 v0.9.0 效果与插件模型（2026-12-29 冻结；已实现并发布 v0.9.0）；第 16 节为 v0.9.1 审计修复模型（2026-12-30 冻结；已实现并发布 v0.9.1）；第 17 节为 v0.9.2 测试反馈修复模型（2026-12-31 冻结）
+- 日期：2026-12-22（第 9 节 2026-12-24；第 10 节 2026-12-25；第 11 节 2026-12-26；第 12 节 2026-12-26；第 13 节 2026-12-27；第 14 节 2026-12-28；第 15 节 2026-12-29；第 16 节 2026-12-30；第 17 节 2026-12-31）
+- 说明：v0.2.0 的模型与 JSON 见第 8 节；v0.3.0 离线引擎的模型见第 9 节；v0.4.0 实时播放的模型见第 10 节；v0.5.0 命令/查询入口的请求/响应模型见第 11 节；v0.8.0 音频能力的模型见第 14 节；v0.9.0 效果与插件的模型见第 15 节；v0.9.1 审计修复的模型见第 16 节；v0.9.2 测试反馈修复的模型见第 17 节；第 2、3 节保留为 v0.1.0 的历史格式（`version 1`），并可由 8.5 节迁移。
 
 > 阅读约定：本文中每个英文术语或字段名第一次出现前，都先用中文说明它是什么；后文再次出现时不再重复解释。代码块里的示例保持英文原样。
 
@@ -2333,3 +2333,132 @@ issue #111 各条的逐条结论见 `docs/requirements.md` v0.9.1 节「对 issu
 5. 显式目录路径：读取入口报 `cannot open file: <path>`（各前缀同现有）；写出入口报 `output path is a directory: <path>` 并保留目录、不创建 `.tmp`；不改其他 IO 失败消息，不重构原子写/读实现（ADR-0009 决策 5）。
 6. `WavWriter` 要求 `sampleRate <= 0x3FFFFFFF`（超出抛 `WavWriter: sampleRate exceeds 32-bit byteRate limit`）；校验顺序在 `sampleRate <= 0` 之后、`frameCount` 溢出检查之前（ADR-0009 决策 5）。
 7. CLI `play` 等待循环观察 `device->running()`，设备线程退出按播完路径返回 0；新增 `daw::cli::runPlay` 测试入口；WASAPI COM 约束写进文档但不改实现（ADR-0009 决策 6）。
+---
+
+## 17. v0.9.2：测试反馈修复数据模型（2026-12-31 冻结）
+
+本节是 v0.9.2「测试反馈修复」（来源：GitHub issue #128，基于 v0.9.1 `d8174ff` 的 16 项测试反馈）对已冻结文档的第 1、3、8、9、12、13、14、15 节与第 16 节的修订。v0.9.2 不改 `Project`、`Clip`、`Effect` 等数据结构，不改 `daw.project` schema（仍为 v5）、命令 JSON（仍 47 个 op）与查询 op（仍 10 个）。12 项为契约违背或先补规格再修的问题（`docs/requirements.md` v0.9.2 FR-1..FR-12），4 项为冻结设计取舍或只补文档约束的问题（17.13）。issue #128 各条回应见 `docs/requirements.md` v0.9.2 节表格与 `docs/decisions/0010-test-feedback-fix-decisions.md`。
+
+### 17.0 对已冻结条款的修订（v0.9.2 起生效）
+
+| 位置 | 原冻结条款 | v0.9.2 起 |
+|---|---|---|
+| 16.4 写出目录规则（`ProjectJson::save`/`writeBytesAtomically`/`WavWriter::save`） | 在创建 `.tmp` 之前检查 `is_directory`；三处各自实现 | 三处统一：先查目录（三处都在创建临时文件前），再以独占创建方式写唯一临时文件（17.1）；`WavWriter::save` 也改为创建临时文件前检查目录（不再在 `rename` 失败后检查） |
+| 3.3 / v0.1.0 FR-3 原子写 | 「先写临时文件再原子替换」 | 临时文件名必须唯一且独占创建（`<目标文件名>.<N>.tmp`，`N` 从 1 递增、`fopen(..., "wbx")`），只清理本次创建的文件；替换不先删除旧目标（17.1） |
+| 14.3 相对路径基准（`audioSources[].path`） | 「相对路径相对工程 JSON 文件目录解析」 | 补：`edit` 与 `session save` 跨目录另存时，落盘的 `path` 重算为相对新输出目录的路径（绝对路径不变、同目录不改、基准为原工程文件目录）（17.2） |
+| 1.5 `FF 03` Track Name / v0.1.0 FR-2 轨道名 | 「文本，放进 `SmfTrack.name`」；无名字用 `"Track N"` | `SmfReader` 仍保留原始字节；`importSmf` 对非法 UTF-8 轨道名替换为默认名 `Track <N>` 并写 warning `SMF track <N>: non-UTF-8 track name replaced with "Track <N>"`（17.3） |
+| `editor.hpp` 事务语义 / NFR-6 | 「任何命令失败 leave project, version and both stacks untouched」 | 扩展到历史栈分配失败：`executeBatch`/`undo`/`redo` 任何抛出（含 `std::bad_alloc`）后状态完全不变；先完成可抛的历史存储再提交（17.4） |
+| 8.3/8.4 `nextId` 上限 | 「上限 `0xFFFFFFFF`（序号耗尽时分配失败）」「`nextId` 在 `1..0xFFFFFFFF` 且大于所有已有序号」 | 明确：最大可分配序号为 `0xFFFFFFFE`；`nextId == 0xFFFFFFFF` 时 `allocateId` 抛 `std::out_of_range("ID sequence exhausted")` 且不改 `nextId`；`nextId == 0xFFFFFFFF` 的工程合法、可保存（17.5） |
+| 3.3 JSON 读取 / 11.1 命令查询 JSON 读取 | 未规定原始 NUL 字节 | 三个 JSON 入口在解析前发现原始 `0x00` 字节 → 各层报 `<前缀> invalid JSON: raw NUL byte in input`；字符串内 `\u0000` 转义与末尾空白合法（17.6） |
+| 15.2/15.3 `eq` 频段频率 | 静态参数表范围（`lowFreqHz` 20..2000、`midFreqHz` 100..10000、`highFreqHz` 1000..16000），未与采样率关联 | `EffectProcessor::prepare` 对 `eq` 的每个非恒等频段要求 `freqHz < sampleRate/2`，否则抛 `std::invalid_argument(prefix + "effect '<id>' parameter '<name>' is out of range for sampleRate")`（按 low → mid → high 首个违规项）；恒等段不检查（17.7） |
+| 8.6 导入片段 `lengthTicks` | 「内容跨度（最大结束 tick − `startTick`，零跨度时为 0，截断到 `0x0FFFFFFF - startTick`）」 | 内容跨度中每个控制事件占 `[tick, tick+1)`：`lengthTicks = min(max(音符结束跨度, 最后控制事件相对 tick + 1), kMaxTick - startTick)`；v1 迁移（8.5）同公式（17.8） |
+| 11.5 `session` 的 `active` 与 `play` | 「`active` 是会话层标记……`active` 且未 `finished` → `error: already playing`」 | 补：每次处理会话命令前若 `active` 且 `device->running()` 为 false，先清理为 `inactive`（不输出 `stopped`、保留 loop/metronome 配置），该行命令按 `inactive` 处理（17.9） |
+| 9.5 tick → sample（`TempoMap`） | 「`TempoMap` 内部累计秒用 `long double`……`framesForTick` 内部用 `long double` 精确秒数 `llround`」 | 改为精确整数/有理数累计后做 `llround` 半离零；等价分段（相邻同速事件）对所有 tick 结果完全一致（17.10）；`secondsForTick` 是精确值的 `double` 投影；`framesPerTick` 不变（17.10） |
+| 15.3 效果 `reset`/`locate` | 「`locate(frame)` 把所有效果状态复位到初值」 | 补：`enabled == false`（旁路）的效果状态恒为初值，`EffectProcessor::reset()` 对旁路直接返回；`locate` 对旁路效果不写缓冲（17.11） |
+| 1.3/1.4 SMF 通道消息数据字节 | 「`data1`/`data2` 0..127」（只描述范围，未规定解析时校验） | `SmfReader` 读数据字节时 `>= 0x80` 抛 `SmfParseError("SMF: data byte out of range: 0xNN")`（两位小写十六进制）；显式状态与 running status 共用；元事件/SysEx/系统消息/VLQ 不套用（17.12） |
+| v0.1.0 FR-6 往返保证 | 「JSON → MIDI → JSON：对满足约束的 `Project`，得到的 `Project` 逐字段相等」 | 写明约束：同一轨道同一通道同一音高不得嵌套/重叠（SMF 普通 NoteOff 不带音符实例 ID）；超出该约束时不做无损保证（17.13） |
+
+原文在第 1、3、8、9、12、13、14、15 节与第 16 节保持不动（作为历史描述）；本节是 v0.9.2 起生效的增量定义，冲突处以本节为准。
+
+### 17.1 原子写：唯一临时文件与不先删旧目标（3.3 / 16.4 修订）
+
+三处写入口（`io/src/project_json.cpp` 的 `ProjectJson::save`、`io/src/wav_writer.cpp` 的 `WavWriter::save`、`cli/cli_app.cpp` 的 `writeBytesAtomically`）使用同一规则（各自实现，不抽公共 helper）：
+
+1. **目录检查**（三处都在创建临时文件之前）：`std::error_code ec; if (std::filesystem::is_directory(path, ec))` → 抛各入口既有「output path is a directory: <path>」消息（`ProjectJsonError("Project JSON: ...")`、`std::runtime_error("WavWriter: ...")`、`std::runtime_error("...")`），不创建任何临时文件、不改动目录。`WavWriter::save` 由「`rename` 失败后再检查目录」改为与其余两处相同的「创建临时文件前检查」。
+2. **独占创建唯一临时文件**：临时路径为 `<目标文件名>.<N>.tmp`（与目标同目录；`<目标文件名>` 取 `path.filename()` 的 UTF-8 文本），`N` 从 1 递增到 32；每次用 `std::fopen(tempPath, "wbx")` 尝试（文件已存在则失败、不截断）；成功后把该 `FILE*` 包装或直接写入（`std::fwrite` + `std::fflush` + `std::fclose`，写失败检测 `fwrite`/`fflush`/`fclose` 的返回）。32 次都失败 → 抛既有「cannot open output file: <tempPath>」类消息（`tempPath` 为最后尝试路径）。命名只依赖目标路径与目录现状，不用随机数、不引入新依赖；预先存在的 `<目标>.tmp` 不受影响，并发写同一目标的两次调用会拿到不同临时文件。
+3. **写失败**：只删除本次创建的那一个临时文件（`std::filesystem::remove(tempPath, ec)`），抛既有「failed to write output file: <tempPath>」类消息；不触碰目标与任何其他 `.tmp`。
+4. **替换**：`std::filesystem::rename(tempPath, path, ec)`；成功即完成（POSIX 与 Windows `MOVEFILE_REPLACE_EXISTING` 都能直接替换已存在的普通文件）。失败时：
+   - 目标在检查后变成目录（`is_directory(path, ec2)` 为真）→ 删除本次临时文件，抛 `output path is a directory: <path>`（各入口前缀同上），不删除目录；
+   - 其他失败 → 删除本次临时文件，**不**调用 `remove(path)`（旧目标保留），抛既有「failed to replace output file: <path>」类消息。
+5. 成功路径不留下临时文件；任何失败不留下本次临时文件、不改动旧目标；消息、异常类型与既有测试兼容。
+
+### 17.2 跨目录另存时的音频源路径重算（14.3 修订）
+
+- `Project.audioSources[].path` 的解析基准始终是「工程 JSON 文件所在目录」（14.3）。为了在该基准变化（`edit <in> <commands> <out>` 或 `session save <out>` 把工程写到不同目录）后仍指向同一批源文件，CLI 在写盘前重算相对路径：
+  - 旧基准 `oldBase`：`edit` 为输入工程文件 `in` 的父目录；`session save` 为创建会话时 `session <project.json>` 的父目录（`runSession` 公开签名不变，由 `run()` 传入内部上下文；直接调用公开 `runSession` 时 `oldBase` 为空，按进程当前目录）；新基准 `newBase`：输出路径 `out` 的父目录（为空按进程当前目录）。两者都以 `std::filesystem::path` 的绝对化（`std::filesystem::absolute` 或 `lexically_normal` 后比较）判断是否相同；相同则不改任何路径。
+  - 对每个 `AudioSource.path`：若 `std::filesystem::path(stored).is_absolute()` 为真 → 不改；否则 `abs = oldBase / stored`（`lexically_normal`），`rel = abs.lexically_relative(newBase)`；若 `rel` 为空或等于 `"."` → 保留原字符串；否则把 `path` 设为 `rel` 的 UTF-8 文本（`generic_string` 形式，使用 `/` 分隔——JSON 路径字符串按 UTF-8 文本处理，解析时 `pathFromUtf8` 两平台都能接受 `/` 与 `\`）。
+  - 重算在 `loadProject`/编辑之后、`ProjectJson::save` 之前作用于内存中的工程副本；保存成功即生效（`session` 中后续 `save` 以新 `newBase` 为准）；保存失败不改变内存工程（`ProjectJson::save` 失败前不改工程，重算作用于局部副本或先校验后提交，实现须保证 `session` 保存失败后内存工程与 `audioSources` 仍为原值）。
+- `render`/`play`/`session play` 的源解析规则、`session` 相对路径按进程 CWD（v0.8.0 FR-5）不变。
+
+### 17.3 SMF 非 UTF-8 轨道名（1.5 修订）
+
+- `SmfReader`（解析层）不变：`SmfTrack.name` 是 `FF 03` 的原始字节串。
+- `importSmf` 生成 `Track.name` 时：若 `smfTrack.name` 非空且是合法 UTF-8（按 RFC 3629 严格校验：禁止过长编码、`U+D800..U+DFFF` 代理码位、超过 `U+10FFFF`、截断序列、孤立续字节），使用原名；否则使用默认名 `Track <N>`（`N` 为源轨道序号，从 1 起），并追加 warning：`SMF track <N>: non-UTF-8 track name replaced with "Track <N>"`。对空名沿用既有默认名规则且不写该 warning。
+- 导入器不做编码转换；其他元事件文本（`FF 01`/`FF 05` 等）不进入 `Project`，不受影响。
+
+### 17.4 `Editor` 历史栈分配失败时状态不变（`editor.hpp` 事务语义）
+
+- `executeBatch`：命令在局部 `Project result = project_` 上执行（失败即丢弃、`project_` 不变，既有行为）；成功后若 `undoLimit_ > 0` 先把事务前的 `snapshot` 写入 undo 栈（`std::deque::push_back` 可能抛 `std::bad_alloc`）；入栈成功后清空 `redo_`（`clear()` 不抛）、提交 `project_ = std::move(result)`、`++version_`、按 `undoLimit_` 裁剪 undo 栈（`pop_front` 不抛）。若入栈抛出，`project_`、`version_`、`undo_`、`redo_` 与调用前完全相同。
+- `undo`：先完成 `redo_` 的存储（`redo_.push_back` 可能抛），再把栈顶切到 `project_` 并 `pop_back`、`++version_`；`push_back` 抛 `std::bad_alloc` 时 `project_`、`version_`、两栈不变。实现上必须保证 `project_` 在抛错时仍是原值（可用局部副本或先以移动备份、失败时移回）。
+- `redo`：先完成 `pushUndo`（可能抛），再弹 `redo_` 与切 `project_`、`++version_`；抛错时状态不变。
+- 成功路径的语义（版本 +1、栈内容、`nextId = max` 规则、redo 清空时机）不变。
+
+### 17.5 `nextId` 上限与 `allocateId`（8.3/8.4 修订）
+
+- `kMaxIdSequence = 0xFFFFFFFF` 不变。`allocateId(project, kind)`：`project.nextId < 1 || project.nextId >= kMaxIdSequence` → 抛 `std::out_of_range("ID sequence exhausted")`，不修改 `nextId`；否则返回 `formatId(kind, project.nextId++)`。
+- 因此可分配的最大序号是 `0xFFFFFFFE`；分配后 `nextId == 0xFFFFFFFF`（合法：`Validator` 要求 `1 <= nextId <= kMaxIdSequence` 且 `nextId > 最大已用序号`，此时最大已用序号 `0xFFFFFFFE` 满足）。工程 `nextId == 0xFFFFFFFF` 可保存、可加载；任何再分配失败且 `Editor` 整批回滚（FR-4 规则保证历史不变）。
+- `Validator` 既有消息不变（`nextId must not exceed the maximum ID sequence (4294967295) at /nextId` 只在加载 `nextId > 0xFFFFFFFF` 的非法文档时出现）。
+
+### 17.6 JSON 入口拒绝原始 NUL 字节（3.3 / 11.1 修订）
+
+- `ProjectJson::read(std::string_view)`、`CommandJson::parse(std::string_view)`、`QueryJson::run(const Project&, std::string_view)` 在调用 JSON 解析器之前扫描整个输入：若 `json.find('\0') != std::string_view::npos`，不调用解析器，抛各层既有 `invalid JSON` 错误：`ProjectJsonError("Project JSON: invalid JSON: raw NUL byte in input")`、`CommandJsonError("Command JSON: invalid JSON: raw NUL byte in input")`、`QueryJsonError("Query JSON: invalid JSON: raw NUL byte in input")`。
+- 该检查先于其他字段检查（与「JSON 解析失败」同一层）；未含原始 NUL 的输入行为不变（尾部普通垃圾仍由 JSON 解析器报既有 `invalid JSON:` 消息）；JSON 字符串内的 `\u0000` 转义（ASCII 字符序列，不含原始 `0x00`）与文档末尾空格/换行/制表符仍合法。
+- 所有经过这三个入口的路径（`loadFile`、`ProjectJson::load`/`deserialize`、CLI `show`/`edit`/`query`/`midi2json`/`json2midi` 的加载等）自动生效。
+
+### 17.7 `eq` 频段频率按采样率校验（15.2/15.3 修订）
+
+- 15.2 参数表范围不变（仍由 `validateProject`/`buildRenderSnapshot` 按静态表校验）。
+- `EffectProcessor::prepare(effect, sampleRate, prefix)` 在计算 `eq` 系数时，对每个 **gain 不为 0**（非恒等）的频段，要求 `2.0 * freqHz < sampleRate`（等价 `freqHz < Fs/2`，用乘法避免除法误差）；不满足 → 抛 `std::invalid_argument(prefix + "effect '" + effect.id + "' parameter '<name>' is out of range for sampleRate")`，`<name>` 为 `lowFreqHz`/`midFreqHz`/`highFreqHz`，按 low → mid → high 顺序取首个违规项。gain 为 0 的频段是恒等段（15.3「恒等段精确旁通」），不检查频率；三个 gain 全 0 的 `eq` 在任何合法参数下通过。
+- 调用方：`Renderer::prepare` 先 `validateEffect(effect, "RenderSnapshot: ")`（静态表范围，既有消息），再 `EffectProcessor::prepare(effect, config.sampleRate, "RenderSnapshot: ")`（按采样率检查，新消息）；失败按 v0.9.1 FR-2 保留旧 prepared 状态。快照构建 `buildRenderSnapshot` 无采样率参数，不增加该检查。
+- 48 kHz 下 15.2 的全部合法频率都 `< 24000`，既有行为与输出不变；低于 32 kHz 的 `RenderConfig.sampleRate` 下，超出 `Fs/2` 的非恒等频段由 `prepare` 拒绝。
+
+### 17.8 导入片段 `lengthTicks` 覆盖最后一条控制事件（8.5/8.6 修订）
+
+- `importSmf`（`io/src/midi_importer.cpp` 的 `clipContentLength`）：内容跨度 = `max(所有 note.startTick + note.durationTicks, 所有 control.tick + 1)`（没有任何事件时为 0）；`clip.lengthTicks = min(内容跨度, kMaxTick - clipStart)`。理由：播放窗口是半开区间 `[startTick, startTick + lengthTicks)`（12.1），控制事件只占其 tick 点；最后一条控制事件位于右端点时会被丢弃（典型：导入 MIDI 末尾的 CC64 松踏板）。
+- v1 迁移（`ProjectJson` 的 `migrateV1`，8.5 第 1 条）同公式：`lengthTicks = max(max(note.startTick + durationTicks), max(control.tick + 1)) - clipStart`，零跨度仍取 1，上限 `kMaxTick - clipStart` 不变。
+- 用户显式 `resize_clip` 或手工构造的工程仍按 12.1 半开窗口过滤（窗口外事件隐藏但保留）；本修订只改导入器与 v1 迁移生成的 `lengthTicks`。仅含音符的轨道结果与修订前相同（音符结束 tick 作端点，窗口外没有需要覆盖的额外 tick）。
+
+### 17.9 `session` 的设备退出清理（11.5 修订）
+
+- `runSession` 在每行命令（非空行）处理之前检查：若会话 `active` 且 `playback.device->running() == false`，执行清理：`device->stop()`（幂等）、销毁 `PlaybackSession` 与设备、`active = false`；不向 `out`/`err` 输出任何内容；`SessionPlaybackConfig`（`loop` 起止/开关、`metronome` 开关）保留。之后该行命令按 `inactive` 处理：`status` 第二行 `playback: inactive loop=... metronome=...`（读会话配置）；`play` 走正常启动路径重新调用 `deviceFactory()` 并重新应用配置；`stop` 输出 `not playing`；`batch`/`undo`/`redo` 不输出 `snapshot: updated`；`loop`/`metronome` 只更新会话配置；`quit`/EOF 收尾不变。
+- 设备 `running()` 为 true 时行为不变（既有 `FakeDevice` 播放测试不受影响）；`PlaybackSession` 不新增 API；`startPlayback` 的启动顺序（先建设备再读 WAV）不变。
+
+### 17.10 `TempoMap` 精确累计（9.5 修订）
+
+- 9.5 的 `secondsForTick`/`framesForTick` 定义改为精确值：
+  - 对 `tick`（先按既有规则把 `< 0` 夹到 0），设它落在段 `s`（起始 tick `s.tick`、速度 `s.us` 微秒/四分音符）；从 tick 0 到该点的总「微秒·tick 单位」为 `U = Σ_{i<s} (next(i).tick − i.tick) × i.us + (tick − s.tick) × s.us`（精确整数，无浮点误差）；
+  - `seconds = U / (ppq × 1e6)`（精确有理数）；`secondsForTick` 返回该精确值的最近 `double`；
+  - `framesForTick(tick, sampleRate) = llround_half_away( (U × sampleRate) / (ppq × 1e6) )`：对精确有理数 `N/D`（`N = U × sampleRate`、`D = ppq × 1e6`，均正整数）取 `floor((2N + D) / (2D))`（正数半离零；整数运算无浮点误差）；`sampleRate <= 0` 仍抛 `std::invalid_argument`；
+  - `framesPerTick(tick, sampleRate)` 不变（该段 `sampleRate × us / (ppq × 1e6)` 的 `double`）；
+  - `tickForSeconds` 契约不变（负/NaN → 0；有限正数按段线性外推；`llround` 半离零）。
+- **等价分段不变性**：在任意 tick 插入一个 `microsecondsPerQuarter` 与所在段相同的事件不改变任何 `tick` 的 `secondsForTick`/`framesForTick`/`framesPerTick` 结果（`U` 对同一 `tick` 的精确值相同）。
+- 8.5/8.6 的「ID/顺序」与 `TempoMap` 构造校验不变（首项 tick 0、严格升序、`us` 范围）。
+
+### 17.11 旁路效果不参与 `locate` 的重置（15.3 修订）
+
+- `enabled == false` 的效果：`process` 不更新状态（既有）、`prepare` 后状态即初值且此后不变；据此 `EffectProcessor::reset()`（`noexcept`）在 `bypassed_ == true` 时直接返回，不再清零 delay/reverb 缓冲（`locate` 经 `Renderer::locate` 调用 `reset()`）。`Renderer::locate` 的其余复位（voice、通道状态、automation 游标、`currentSample_`/事件游标）不变。
+- `enabled == true` 的效果 `reset()` 语义不变（仍然全部清零）。输出与确定性不变（旁路效果对信号无影响；`locate(0)` 后从 0 渲染与从头渲染逐字节一致）。不引入其他优化。
+
+### 17.12 SMF 通道消息数据字节的 7 位校验（1.3/1.4 修订）
+
+- `SmfReader` 读取通道消息的数据字节（两字节消息的 `data1`、`data2`，单字节消息的 `data1`；显式状态与 running status 同路径）时：若字节 `>= 0x80`，抛 `SmfParseError("SMF: data byte out of range: 0xNN")`（`NN` 为两位小写十六进制，如 `0x80`、`0xff`）；整次 `parse`/`readFile` 失败，不产生部分结果。
+- 不检查：元事件与 SysEx 的数据与长度、系统消息（`0xF1`/`0xF2`/`0xF3`）跳过的数据（既有路径）、VLQ delta time（高位是延续位）、状态字节本身（`>= 0x80`，按既有状态分派）。`data byte without running status`（既有）在数据字节读取之前。
+
+### 17.13 往返保证范围与设计取舍记录（v0.1.0 FR-6 / issue #128 第 13、14、15、16 项）
+
+- **往返保证范围**（v0.1.0 FR-6 补充）：`JSON → MIDI → JSON` 无损保证以「同一轨道内同一通道同一音高不出现嵌套或重叠的音符」为约束——SMF 普通 `NoteOff` 不带音符实例 ID，嵌套同音高音符在导出/导入后无法恢复各自的时长（导入按 FIFO 配对，v0.1.0 FR-2）。超出该约束时导出不报错，但不保证往返逐字段相等；README 写明该范围。
+- **第 13 项（静音轨占 voice）**：9.5 冻结规则（`NoteOn` 找空闲 `Voice`，满 64 忽略并计数；`audible` 在混音阶段生效）保持不变；「`audible == false` 的轨道不分配 voice」是后续规格改进候选（会改 `ignoredNoteOns` 与抢占语义），v0.9.2 不改。
+- **第 14 项（同 tick 同控制器重排）**：8.2 的 `controlEvents` 规范顺序（`tick → type → channel → number → value → program` 升序）保持不变；保留同 tick 同控制器的写入先后需引入顺序字段并修改排序/校验/导出/快照，属规格变更，v0.9.2 不改。
+- **第 16 项（`merge_clips` 恢复窗口外隐藏事件）**：13.5 的合并语义（`lengthTicks = first + second`，事件按相对位置移入）与「窗口外内容保留但隐藏」模型保持不变；实现与文档一致，v0.9.2 不改。
+
+### 17.14 已确认的设计点（2026-12-31 冻结）
+
+1. v0.9.2 修 12 项（FR-1..FR-12）：7 项契约违背直接修（FR-1、FR-4、FR-5、FR-6、FR-10、FR-11、FR-12），FR-3 为契约违背并补编码规则，4 项规格缺口先补规格再同步实现（FR-2、FR-7、FR-8、FR-9）；issue #128 第 13/14/16 项为冻结设计取舍不改，第 15 项只补往返保证范围文档（ADR-0010 决策 1、决策 6）。
+2. 三处原子写各自实现但行为一致：独占创建 `<目标文件名>.<N>.tmp`（`N` 1..32，`fopen "wbx"`）、失败只清理自己创建的文件、替换不先 `remove(path)`、目录检查在创建临时文件之前（ADR-0010 决策 2）。
+3. 跨目录另存（`edit`/`session save`）重算 `audioSources[].path` 相对新输出目录；绝对路径不变、同目录不改；`runSession` 公开签名不变（ADR-0010 决策 3）。
+4. 非 UTF-8 轨道名在 `importSmf` 替换为默认名并写 warning（不转码）；`SmfReader` 解析层保留原始字节（ADR-0010 决策 4）。
+5. `Editor` 三个入口先完成可抛的历史存储再提交状态（包含 `std::bad_alloc`）；`allocateId` 在 `nextId == 0xFFFFFFFF` 拒绝分配（ADR-0010 决策 5）。
+6. 三个 JSON 入口对原始 NUL 字节报各层 `invalid JSON: raw NUL byte in input`；不修改第三方库（ADR-0010 决策 6）。
+7. `eq` 按 `sampleRate` 校验非恒等频段 `freqHz < Fs/2`；恒等段不检查（ADR-0010 决策 7）。
+8. 导入器与 v1 迁移的 `lengthTicks` 覆盖最后一条控制事件（`tick + 1`），上限截断不变；用户裁剪的窗口语义不变（ADR-0010 决策 8）。
+9. `session` 每条命令前清理已退出的设备（不输出 `stopped`、保留 loop/metronome 配置）；`TempoMap` 精确累计、等价分段不变；旁路效果 `reset` 直接返回；SMF 数据字节 7 位校验（ADR-0010 决策 9）。

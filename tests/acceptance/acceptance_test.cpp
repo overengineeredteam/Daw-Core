@@ -762,7 +762,7 @@ void testAllControlEventsMapping() {
     CHECK_TRUE("FR-2 clip", "Mix clip exists", clip != nullptr);
     if (clip) {
         CHECK_EQ("FR-2 clip", "clip start 0", clip->value("startTick", -1), 0);
-        CHECK_EQ("FR-2 clip", "clip length 1020", clip->value("lengthTicks", -1), 1020);
+        CHECK_EQ("FR-2 clip", "clip length 1021", clip->value("lengthTicks", -1), 1021);
     }
 }
 
@@ -792,8 +792,9 @@ void testPitchBendCombinationExhaustive() {
     for (const auto& ev : (*clip)["controlEvents"]) values.push_back(ev.value("value", -1));
     const std::vector<int> expected = {0, 127, (0x2A << 7) | 0x55, 8193, 16383};
     CHECK_EQ("FR-2 controls", "pitch bend values (sorted canonical order)", values, expected);
-    // Control events all at tick 0: the import clip length is max end - start = 0.
-    CHECK_EQ("FR-2 clip", "controls-only clip length is 0 when span is 0", clip->value("lengthTicks", -1), 0);
+    // Control events all at tick 0: each control event occupies [tick, tick+1), so the import clip
+    // length is max(note end, control tick + 1) - start = 1 (docs/requirements.md v0.9.2 FR-8).
+    CHECK_EQ("FR-2 clip", "controls-only clip length is 1 when span is 0", clip->value("lengthTicks", -1), 1);
 }
 
 void testTimelineDefaultsAndScaling() {
@@ -1054,7 +1055,7 @@ void testJsonShape() {
     if (!clip) return;
     CHECK_EQ("FR-3 shape", "clip id", clip->value("id", ""), std::string("c2"));
     CHECK_EQ("FR-3 shape", "clip startTick", clip->value("startTick", -1), 0);
-    CHECK_EQ("FR-3 shape", "clip lengthTicks", clip->value("lengthTicks", -1), 960);
+    CHECK_EQ("FR-3 shape", "clip lengthTicks", clip->value("lengthTicks", -1), 961);
     CHECK_EQ("FR-3 shape", "clip key count", clip->size(), 13U);
 
     const json* note = clip->contains("notes") && (*clip)["notes"].size() == 1 ? &(*clip)["notes"][0] : nullptr;
@@ -1744,7 +1745,7 @@ void testV1MigrationEdgeCases() {
     CHECK_EQ("FR-7 migration", "control-only track id t4", parsed["tracks"][1].value("id", ""), std::string("t4"));
     CHECK_EQ("FR-7 migration", "control-only clip c5", parsed["tracks"][1]["clips"][0].value("id", ""), std::string("c5"));
     CHECK_EQ("FR-7 migration", "control-only clip start 200", parsed["tracks"][1]["clips"][0].value("startTick", -1), 200);
-    CHECK_EQ("FR-7 migration", "control-only clip length 400", parsed["tracks"][1]["clips"][0].value("lengthTicks", -1), 400);
+    CHECK_EQ("FR-7 migration", "control-only clip length 401", parsed["tracks"][1]["clips"][0].value("lengthTicks", -1), 401);
     CHECK_EQ("FR-7 migration", "control-only event ids", parsed["tracks"][1]["clips"][0]["controlEvents"][0].value("id", ""), std::string("e6"));
     CHECK_EQ("FR-7 migration", "control-only second event id", parsed["tracks"][1]["clips"][0]["controlEvents"][1].value("id", ""), std::string("e7"));
     // Three: t8 c9 n10 -> nextId 11.
@@ -6896,6 +6897,409 @@ void testV091() {
     }
 }
 
+void testV092(const std::string& cliPath) {
+    (void)cliPath;  // the suite drives the CLI through gCliPath / runCli; kept for the issue signature
+    const std::string group = "v0.9.2 test feedback fix";
+
+    // Valid inputs reused by the v0.9.2 visibility checks: a canonical v5 project and an empty command batch.
+    const fs::path validPath = gTmpDir / "v092_valid.json";
+    writeTextFile(validPath, kBaseV2);
+    const fs::path emptyCommandsPath = gTmpDir / "v092_empty_commands.json";
+    writeTextFile(emptyCommandsPath, commandFile(json::array()).dump());
+
+    // Entries in `dir` named "<base>.<digits>.tmp"; a user's preset "<base>.tmp" has no numeric segment.
+    auto numberedTemps = [](const fs::path& dir, const std::string& base) {
+        std::vector<std::string> names;
+        const std::string prefix = base + ".";
+        std::error_code ec;
+        for (const auto& entry : fs::directory_iterator(dir, ec)) {
+            const std::string name = entry.path().filename().string();
+            if (name.size() <= prefix.size() + 4U) continue;
+            if (name.compare(0, prefix.size(), prefix) != 0) continue;
+            if (name.compare(name.size() - 4U, 4U, ".tmp") != 0) continue;
+            const std::string middle = name.substr(prefix.size(), name.size() - prefix.size() - 4U);
+            bool digits = !middle.empty();
+            for (const char ch : middle) {
+                if (ch < '0' || ch > '9') digits = false;
+            }
+            if (digits) names.push_back(name);
+        }
+        for (std::size_t i = 1; i < names.size(); ++i) {
+            for (std::size_t j = i; j > 0 && names[j] < names[j - 1]; --j) {
+                const std::string swap = names[j];
+                names[j] = names[j - 1];
+                names[j - 1] = swap;
+            }
+        }
+        return names;
+    };
+    auto entryCount = [](const fs::path& dir) {
+        std::size_t count = 0;
+        std::error_code ec;
+        for (const auto& entry : fs::directory_iterator(dir, ec)) {
+            (void)entry;
+            ++count;
+        }
+        return count;
+    };
+
+    // FR-1 (docs/requirements.md v0.9.2, docs/data-models.md 17.1): atomic writes leave the user's
+    // pre-existing .tmp files untouched and leave no numbered temp file behind.
+    const fs::path atomicDir = gTmpDir / "v092_atomic";
+    fs::create_directories(atomicDir);
+    {
+        const fs::path outDir = atomicDir / "json2midi";
+        fs::create_directories(outDir);
+        const fs::path outMid = outDir / "out.mid";
+        writeTextFile(outDir / "out.mid.tmp", "keep me");
+        writeTextFile(outDir / "out.mid.1.tmp", "keep me 1");
+        const RunResult run = runCli({"json2midi", validPath.string(), outMid.string()});
+        CHECK_EQ(group, "json2midi keeps user .tmp: exit 0", run.exitCode, 0);
+        CHECK_EQ(group, "json2midi keeps user .tmp: stderr empty", run.err, std::string());
+        CHECK_EQ(group, "json2midi keeps user .tmp: preset .tmp content", readTextFile(outDir / "out.mid.tmp"), std::string("keep me"));
+        CHECK_EQ(group, "json2midi keeps user .tmp: preset .1.tmp content", readTextFile(outDir / "out.mid.1.tmp"), std::string("keep me 1"));
+        CHECK_EQ(group, "json2midi keeps user .tmp: only preset numbered temp remains",
+                 numberedTemps(outDir, "out.mid"), (std::vector<std::string>{"out.mid.1.tmp"}));
+        CHECK_EQ(group, "json2midi keeps user .tmp: directory entries", entryCount(outDir), 3U);
+        CHECK_TRUE(group, "json2midi keeps user .tmp: target written",
+                   fs::exists(outMid) && readTextFile(outMid).rfind("MThd", 0) == 0);
+    }
+    {
+        const fs::path outDir = atomicDir / "render";
+        fs::create_directories(outDir);
+        const fs::path outWav = outDir / "out.wav";
+        writeTextFile(outDir / "out.wav.tmp", "keep me");
+        writeTextFile(outDir / "out.wav.1.tmp", "keep me 1");
+        const RunResult run = runCli({"render", validPath.string(), outWav.string()});
+        CHECK_EQ(group, "render keeps user .tmp: exit 0", run.exitCode, 0);
+        CHECK_EQ(group, "render keeps user .tmp: stderr empty", run.err, std::string());
+        CHECK_EQ(group, "render keeps user .tmp: preset .tmp content", readTextFile(outDir / "out.wav.tmp"), std::string("keep me"));
+        CHECK_EQ(group, "render keeps user .tmp: preset .1.tmp content", readTextFile(outDir / "out.wav.1.tmp"), std::string("keep me 1"));
+        CHECK_EQ(group, "render keeps user .tmp: only preset numbered temp remains",
+                 numberedTemps(outDir, "out.wav"), (std::vector<std::string>{"out.wav.1.tmp"}));
+        CHECK_EQ(group, "render keeps user .tmp: directory entries", entryCount(outDir), 3U);
+        const WavInfo wav = fs::exists(outWav) ? parseWav(readBytesFile(outWav)) : WavInfo();
+        CHECK_TRUE(group, "render keeps user .tmp: target is a 16-bit stereo WAV", wav.valid);
+        if (wav.valid) CHECK_EQ(group, "render keeps user .tmp: frame count 21900", wav.frameCount, 21900U);
+    }
+    {
+        const fs::path outDir = atomicDir / "edit";
+        fs::create_directories(outDir);
+        const fs::path outJson = outDir / "out.json";
+        writeTextFile(outDir / "out.json.tmp", "keep me");
+        writeTextFile(outDir / "out.json.1.tmp", "keep me 1");
+        const RunResult run = runCli({"edit", validPath.string(), emptyCommandsPath.string(), outJson.string()});
+        CHECK_EQ(group, "edit keeps user .tmp: exit 0", run.exitCode, 0);
+        CHECK_EQ(group, "edit keeps user .tmp: stderr empty", run.err, std::string());
+        CHECK_EQ(group, "edit keeps user .tmp: preset .tmp content", readTextFile(outDir / "out.json.tmp"), std::string("keep me"));
+        CHECK_EQ(group, "edit keeps user .tmp: preset .1.tmp content", readTextFile(outDir / "out.json.1.tmp"), std::string("keep me 1"));
+        CHECK_EQ(group, "edit keeps user .tmp: only preset numbered temp remains",
+                 numberedTemps(outDir, "out.json"), (std::vector<std::string>{"out.json.1.tmp"}));
+        CHECK_EQ(group, "edit keeps user .tmp: directory entries", entryCount(outDir), 3U);
+        CHECK_EQ(group, "edit keeps user .tmp: target written",
+                 parseJsonOrNull(readTextFile(outJson)), parseJsonOrNull(kBaseV2));
+    }
+
+    // FR-1: a directory target fails with the frozen message before any temp file is created; the
+    // directory and the preset .tmp files beside it stay untouched (prefixes per data-models 17.1).
+    const fs::path dirTargets = atomicDir / "dir_targets";
+    fs::create_directories(dirTargets);
+    {
+        const fs::path target = dirTargets / "render_target";
+        fs::create_directories(target);
+        writeTextFile(dirTargets / "render_target.tmp", "keep me");
+        writeTextFile(dirTargets / "render_target.1.tmp", "keep me 1");
+        const RunResult run = runCli({"render", validPath.string(), target.string()});
+        CHECK_TRUE(group, "render directory target: non-zero exit", run.exitCode != 0);
+        CHECK_EQ(group, "render directory target: exact stderr", run.err,
+                 std::string("error: WavWriter: output path is a directory: ") + target.string() + "\n");
+        CHECK_TRUE(group, "render directory target: directory retained", fs::is_directory(target));
+        CHECK_EQ(group, "render directory target: directory stays empty", entryCount(target), 0U);
+        CHECK_EQ(group, "render directory target: preset .tmp preserved", readTextFile(dirTargets / "render_target.tmp"), std::string("keep me"));
+        CHECK_EQ(group, "render directory target: preset .1.tmp preserved", readTextFile(dirTargets / "render_target.1.tmp"), std::string("keep me 1"));
+        CHECK_EQ(group, "render directory target: no new numbered temp file",
+                 numberedTemps(dirTargets, "render_target"), (std::vector<std::string>{"render_target.1.tmp"}));
+    }
+    {
+        const fs::path target = dirTargets / "edit_target";
+        fs::create_directories(target);
+        writeTextFile(dirTargets / "edit_target.tmp", "keep me");
+        writeTextFile(dirTargets / "edit_target.1.tmp", "keep me 1");
+        const RunResult run = runCli({"edit", validPath.string(), emptyCommandsPath.string(), target.string()});
+        CHECK_TRUE(group, "edit directory target: non-zero exit", run.exitCode != 0);
+        CHECK_EQ(group, "edit directory target: exact stderr", run.err,
+                 std::string("error: Project JSON: output path is a directory: ") + target.string() + "\n");
+        CHECK_TRUE(group, "edit directory target: directory retained", fs::is_directory(target));
+        CHECK_EQ(group, "edit directory target: directory stays empty", entryCount(target), 0U);
+        CHECK_EQ(group, "edit directory target: preset .tmp preserved", readTextFile(dirTargets / "edit_target.tmp"), std::string("keep me"));
+        CHECK_EQ(group, "edit directory target: preset .1.tmp preserved", readTextFile(dirTargets / "edit_target.1.tmp"), std::string("keep me 1"));
+        CHECK_EQ(group, "edit directory target: no new numbered temp file",
+                 numberedTemps(dirTargets, "edit_target"), (std::vector<std::string>{"edit_target.1.tmp"}));
+    }
+    {
+        const fs::path target = dirTargets / "json2midi_target";
+        fs::create_directories(target);
+        writeTextFile(dirTargets / "json2midi_target.tmp", "keep me");
+        writeTextFile(dirTargets / "json2midi_target.1.tmp", "keep me 1");
+        const RunResult run = runCli({"json2midi", validPath.string(), target.string()});
+        CHECK_TRUE(group, "json2midi directory target: non-zero exit", run.exitCode != 0);
+        CHECK_EQ(group, "json2midi directory target: exact stderr", run.err,
+                 std::string("error: output path is a directory: ") + target.string() + "\n");
+        CHECK_TRUE(group, "json2midi directory target: directory retained", fs::is_directory(target));
+        CHECK_EQ(group, "json2midi directory target: directory stays empty", entryCount(target), 0U);
+        CHECK_EQ(group, "json2midi directory target: preset .tmp preserved", readTextFile(dirTargets / "json2midi_target.tmp"), std::string("keep me"));
+        CHECK_EQ(group, "json2midi directory target: preset .1.tmp preserved", readTextFile(dirTargets / "json2midi_target.1.tmp"), std::string("keep me 1"));
+        CHECK_EQ(group, "json2midi directory target: no new numbered temp file",
+                 numberedTemps(dirTargets, "json2midi_target"), (std::vector<std::string>{"json2midi_target.1.tmp"}));
+    }
+
+    // FR-2 (docs/requirements.md v0.9.2 FR-2, data-models 17.2): saving the project into another
+    // directory rebases audioSources[].path to ../v092_a/take.wav, so the edited project renders
+    // the original +1000 source rather than v092_b's same-named -1000 decoy.
+    {
+        const fs::path dirA = gTmpDir / "v092_a";
+        const fs::path dirB = gTmpDir / "v092_b";
+        fs::create_directories(dirA);
+        fs::create_directories(dirB);
+        const std::pair<std::int16_t, std::int16_t> plusFrame{1000, 1000};
+        const std::pair<std::int16_t, std::int16_t> minusFrame{-1000, -1000};
+        writePcmWav(dirA / "take.wav", std::vector<std::pair<std::int16_t, std::int16_t>>(100, plusFrame));
+        writePcmWav(dirB / "take.wav", std::vector<std::pair<std::int16_t, std::int16_t>>(100, minusFrame));
+        const json source = json{{"id", "s4"}, {"path", "take.wav"}, {"sampleRate", 48000},
+                                 {"channels", 2}, {"frameCount", 100}};
+        json track = v2Track("t1", json::array({v4AudioClip("c5", 0, 4, "s4")}));
+        track["name"] = "Audio";
+        const json project = v4AudioProject(json::array({source}), json::array({track}));
+        writeTextFile(dirA / "project.json", project.dump());
+
+        const fs::path wavA = gTmpDir / "v092_a_rendered.wav";
+        const fs::path wavB = gTmpDir / "v092_b_rendered.wav";
+        fs::remove(wavA);
+        fs::remove(wavB);
+        const RunResult renderA = runCli({"render", (dirA / "project.json").string(), wavA.string()});
+        CHECK_EQ(group, "cross-dir save: render source project exit 0", renderA.exitCode, 0);
+        CHECK_EQ(group, "cross-dir save: render source project stderr empty", renderA.err, std::string());
+
+        const fs::path edited = dirB / "edited.json";
+        fs::remove(edited);
+        const RunResult editRun = runCli({"edit", (dirA / "project.json").string(),
+                                          emptyCommandsPath.string(), edited.string()});
+        CHECK_EQ(group, "cross-dir save: edit exit 0", editRun.exitCode, 0);
+        CHECK_EQ(group, "cross-dir save: edit stderr empty", editRun.err, std::string());
+        const json editedJson = fs::exists(edited) ? parseJsonOrNull(readTextFile(edited)) : json();
+        CHECK_TRUE(group, "cross-dir save: edited output parses", editedJson.is_object());
+        if (editedJson.is_object() && editedJson.contains("audioSources") &&
+            editedJson["audioSources"].size() == 1U) {
+            CHECK_EQ(group, "cross-dir save: audio source id kept", editedJson["audioSources"][0].value("id", ""), std::string("s4"));
+            CHECK_EQ(group, "cross-dir save: audio source path rebased", editedJson["audioSources"][0].value("path", ""),
+                     std::string("../v092_a/take.wav"));
+        } else {
+            CHECK_TRUE(group, "cross-dir save: edited output has one audio source", false);
+        }
+
+        const RunResult renderB = runCli({"render", edited.string(), wavB.string()});
+        CHECK_EQ(group, "cross-dir save: render edited project exit 0", renderB.exitCode, 0);
+        CHECK_EQ(group, "cross-dir save: render edited project stderr empty", renderB.err, std::string());
+        const WavBytes bytesA = fs::exists(wavA) ? readBytesFile(wavA) : WavBytes();
+        const WavBytes bytesB = fs::exists(wavB) ? readBytesFile(wavB) : WavBytes();
+        CHECK_TRUE(group, "cross-dir save: a.wav non-empty", !bytesA.empty());
+        CHECK_TRUE(group, "cross-dir save: b.wav byte-identical to a.wav", !bytesB.empty() && bytesB == bytesA);
+        const WavInfo infoA = parseWav(bytesA);
+        const WavInfo infoB = parseWav(bytesB);
+        CHECK_TRUE(group, "cross-dir save: a.wav parses", infoA.valid);
+        CHECK_TRUE(group, "cross-dir save: b.wav parses", infoB.valid);
+        if (infoA.valid) {
+            CHECK_EQ(group, "cross-dir save: a.wav frame count 100", infoA.frameCount, 100U);
+            CHECK_EQ(group, "cross-dir save: a.wav first left sample +1000", infoA.left[0], static_cast<std::int16_t>(1000));
+            CHECK_EQ(group, "cross-dir save: a.wav first right sample +1000", infoA.right[0], static_cast<std::int16_t>(1000));
+        }
+        if (infoB.valid) {
+            CHECK_EQ(group, "cross-dir save: b.wav first left sample +1000 (original source, not the v092_b -1000 decoy)",
+                     infoB.left[0], static_cast<std::int16_t>(1000));
+            CHECK_EQ(group, "cross-dir save: b.wav first right sample +1000", infoB.right[0], static_cast<std::int16_t>(1000));
+        }
+        if (bytesA.size() >= 46U) {
+            CHECK_EQ(group, "cross-dir save: first PCM sample at offset 44 is +1000 (LE)", readLe16(bytesA, 44),
+                     static_cast<std::uint16_t>(1000));
+        } else {
+            CHECK_TRUE(group, "cross-dir save: a.wav has PCM samples", false);
+        }
+    }
+
+    // FR-3 (docs/requirements.md v0.9.2 FR-3, data-models 17.3): a GBK (non-UTF-8) SMF track name is
+    // replaced with the default name Track 1, reported as a warning, and the JSON stays readable.
+    {
+        const Bytes gbkTrack = bytes({0x00, 0xFF, 0x03, 0x04, 0xD2, 0xF4, 0xC9, 0xAB,
+                                      0x00, 0x90, 0x3C, 0x64, 0x81, 0x70, 0x80, 0x3C, 0x00,
+                                      0x00, 0xFF, 0x2F, 0x00});
+        const fs::path inMid = gTmpDir / "v092_gbk.mid";
+        const fs::path outJson = gTmpDir / "v092_gbk.json";
+        fs::remove(outJson);
+        writeBytesFile(inMid, smf(0, 960, {gbkTrack}));
+        const RunResult run = runCli({"midi2json", inMid.string(), outJson.string()});
+        CHECK_EQ(group, "GBK track name: midi2json exit 0", run.exitCode, 0);
+        CHECK_TRUE(group, "GBK track name: stderr contains non-UTF-8 warning",
+                   run.err.find("warning: SMF track 1: non-UTF-8 track name replaced with \"Track 1\"") != std::string::npos);
+        CHECK_EQ(group, "GBK track name: exact stderr", run.err,
+                 std::string("warning: SMF track 1: non-UTF-8 track name replaced with \"Track 1\"\n"));
+        CHECK_TRUE(group, "GBK track name: output JSON written", fs::exists(outJson));
+        const json parsed = fs::exists(outJson) ? parseJsonOrNull(readTextFile(outJson)) : json();
+        CHECK_TRUE(group, "GBK track name: output parses", parsed.is_object());
+        if (parsed.is_object() && parsed.contains("tracks") && parsed["tracks"].size() == 1U) {
+            CHECK_EQ(group, "GBK track name: replaced with Track 1", parsed["tracks"][0].value("name", ""), std::string("Track 1"));
+        } else {
+            CHECK_TRUE(group, "GBK track name: one track present", false);
+        }
+        const RunResult showRun = runCli({"show", outJson.string()});
+        CHECK_EQ(group, "GBK track name: show exit 0", showRun.exitCode, 0);
+        CHECK_EQ(group, "GBK track name: show stderr empty", showRun.err, std::string());
+        CHECK_TRUE(group, "GBK track name: show stdout contains tracks=1", showRun.out.find("tracks=1") != std::string::npos);
+    }
+
+    // FR-8 (docs/requirements.md v0.9.2 FR-8, data-models 17.8): the imported clip covers the trailing
+    // CC64 release at relative tick 960 (length 961), so render sustains it to 26400 frames.
+    {
+        const Bytes pedalTrack = bytes({0x00, 0xB0, 0x40, 0x7F,
+                                        0x00, 0x90, 0x3C, 0x64,
+                                        0x81, 0x70, 0x80, 0x3C, 0x00,
+                                        0x85, 0x50, 0xB0, 0x40, 0x00,
+                                        0x00, 0xFF, 0x2F, 0x00});
+        CHECK_EQ(group, "trailing CC64: fixture track length 0x16", pedalTrack.size(), static_cast<std::size_t>(0x16));
+        const fs::path inMid = gTmpDir / "v092_pedal.mid";
+        const fs::path outJson = gTmpDir / "v092_pedal.json";
+        const fs::path outWav = gTmpDir / "v092_pedal.wav";
+        fs::remove(outJson);
+        fs::remove(outWav);
+        writeBytesFile(inMid, smf(0, 960, {pedalTrack}));
+        const RunResult run = runCli({"midi2json", inMid.string(), outJson.string()});
+        CHECK_EQ(group, "trailing CC64: midi2json exit 0", run.exitCode, 0);
+        CHECK_EQ(group, "trailing CC64: midi2json stderr empty", run.err, std::string());
+        const json parsed = fs::exists(outJson) ? parseJsonOrNull(readTextFile(outJson)) : json();
+        CHECK_TRUE(group, "trailing CC64: project parses", parsed.is_object());
+        if (parsed.is_object() && parsed.contains("tracks") && parsed["tracks"].size() == 1U &&
+            parsed["tracks"][0].contains("clips") && parsed["tracks"][0]["clips"].size() == 1U) {
+            const json& clip = parsed["tracks"][0]["clips"][0];
+            CHECK_EQ(group, "trailing CC64: clip lengthTicks 961", clip.value("lengthTicks", -1), 961);
+            bool releaseInsideClip = false;
+            if (clip.contains("controlEvents") && clip["controlEvents"].is_array()) {
+                for (const auto& ev : clip["controlEvents"]) {
+                    if (ev.value("type", "") == "control_change" && ev.value("number", -1) == 64 &&
+                        ev.value("value", -1) == 0 && ev.value("tick", -1) == 960) {
+                        releaseInsideClip = true;
+                    }
+                }
+            }
+            CHECK_TRUE(group, "trailing CC64: CC64 release at relative tick 960 inside clip window", releaseInsideClip);
+        } else {
+            CHECK_TRUE(group, "trailing CC64: one track with one clip", false);
+        }
+        const RunResult renderRun = runCli({"render", outJson.string(), outWav.string()});
+        CHECK_EQ(group, "trailing CC64: render exit 0", renderRun.exitCode, 0);
+        CHECK_EQ(group, "trailing CC64: render stderr empty", renderRun.err, std::string());
+        CHECK_TRUE(group, "trailing CC64: render stdout contains frames=26400",
+                   renderRun.out.find("frames=26400") != std::string::npos);
+        CHECK_EQ(group, "trailing CC64: render exact summary", renderRun.out,
+                 std::string("rendered: sampleRate=48000 channels=2 frames=26400 duration=0.550s\n"));
+        const WavInfo wav = fs::exists(outWav) ? parseWav(readBytesFile(outWav)) : WavInfo();
+        CHECK_TRUE(group, "trailing CC64: WAV parses", wav.valid);
+        if (wav.valid) CHECK_EQ(group, "trailing CC64: WAV frame count 26400", wav.frameCount, 26400U);
+    }
+
+    // FR-6 (docs/requirements.md v0.9.2 FR-6, data-models 17.6): a raw NUL byte (and anything after
+    // it) is rejected by all three JSON entry points with the layer's exact message.
+    {
+        const fs::path cleanQuery = gTmpDir / "v092_valid_query.json";
+        writeTextFile(cleanQuery, "{\"schema\":1,\"queries\":[{\"op\":\"list_tracks\"}]}");
+        const RunResult cleanQueryRun = runCli({"query", validPath.string(), cleanQuery.string()});
+        CHECK_EQ(group, "raw NUL: valid query input still exits 0", cleanQueryRun.exitCode, 0);
+
+        const fs::path nulProject = gTmpDir / "v092_nul_project.json";
+        const fs::path nulCommands = gTmpDir / "v092_nul_commands.json";
+        const fs::path nulQuery = gTmpDir / "v092_nul_query.json";
+        writeTextFile(nulProject, kBaseV2 + std::string(1, '\0') + "garbage");
+        writeTextFile(nulCommands, commandFile(json::array()).dump() + std::string(1, '\0') + "garbage");
+        writeTextFile(nulQuery, readTextFile(cleanQuery) + std::string(1, '\0') + "garbage");
+
+        const RunResult showRun = runCli({"show", nulProject.string()});
+        CHECK_TRUE(group, "raw NUL project: show non-zero exit", showRun.exitCode != 0);
+        CHECK_EQ(group, "raw NUL project: show exact stderr", showRun.err,
+                 std::string("error: Project JSON: invalid JSON: raw NUL byte in input\n"));
+        CHECK_EQ(group, "raw NUL project: show no stdout", showRun.out, std::string());
+
+        const fs::path editOut = gTmpDir / "v092_nul_edit_out.json";
+        fs::remove(editOut);
+        const RunResult editRun = runCli({"edit", validPath.string(), nulCommands.string(), editOut.string()});
+        CHECK_TRUE(group, "raw NUL commands: edit non-zero exit", editRun.exitCode != 0);
+        CHECK_EQ(group, "raw NUL commands: edit exact stderr", editRun.err,
+                 std::string("error: Command JSON: invalid JSON: raw NUL byte in input\n"));
+        CHECK_TRUE(group, "raw NUL commands: edit writes no output", !fs::exists(editOut));
+
+        const RunResult queryRun = runCli({"query", validPath.string(), nulQuery.string()});
+        CHECK_TRUE(group, "raw NUL query: query non-zero exit", queryRun.exitCode != 0);
+        CHECK_EQ(group, "raw NUL query: query exact stderr", queryRun.err,
+                 std::string("error: Query JSON: invalid JSON: raw NUL byte in input\n"));
+        CHECK_EQ(group, "raw NUL query: query no stdout", queryRun.out, std::string());
+
+        // json2midi is the Project JSON export path: it loads the project through ProjectJson::read.
+        const fs::path j2mOut = gTmpDir / "v092_nul_out.mid";
+        fs::remove(j2mOut);
+        const RunResult j2mRun = runCli({"json2midi", nulProject.string(), j2mOut.string()});
+        CHECK_TRUE(group, "raw NUL project: json2midi non-zero exit", j2mRun.exitCode != 0);
+        CHECK_EQ(group, "raw NUL project: json2midi exact stderr", j2mRun.err,
+                 std::string("error: Project JSON: invalid JSON: raw NUL byte in input\n"));
+        CHECK_TRUE(group, "raw NUL project: json2midi writes no output", !fs::exists(j2mOut));
+
+        // midi2json reads SMF, not Project JSON: the JSON text fails in the SMF reader and still
+        // writes no output. (The issue draft named midi2json for the Project JSON message; the
+        // Project JSON entry on the export path is json2midi, checked above.)
+        const fs::path m2jOut = gTmpDir / "v092_nul_out.json";
+        fs::remove(m2jOut);
+        const RunResult m2jRun = runCli({"midi2json", nulProject.string(), m2jOut.string()});
+        CHECK_TRUE(group, "raw NUL project: midi2json non-zero exit", m2jRun.exitCode != 0);
+        CHECK_TRUE(group, "raw NUL project: midi2json writes no output", !fs::exists(m2jOut));
+    }
+
+    // FR-12 (docs/requirements.md v0.9.2 FR-12, data-models 17.12): a status byte in a channel
+    // message data position (bend low byte 0x80) is a parse error with the exact message.
+    {
+        const Bytes badBendTrack = bytes({0x00, 0xE0, 0x80, 0x00, 0x00, 0x90, 0x3C, 0x64,
+                                          0x81, 0x70, 0x80, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00});
+        CHECK_EQ(group, "SMF data byte: bad-bend track length 0x11", badBendTrack.size(), static_cast<std::size_t>(0x11));
+        const fs::path badIn = gTmpDir / "v092_bend.mid";
+        const fs::path badOut = gTmpDir / "v092_bend.json";
+        fs::remove(badOut);
+        writeBytesFile(badIn, smf(0, 960, {badBendTrack}));
+        const RunResult badRun = runCli({"midi2json", badIn.string(), badOut.string()});
+        CHECK_TRUE(group, "SMF data byte: 0x80 data byte non-zero exit", badRun.exitCode != 0);
+        CHECK_EQ(group, "SMF data byte: exact stderr", badRun.err,
+                 std::string("error: SMF: data byte out of range: 0x80\n"));
+        CHECK_TRUE(group, "SMF data byte: no output written", !fs::exists(badOut));
+
+        // Control: the same bend with data bytes 00 01 (value (1 << 7) | 0 = 128) parses.
+        const Bytes okBendTrack = bytes({0x00, 0xE0, 0x00, 0x01, 0x00, 0x90, 0x3C, 0x64,
+                                         0x81, 0x70, 0x80, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00});
+        CHECK_EQ(group, "SMF data byte: legal-bend track length 0x11", okBendTrack.size(), static_cast<std::size_t>(0x11));
+        const fs::path okIn = gTmpDir / "v092_bend_ok.mid";
+        const fs::path okOut = gTmpDir / "v092_bend_ok.json";
+        fs::remove(okOut);
+        writeBytesFile(okIn, smf(0, 960, {okBendTrack}));
+        const RunResult okRun = runCli({"midi2json", okIn.string(), okOut.string()});
+        CHECK_EQ(group, "SMF data byte: legal bend exit 0", okRun.exitCode, 0);
+        CHECK_EQ(group, "SMF data byte: legal bend stderr empty", okRun.err, std::string());
+        const json okJson = fs::exists(okOut) ? parseJsonOrNull(readTextFile(okOut)) : json();
+        CHECK_TRUE(group, "SMF data byte: legal bend project parses", okJson.is_object());
+        bool bendParsed = false;
+        if (okJson.is_object() && okJson.contains("tracks") && okJson["tracks"].size() == 1U &&
+            okJson["tracks"][0].contains("clips") && okJson["tracks"][0]["clips"].size() == 1U &&
+            okJson["tracks"][0]["clips"][0].contains("controlEvents")) {
+            for (const auto& ev : okJson["tracks"][0]["clips"][0]["controlEvents"]) {
+                if (ev.value("type", "") == "pitch_bend" && ev.value("value", -1) == 128) bendParsed = true;
+            }
+        }
+        CHECK_TRUE(group, "SMF data byte: legal bend yields pitch_bend value 128", bendParsed);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -6985,6 +7389,7 @@ int main(int argc, char** argv) {
     testV09V4ToV5Migration();
     testV09EffectsRender();
     testV091();
+    testV092(gCliPath.string());
 
     std::cout << "\nchecks=" << gChecks << " failures=" << gFailures << "\n";
     return gFailures == 0 ? 0 : 1;

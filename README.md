@@ -4,8 +4,7 @@
 
 ## 当前版本
 
-**v0.9.2：测试反馈修复**（设计已冻结，2026-12-31：修 issue #128 的 12 项（原子写唯一临时文件、跨目录另存重算音频源路径、非 UTF-8 轨道名替换警告、`Editor` 历史栈分配失败不变（已实现）、`nextId` 上限（已实现）、JSON 原始 NUL 拒绝、`eq` 按采样率校验频段频率、导入 `lengthTicks` 覆盖最后控制事件、`session` 设备退出清理、`TempoMap` 精确累计、旁路效果不参与 `locate` 重置、SMF 数据字节 7 位校验）；不改数据结构/schema/命令/查询/正常输出；待实现）
-
+**v0.9.2：测试反馈修复**（设计已冻结，2026-12-31：修 issue #128 的 12 项（原子写唯一临时文件（已实现）、跨目录另存重算音频源路径（已实现）、非 UTF-8 轨道名替换警告、`Editor` 历史栈分配失败不变（已实现）、`nextId` 上限（已实现）、JSON 原始 NUL 拒绝（已实现）、`eq` 按采样率校验频段频率（已实现）、导入 `lengthTicks` 覆盖最后控制事件、`session` 设备退出清理、`TempoMap` 精确累计、旁路效果不参与 `locate` 重置（已实现）、SMF 数据字节 7 位校验）；不改数据结构/schema/命令/查询/正常输出；待实现）
 **v0.9.1：审计修复**（已发布，2026-12-30：修复 6 项实现与冻结文档不一致的问题：`PlaybackSession` 状态发布 release/acquire、`Renderer::prepare` 强异常安全、`automation` lane 唯一性、文件读写目录路径、`WavWriter` 的 `sampleRate` 上限、CLI `play` 观察设备退出；验收套件追加 v0.9.1 检查、3099 检查；不改数据结构/schema/命令/查询/正常输出）
 
 **v0.9.0：效果与插件**（已发布，2026-12-29：`Effect` 模型、`Track.effects` 插入链与 `daw.project` v5（v1–v4 自动迁移）；Track JSON 输出 `effects` 与效果命令 `add/remove_effect`/`set_effect_enabled`/`set_effect_param`/`move_effect`（命令 JSON 47 op）；内置效果 `eq`/`compressor`/`delay`/`reverb` 与 `Renderer` 每轨效果链；验收套件更新到 v0.9.0、3076 检查；发送/返回与总线、轨道分组、延迟补偿、插件宿主抽象推迟到 v0.10.0）

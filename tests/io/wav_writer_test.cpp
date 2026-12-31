@@ -411,3 +411,105 @@ TEST_CASE(wavWriterRejectsSampleRateAboveByteRateLimit) {
     CHECK(!std::filesystem::exists(outPath));
     CHECK(!std::filesystem::exists(std::filesystem::path(outPath.string() + ".tmp")));
 }
+
+namespace {
+
+template <typename Fn>
+std::string wavRuntimeError(Fn&& fn) {
+    try {
+        fn();
+    } catch (const std::runtime_error& error) {
+        return error.what();
+    }
+    return "<no error>";
+}
+
+std::vector<std::string> wavDirectoryEntries(const std::filesystem::path& dir) {
+    std::vector<std::string> names;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        names.push_back(entry.path().filename().string());
+    }
+    return names;
+}
+
+std::string wavFileText(const std::filesystem::path& path) {
+    const std::vector<std::uint8_t> bytes = readFileBytes(path);
+    return std::string(bytes.begin(), bytes.end());
+}
+
+}  // namespace
+
+TEST_CASE(wavWriterSaveUsesUniqueTempAndKeepsUserTmpFiles) {
+    const auto root = tempDir("daw_wav_writer_unique_temp");
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    std::filesystem::create_directories(root);
+    const float samples[] = {0.25f, -0.25f, 0.5f, -0.5f};
+    const WavFormat format{48000, 2, 16};
+
+    // Success path: pre-existing <target>.tmp and <target>.1.tmp keep their content,
+    // an existing target is replaced, and no numbered temp file is left behind.
+    const auto successDir = root / "success";
+    std::filesystem::create_directories(successDir);
+    const auto target = successDir / "out.wav";
+    writeText(target, "old wav");
+    const auto userTmp = std::filesystem::path(target.string() + ".tmp");
+    const auto userTmp1 = std::filesystem::path(target.string() + ".1.tmp");
+    writeText(userTmp, "keep me");
+    writeText(userTmp1, "keep me 1");
+
+    WavWriter::save(target, samples, 2, format);
+    CHECK(readFileBytes(target) == WavWriter::serialize(samples, 2, format));
+    CHECK(wavFileText(userTmp) == "keep me");
+    CHECK(wavFileText(userTmp1) == "keep me 1");
+    CHECK(!std::filesystem::exists(std::filesystem::path(target.string() + ".2.tmp")));
+    CHECK(wavDirectoryEntries(successDir).size() == 3U);
+
+    // Directory target: fails before any temp file is created; preset temp files stay
+    // and no numbered temp file appears next to the directory.
+    const auto dirCase = root / "dir_case";
+    std::filesystem::create_directories(dirCase);
+    const auto dirTarget = dirCase / "out.wav";
+    std::filesystem::create_directories(dirTarget);
+    const auto dirTmp = std::filesystem::path(dirTarget.string() + ".tmp");
+    const auto dirTmp1 = std::filesystem::path(dirTarget.string() + ".1.tmp");
+    writeText(dirTmp, "keep me");
+    writeText(dirTmp1, "keep me 1");
+    CHECK(wavRuntimeError([&] { WavWriter::save(dirTarget, samples, 2, format); }) ==
+          "WavWriter: output path is a directory: " + dirTarget.string());
+    CHECK(std::filesystem::is_directory(dirTarget));
+    CHECK(std::filesystem::is_empty(dirTarget));
+    CHECK(wavFileText(dirTmp) == "keep me");
+    CHECK(wavFileText(dirTmp1) == "keep me 1");
+    CHECK(wavDirectoryEntries(dirCase).size() == 3U);
+
+    // Missing parent directory: all 32 exclusive-open attempts fail, the reported path is
+    // the last attempt, and nothing is created.
+    const auto missingParent = root / "missing_parent";
+    const auto missingTarget = missingParent / "out.wav";
+    CHECK(wavRuntimeError([&] { WavWriter::save(missingTarget, samples, 2, format); }) ==
+          "WavWriter: cannot open output file: " + missingTarget.string() + ".32.tmp");
+    CHECK(!std::filesystem::exists(missingParent));
+}
+
+TEST_CASE(wavWriterSaveToNonAsciiPath) {
+    const auto root = tempDir("daw_wav_writer_non_ascii");
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    std::filesystem::create_directories(root);
+    const std::filesystem::path target =
+        root / std::filesystem::path(std::u8string(u8"鸟之诗.wav"));
+    const float samples[] = {0.5f, -0.5f};
+    WavWriter::save(target, samples, 1, kFormat);
+    CHECK(readFileBytes(target) == WavWriter::serialize(samples, 1, kFormat));
+
+    // A pre-existing <target>.tmp next to the non-ASCII target is skipped and kept.
+    const std::filesystem::path userTmp =
+        root / std::filesystem::path(std::u8string(u8"鸟之诗.wav.tmp"));
+    writeText(userTmp, "keep me");
+    WavWriter::save(target, samples, 1, kFormat);
+    CHECK(wavFileText(userTmp) == "keep me");
+    const std::filesystem::path numbered =
+        root / std::filesystem::path(std::u8string(u8"鸟之诗.wav.1.tmp"));
+    CHECK(!std::filesystem::exists(numbered));
+}

@@ -4,9 +4,25 @@
 
 ### Fixed
 
+- `engine`：`eq` 按采样率校验非恒等频段频率（`effects.cpp` 的 `EffectProcessor::prepare`）：对 `lowGainDb`/`midGainDb`/`highGainDb` 不为 0 的频段按 low → mid → high 顺序检查 `2.0 * freqHz >= sampleRate`，不满足抛 `std::invalid_argument(prefix + "effect '<id>' parameter '<name>' is out of range for sampleRate")`（`<name>` 为 `lowFreqHz`/`midFreqHz`/`highFreqHz`）；恒等段（gain 为 0）不检查；15.2 静态参数表与 `validateEffectParameters`/`buildRenderSnapshot` 不变，静态表范围错误仍在采样率检查之前；失败保留旧 prepared 状态（`docs/data-models.md` 17.7）。
+
+- `engine`：旁路效果不参与 `locate` 的重置开销（`effects.cpp` 的 `EffectProcessor::reset()`）：`bypassed_ == true` 时直接返回（旁路效果照常不更新状态，状态恒为 `prepare` 后的初值），`enabled == true` 的清零语义不变；`reset()` 仍 `noexcept`、零分配（`docs/data-models.md` 17.11）。
+
+- `tests`：`tests/engine/render_snapshot_effects_test.cpp` 追加 `effectProcessorEqRejectsBandFrequenciesAtOrAboveNyquist`（16 kHz 高架 12000 拒绝与精确消息、8000/8001 拒绝、7999 与 48 kHz 16000 通过、中/低频段边界、多违规 low→mid→high 顺序、恒等段与全零 gain 通过、静态表错误仍在先、失败保留旧输出）与 `eqAt16kHighShelfImpulseStaysFinite`（16 kHz 合法高架单位脉冲 4096 帧有限且峰值 < 10）；`tests/engine/renderer_effects_test.cpp` 追加 `rendererPrepareRejectsEqBandsAtNyquistAndKeepsPriorState`、`rendererLocateBypassedEffectsMatchEmptyChain`、`rendererLocateBypassedChainDoesNotAllocate`、`rendererLocateBypassedDelayChainStaysWithinBudget`（8 个旁路 delay 1000 次 `locate` < 200 ms）、`rendererLocateStillResetsEnabledDelay`；`tests/engine/renderer_locate_test.cpp` 追加 `locateBypassedEffectsMatchEmptyChain`、`locateBypassedDelayChainWithinBudget`、`locateEnabledDelayStillResetsState`（819 测试）。
+
+- `io`：三处原子写（`ProjectJson::save`、`WavWriter::save`、CLI `writeBytesAtomically`）改为独占创建唯一临时文件 `<目标文件名>.<N>.tmp`（`std::filesystem::path` 拼接；Windows `_wfopen(..., L"wbx")` 宽字符路径、其他平台 `std::fopen(..., "wbx")`，`N` 1..32；全部失败报既有 `cannot open output file: <tempPath>`），写失败只删本次临时文件；替换直接 `rename`，**任何**失败都不再 `remove(path)`（旧目标保留），失败后目标为目录时报 `output path is a directory: <path>`；三处都在创建临时文件前做目录检查（`WavWriter::save` 由 `rename` 失败后移到创建前）；预先存在的 `<目标>.tmp`/`<目标>.1.tmp` 不再被截断或删除，非 ASCII 目标路径可保存（`docs/data-models.md` 17.1）。
+
+- `io`/`cli`：`ProjectJson::read`、`CommandJson::parse`、`QueryJson::run` 在解析前拒绝原始 `0x00` 字节，抛 `ProjectJsonError`/`CommandJsonError`/`QueryJsonError` 的 `invalid JSON: raw NUL byte in input`（`Project JSON: `/`Command JSON: `/`Query JSON: ` 前缀；`\u0000` 转义与末尾空白仍合法；不修改 nlohmann；`docs/data-models.md` 17.6）。
+
+- `tests`：`tests/io/wav_writer_test.cpp`、`tests/io/project_json_test.cpp`、`tests/io/command_json_test.cpp`、`tests/io/query_json_test.cpp`、`tests/cli_test.cpp` 追加用例：预置 `.tmp`/`.1.tmp` 在成功与失败后保留、无编号临时文件残留、非 ASCII 目标路径保存、缺失父目录报 `.32.tmp` 路径、目录目标无临时文件；三个 JSON 入口对 `\0`/`\0garbage` 的精确错误消息、`\u0000` 转义仍可解析、普通垃圾消息不变；CLI `show`/`edit`/`query`/`json2midi` 的 NUL 输入（`edit` 不写输出）与 `json2midi`/`render`/`edit` 预置 `.tmp` 保留（新增 9 个用例）。
+
 - `core`：`Editor` 历史栈分配失败强异常安全（`editor.cpp`）：`executeBatch` 先在局部工程上执行命令，成功后先把事务前工程拷贝入 `undo_`（可能抛 `std::bad_alloc`，抛错时 `project`/`version`/两栈均未改），再以不抛出的移动/标量赋值提交 `project`、`version`、清空 `redo_`（无论 `undoLimit` 是否为 0）与裁剪 `undo_`；`undo`/`redo` 先把当前工程拷贝入目标栈（`undo` 入 `redo_`、`redo` 入 `undo_`，`undoLimit_ == 0` 时不分配），成功后再移动恢复工程并按 `max(恢复目标 nextId, 当前工程 nextId)` 设置 `nextId`；私有 `pushUndo` 移除，公开 API 不变；`document.cpp` 的 `allocateId` 在 `nextId >= kMaxIdSequence` 时抛 `std::out_of_range("ID sequence exhausted")` 且不改 `nextId`（最大可分配序号 `0xFFFFFFFE`，`nextId == 0xFFFFFFFF` 合法可保存）（`docs/data-models.md` 17.4、17.5）。
 
 - `tests`：`tests/core/editor_test.cpp` 追加 `editorHistoryAllocationFailureLeavesStateUnchanged`（`failAllocationsAfter` 对 `executeBatch`/`undo`/`redo` 逐分配点注入，`project() == 原工程`、`version`/两栈深度不变，之后继续编辑结果与对照一致）、`editorZeroUndoLimitExecuteBatchClearsRedo`、`editorZeroUndoLimitConstructorExecuteBatchClearsRedo`；`tests/core/document_test.cpp` 追加 `documentAllocateIdRejectsAtMaxIdSequence`、`documentExhaustedIdSequenceRollsBackEditorBatch`；`tests/io/project_json_test.cpp` 更新 `allocateId` 上限断言（`nextId = kMaxIdSequence - 1` 分配 `t4294967294`、`nextId == kMaxIdSequence`、再分配抛 `std::out_of_range`）（814 测试）。
+
+- `cli`：跨目录另存重算相对音频源路径（`cli_app.cpp`）：`edit <in> <commands> <out>` 与 `session save <out>` 写盘前在局部工程副本上把相对 `audioSources[].path` 从旧基准（输入工程父目录 / 会话当前基准）重算为相对新输出目录（`oldAbs = absolute(oldBase).lexically_normal()` 与 `newAbs` 相同则不改；绝对路径不变；`abs = (oldAbs / stored).lexically_normal()`，`rel = abs.lexically_relative(newAbs)`，空则写 `abs` 的 `/` 分隔 UTF-8、`"."` 保留原串、否则写 `rel`）；不修改 `Editor` 手中的工程；`session <project.json>` 的当前基准初始为工程文件父目录、每次成功 `save` 后更新为输出目录、失败不变；公开 `runSession` 签名不变（无工程路径时跳过重算，v0.8.0 FR-5 按 CWD 解析不变）；`docs/data-models.md` 17.2。
+
+- `tests`：`tests/cli_test.cpp` 追加 `cliEditCrossDirectorySaveRebasesAudioSourcePaths`、`cliEditSameDirectorySaveKeepsAudioSourcePaths`、`cliEditSourcePathResolvingToNewBaseKeepsOriginalString`、`cliEditTargetDirectoryWithoutSourceStillResolvesToOriginalSource`、`cliEditAbsoluteAudioSourcePathIsUnchanged`、`cliSessionSaveRebasesAudioSourcePathsAcrossDirectories`（7 个用例，含跨目录渲染 PCM 逐字节相等与首样本 +1000、同目录/等价写法不变、绝对路径不变、`session` 连续 `save` 与失败不改基准、内存工程 `path` 不变）。
 
 ## v0.9.1 - 2026-12-30
 

@@ -10,6 +10,7 @@
 #include "daw/engine/synth_preset.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -984,4 +985,219 @@ TEST_CASE(playbackSessionUpdateSnapshotToEffectsResetsStateAndDoesNotLeak) {
         const std::vector<float> still = streamCallbacks(session, 512, 1);
         checkEquals(still, sliceOf(bitExactOffline(original), 1024, 512), "after failed update");
     }
+}
+
+// --- v0.9.2 FR-7: eq sample-rate validation through Renderer::prepare ----------------------------
+
+TEST_CASE(rendererPrepareRejectsEqBandsAtNyquistAndKeepsPriorState) {
+    // 16 kHz with an active high shelf at 12000 Hz: the static table accepts it, the
+    // sample-rate check rejects it with the RenderSnapshot prefix and the exact message.
+    auto sampleRateEq = [](double highFreqHz, double highGainDb) {
+        Effect effect = makeEffect("f2", EffectKind::Eq);
+        setParam(effect, "highFreqHz", highFreqHz);
+        setParam(effect, "highGainDb", highGainDb);
+        return effect;
+    };
+    {
+        const RenderSnapshot bad =
+            withEffectOnTrack0(makeTrack(), {sampleRateEq(12000.0, 6.0)});
+        Renderer renderer(bad);
+        CHECK(invalidMessage([&] { renderer.prepare({16000, kBlockSize}); }) ==
+              "RenderSnapshot: effect 'f2' parameter 'highFreqHz' is out of range for sampleRate");
+        // 48 kHz accepts the same snapshot.
+        CHECK(!throwsInvalidArgument([&] { renderer.prepare({kSampleRate, kBlockSize}); }));
+    }
+    // The static 15.2 table still reports first: 20000 Hz is out of the static range and
+    // reports the existing message, not the sample-rate one.
+    {
+        const RenderSnapshot staticError =
+            withEffectOnTrack0(makeTrack(), {sampleRateEq(20000.0, 6.0)});
+        Renderer renderer(staticError);
+        CHECK(invalidMessage([&] { renderer.prepare({16000, kBlockSize}); }) ==
+              "RenderSnapshot: effect 'f2' parameter 'highFreqHz' is out of range");
+    }
+    // Identity band (gain 0) passes at 16 kHz even though 12000 >= Fs/2.
+    {
+        const RenderSnapshot identity =
+            withEffectOnTrack0(makeTrack(), {sampleRateEq(12000.0, 0.0)});
+        Renderer renderer(identity);
+        CHECK(!throwsInvalidArgument([&] { renderer.prepare({16000, kBlockSize}); }));
+    }
+
+    // A failed sample-rate prepare keeps the prior prepared state and old effect chain.
+    // A note snapshot (no audio sources) is sample-rate independent, so the prepare at
+    // 16 kHz reaches the effect checks instead of failing on source sample rates.
+    RenderTrack track = makeTrack();
+    track.effects = {makeDelay(10.0, 0.4, 0.5)};
+    RenderSnapshot valid = makeSnapshot(
+        {track}, {noteEvent(0, RenderEventKind::NoteOn, 0, 69, 127, 1),
+                  noteEvent(480, RenderEventKind::NoteOff, 0, 69, 127, 1)});
+    const std::vector<float> reference = bitExactOffline(valid);
+    Renderer renderer(valid);
+    renderer.prepare({kSampleRate, kBlockSize});
+    std::vector<float> block(100 * 2, 0.0f);
+    CHECK(renderer.renderBlock(std::span<float>(block), 100) == 100);
+    CHECK(renderer.positionFrames() == 100);
+
+    valid.tracks[0].effects = {sampleRateEq(12000.0, 6.0)};
+    CHECK(invalidMessage([&] { renderer.prepare({16000, kBlockSize}); }) ==
+          "RenderSnapshot: effect 'f2' parameter 'highFreqHz' is out of range for sampleRate");
+    CHECK(renderer.positionFrames() == 100);
+    CHECK(renderer.totalFrames() == 12000);
+    checkEquals(drainRenderer(renderer, kBlockSize), sliceOf(reference, 100, 12000 - 100),
+                "prior effect chain survives failed sample-rate prepare");
+}
+
+// --- v0.9.2 FR-11: bypassed effects skip reset() on locate ----------------------------------------
+
+TEST_CASE(rendererLocateBypassedEffectsMatchEmptyChain) {
+    const RenderSnapshot emptySnapshot = clipSnapshot(testRamp(4000), 160, makeTrack());
+    const std::vector<float> dry = bitExactOffline(emptySnapshot);
+
+    const Effect bypassedDelay = makeDelay(10.0, 0.5, 1.0, false);
+    const Effect bypassedReverb = makeReverb(0.6, 0.3, 0.5, 0.8, false);
+    RenderSnapshot delaySnapshot = emptySnapshot;
+    delaySnapshot.tracks[0].effects = {bypassedDelay};
+    RenderSnapshot comboSnapshot = emptySnapshot;
+    comboSnapshot.tracks[0].effects = {bypassedDelay, bypassedReverb};
+
+    Renderer empty(emptySnapshot);
+    empty.prepare({kSampleRate, kBlockSize});
+    Renderer delay(delaySnapshot);
+    delay.prepare({kSampleRate, kBlockSize});
+    Renderer combo(comboSnapshot);
+    combo.prepare({kSampleRate, kBlockSize});
+
+    for (Renderer* renderer : {&delay, &combo}) {
+        // renderBlock from 0, then locate(0) and locate(f) sequences match the empty chain
+        // byte for byte at every step.
+        renderer->locate(0);
+        empty.locate(0);
+        checkEquals(drainRenderer(*renderer, kBlockSize), dry, "bypassed chain from start");
+        checkEquals(drainRenderer(empty, kBlockSize), dry, "empty chain from start");
+
+        renderer->locate(0);
+        empty.locate(0);
+        std::vector<float> head(512 * 2, 0.0f);
+        CHECK(renderer->renderBlock(std::span<float>(head), 512) == 512);
+        CHECK(empty.renderBlock(std::span<float>(head), 512) == 512);
+        checkEquals(head, sliceOf(dry, 0, 512), "bypassed chain renderBlock first 512");
+
+        renderer->locate(0);
+        empty.locate(0);
+        checkEquals(drainRenderer(*renderer, kBlockSize), dry, "bypassed chain after locate(0)");
+        checkEquals(drainRenderer(empty, kBlockSize), dry, "empty chain after locate(0)");
+
+        renderer->locate(1700);
+        empty.locate(1700);
+        checkEquals(drainRenderer(*renderer, kBlockSize), sliceOf(dry, 1700, 4000 - 1700),
+                    "bypassed chain after locate(1700)");
+        checkEquals(drainRenderer(empty, kBlockSize), sliceOf(dry, 1700, 4000 - 1700),
+                    "empty chain after locate(1700)");
+
+        renderer->locate(4000);  // clamps to totalFrames
+        renderer->locate(1700);
+        checkEquals(drainRenderer(*renderer, kBlockSize), sliceOf(dry, 1700, 4000 - 1700),
+                    "bypassed chain after locate(past end) then locate(1700)");
+    }
+}
+
+TEST_CASE(rendererLocateBypassedChainDoesNotAllocate) {
+    RenderSnapshot snapshot = clipSnapshot(testRamp(4000), 160, makeTrack());
+    const Effect bypassedDelay = makeDelay(10.0, 0.5, 1.0, false);
+    const Effect bypassedReverb = makeReverb(0.6, 0.3, 0.5, 0.8, false);
+    snapshot.tracks[0].effects = {bypassedDelay, bypassedReverb,
+                                  makeDelay(20.0, 0.4, 0.6, false)};
+    Renderer renderer(snapshot);
+    renderer.prepare({kSampleRate, kBlockSize});
+    std::vector<float> block(kBlockSize * 2, 0.0f);
+
+    // Self-check: the shared hook must observe a deliberate allocation.
+    resetAllocationCount();
+    setCountAllocations(true);
+    {
+        std::vector<int> probe(16, 0);
+        probe.push_back(1);
+    }
+    setCountAllocations(false);
+    CHECK(allocationCount() > 0);
+
+    resetAllocationCount();
+    setCountAllocations(true);
+    while (renderer.renderBlock(std::span<float>(block), kBlockSize) > 0) {
+    }
+    for (int i = 0; i < 1000; ++i) {
+        renderer.locate(static_cast<std::uint64_t>((i * 37) % 4001));
+    }
+    renderer.locate(0);
+    setCountAllocations(false);
+    CHECK(allocationCount() == 0);
+}
+
+TEST_CASE(rendererLocateBypassedDelayChainStaysWithinBudget) {
+    // 8 bypassed delays at 48 kHz: each delay buffer is 2 * 48000 doubles per channel, so
+    // zeroing them on every locate() is ~12 MB per call. With reset() skipping bypassed
+    // processors, 1000 locates stay far below this generous Debug bound.
+    RenderSnapshot snapshot = clipSnapshot(testRamp(4000), 160, makeTrack());
+    for (int i = 0; i < 8; ++i) {
+        Effect effect = makeEffect("f" + std::to_string(i + 1), EffectKind::Delay, false);
+        setParam(effect, "delayMs", 500.0);
+        setParam(effect, "feedback", 0.5);
+        setParam(effect, "mix", 1.0);
+        snapshot.tracks[0].effects.push_back(effect);
+    }
+    Renderer renderer(snapshot);
+    renderer.prepare({kSampleRate, kBlockSize});
+
+    const auto started = std::chrono::steady_clock::now();
+    for (int i = 0; i < 1000; ++i) {
+        renderer.locate(static_cast<std::uint64_t>((i * 53) % 4001));
+    }
+    const auto elapsed =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                              started)
+            .count();
+    CHECK(elapsed < 200);
+
+    // Two identical locate(0) calls leave the renderer in the same deterministic state.
+    renderer.locate(0);
+    const std::vector<float> first = drainRenderer(renderer, kBlockSize);
+    renderer.locate(0);
+    const std::vector<float> second = drainRenderer(renderer, kBlockSize);
+    checkEquals(first, second, "repeat locate(0) on bypassed chain");
+    checkEquals(first, bitExactOffline(clipSnapshot(testRamp(4000), 160, makeTrack())),
+                "bypassed chain matches empty chain after repeated locate(0)");
+}
+
+TEST_CASE(rendererLocateStillResetsEnabledDelay) {
+    RenderTrack track = makeTrack();
+    track.effects = {makeDelay(10.0, 0.5, 0.5, true)};
+    const RenderSnapshot snapshot = clipSnapshot(testRamp(4000), 160, track);
+    const std::vector<float> offline = bitExactOffline(snapshot);
+
+    Renderer renderer(snapshot);
+    renderer.prepare({kSampleRate, kBlockSize});
+    (void)drainRenderer(renderer, kBlockSize);  // fill the delay line
+    renderer.locate(0);
+    checkEquals(drainRenderer(renderer, kBlockSize), offline,
+                "enabled delay resets on locate(0)");
+
+    // locate(f) on an enabled delay also leaves it at its prepared initial state: the
+    // slice from f equals a fresh renderer located at f.
+    Renderer fresh(snapshot);
+    fresh.prepare({kSampleRate, kBlockSize});
+    fresh.locate(1700);
+    renderer.locate(1700);
+    const std::vector<float> located = drainRenderer(renderer, kBlockSize);
+    checkEquals(located, drainRenderer(fresh, kBlockSize),
+                "enabled delay locate(f) equals fresh located renderer");
+    // The located output differs from the offline continuation because the delay state
+    // was cleared; this confirms the reset is observable for enabled effects.
+    bool differs = false;
+    const std::vector<float> continuation = sliceOf(offline, 1700, 4000 - 1700);
+    CHECK(located.size() == continuation.size());
+    for (std::size_t i = 0; i < located.size(); ++i) {
+        if (located[i] != continuation[i]) differs = true;
+    }
+    CHECK(differs);
 }

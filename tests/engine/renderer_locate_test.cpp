@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <chrono>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -712,4 +713,157 @@ TEST_CASE(rendererRealtimeExtensionsKeepCoreBehavior) {
     CHECK(renderer.renderBlock(std::span<float>(tail), 512) == 0);
     CHECK(renderer.totalFrames() == 24000);
     CHECK(renderer.ignoredNoteOns() == 0);
+}
+
+// ---------------------------------------------------------------------------
+// v0.9.2 FR-11: bypassed effects skip reset() on locate
+
+namespace {
+
+Effect makeLocateEffect(std::string id, EffectKind kind, bool enabled,
+                        std::initializer_list<std::pair<const char*, double>> overrides = {}) {
+    Effect effect;
+    effect.id = std::move(id);
+    effect.kind = kind;
+    effect.enabled = enabled;
+    for (const EffectParameterSpec& spec : effectParameterSpecs(kind)) {
+        effect.parameters.push_back(EffectParameter{std::string(spec.name), spec.defaultValue});
+    }
+    for (const auto& overrideValue : overrides) {
+        for (EffectParameter& parameter : effect.parameters) {
+            if (parameter.name == overrideValue.first) {
+                parameter.value = overrideValue.second;
+                break;
+            }
+        }
+    }
+    return effect;
+}
+
+}  // namespace
+
+TEST_CASE(locateBypassedEffectsMatchEmptyChain) {
+    // A flat note on track 0 (frames 0..24000) plus a gain automation lane so locate()
+    // also exercises the non-effect resets alongside the bypassed chain.
+    RenderTrack baseTrack = makeTrack(1.0, 0.0, true, kFlatPreset);
+    baseTrack.automation = {makeLane("gain", {{0, 0.8}, {480, 1.0}})};
+    const std::vector<RenderEvent> events = {
+        noteEvent(0, RenderEventKind::NoteOn, 0, 69, 127, 1),
+        noteEvent(960, RenderEventKind::NoteOff, 0, 69, 127, 1)};
+    const RenderSnapshot emptySnapshot = makeSnapshot({baseTrack}, events);
+
+    RenderSnapshot delaySnapshot = emptySnapshot;
+    delaySnapshot.tracks[0].effects = {
+        makeLocateEffect("f1", EffectKind::Delay, false, {{"delayMs", 2000.0}, {"mix", 1.0}})};
+    RenderSnapshot reverbSnapshot = emptySnapshot;
+    reverbSnapshot.tracks[0].effects = {makeLocateEffect("f2", EffectKind::Reverb, false)};
+    RenderSnapshot comboSnapshot = emptySnapshot;
+    comboSnapshot.tracks[0].effects = {
+        makeLocateEffect("f1", EffectKind::Delay, false, {{"delayMs", 2000.0}}),
+        makeLocateEffect("f2", EffectKind::Reverb, false)};
+
+    const RenderConfig config{48000, 512};
+    Renderer empty(emptySnapshot);
+    empty.prepare(config);
+    Renderer delay(delaySnapshot);
+    delay.prepare(config);
+    Renderer reverb(reverbSnapshot);
+    reverb.prepare(config);
+    Renderer combo(comboSnapshot);
+    combo.prepare(config);
+
+    for (Renderer* candidate : {&delay, &reverb, &combo}) {
+        candidate->locate(0);
+        empty.locate(0);
+        (void)renderFrames(*candidate, 512);
+        (void)renderFrames(empty, 512);
+        checkVectorEquals(drainRenderer(*candidate, 512), drainRenderer(empty, 512));
+
+        for (const std::uint64_t frame : {std::uint64_t{0}, std::uint64_t{10000},
+                                          std::uint64_t{24000}, std::uint64_t{0}}) {
+            candidate->locate(frame);
+            empty.locate(frame);
+            checkVectorEquals(drainRenderer(*candidate, 512), drainRenderer(empty, 512));
+        }
+    }
+
+    // locate(f) matches a freshly prepared renderer located at the same frame.
+    delay.locate(10000);
+    Renderer fresh(delaySnapshot);
+    fresh.prepare(config);
+    fresh.locate(10000);
+    checkVectorEquals(drainRenderer(delay, 512), drainRenderer(fresh, 512));
+}
+
+TEST_CASE(locateBypassedDelayChainWithinBudget) {
+    // The docs example regression: 8 bypassed delays at 48 kHz (each with 2 * 48000
+    // frames per channel). Without the bypass skip each locate zeroes ~12 MB.
+    RenderSnapshot snapshot = makeSnapshot(
+        {makeTrack(1.0, 0.0, true, kFlatPreset)},
+        {noteEvent(0, RenderEventKind::NoteOn, 0, 69, 127, 1),
+         noteEvent(960, RenderEventKind::NoteOff, 0, 69, 127, 1)});
+    for (int i = 0; i < 8; ++i) {
+        snapshot.tracks[0].effects.push_back(makeLocateEffect(
+            "f" + std::to_string(i + 1), EffectKind::Delay, false, {{"delayMs", 2000.0}}));
+    }
+    const RenderConfig config{48000, 512};
+    Renderer renderer(snapshot);
+    renderer.prepare(config);
+
+    const auto started = std::chrono::steady_clock::now();
+    for (int i = 0; i < 1000; ++i) {
+        renderer.locate(static_cast<std::uint64_t>((i * 17) % 24001));
+    }
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - started)
+                             .count();
+    CHECK(elapsed < 200);
+
+    // Repeated locate(0) is deterministic and equals a fresh render.
+    renderer.locate(0);
+    const std::vector<float> first = drainRenderer(renderer, 512);
+    renderer.locate(0);
+    const std::vector<float> second = drainRenderer(renderer, 512);
+    checkVectorEquals(first, second);
+    Renderer fresh(snapshot);
+    fresh.prepare(config);
+    checkVectorEquals(first, drainRenderer(fresh, 512));
+}
+
+TEST_CASE(locateEnabledDelayStillResetsState) {
+    // The bypass skip must not affect enabled effects: locate(0) after a full pass replays
+    // the enabled delay chain exactly like a fresh render.
+    RenderTrack track = makeTrack(1.0, 0.0, true, kFlatPreset);
+    track.effects = {
+        makeLocateEffect("f1", EffectKind::Delay, true, {{"delayMs", 200.0}, {"mix", 0.5}}),
+        makeLocateEffect("f2", EffectKind::Reverb, true)};
+    const RenderSnapshot snapshot =
+        makeSnapshot({track},
+                     {noteEvent(0, RenderEventKind::NoteOn, 0, 69, 127, 1),
+                      noteEvent(960, RenderEventKind::NoteOff, 0, 69, 127, 1)});
+    const RenderConfig config{48000, 512};
+    const OfflineRenderResult expected = renderOffline(snapshot, config);
+
+    Renderer renderer(snapshot);
+    renderer.prepare(config);
+    (void)drainRenderer(renderer, 512);
+    renderer.locate(0);
+    checkVectorEquals(drainRenderer(renderer, 512), expected.interleaved);
+
+    // locate(f) with enabled effects clears their state: output from f equals a fresh
+    // renderer located at f and differs from the offline continuation at f.
+    renderer.locate(10000);
+    Renderer fresh(snapshot);
+    fresh.prepare(config);
+    fresh.locate(10000);
+    const std::vector<float> located = drainRenderer(renderer, 512);
+    checkVectorEquals(located, drainRenderer(fresh, 512));
+    const std::vector<float> continuation(expected.interleaved.begin() + 10000 * 2,
+                                          expected.interleaved.end());
+    CHECK(located.size() == continuation.size());
+    bool differs = false;
+    for (std::size_t i = 0; i < located.size(); ++i) {
+        if (located[i] != continuation[i]) differs = true;
+    }
+    CHECK(differs);
 }

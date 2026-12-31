@@ -635,6 +635,11 @@ core::EditCommand parseCommand(const ordered_json& json, const std::string& cont
 }  // namespace
 
 CommandBatch CommandJson::parse(std::string_view json) {
+    // nlohmann treats a raw 0x00 as end of input; RFC 8259 forbids unescaped control
+    // characters, so reject any raw NUL before the parser runs (docs/data-models.md 17.6).
+    if (json.find('\0') != std::string_view::npos) {
+        fail("invalid JSON: raw NUL byte in input");
+    }
     ordered_json root;
     try {
         root = ordered_json::parse(json.begin(), json.end());

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -856,6 +857,11 @@ std::string ProjectJson::serialize(const core::Project& project) {
 }
 
 LoadResult ProjectJson::read(std::string_view json) {
+    // nlohmann treats a raw 0x00 as end of input; RFC 8259 forbids unescaped control
+    // characters, so reject any raw NUL before the parser runs (docs/data-models.md 17.6).
+    if (json.find('\0') != std::string_view::npos) {
+        fail("invalid JSON: raw NUL byte in input");
+    }
     ordered_json root;
     try {
         root = ordered_json::parse(json.begin(), json.end());
@@ -907,41 +913,52 @@ core::Project ProjectJson::deserialize(std::string_view json) {
 void ProjectJson::save(const core::Project& project, const std::filesystem::path& path) {
     const std::string text = serialize(project);
 
-    // Never create a temp file next to a directory target: the Windows replace path
-    // falls back to remove(path), which deletes an empty directory.
+    // Check the target before creating a temp file: a directory target must stay untouched,
+    // and the replace step must never delete the old target.
     std::error_code ec;
     if (std::filesystem::is_directory(path, ec)) {
         fail("output path is a directory: " + pathToUtf8(path));
     }
 
-    std::filesystem::path tempPath = path;
-    tempPath += ".tmp";
-    {
-        std::ofstream output(tempPath, std::ios::binary | std::ios::trunc);
-        if (!output) fail("cannot open output file: " + pathToUtf8(tempPath));
-        output.write(text.data(), static_cast<std::streamsize>(text.size()));
-        output.flush();
-        if (!output) {
-            output.close();
-            std::error_code ignored;
-            std::filesystem::remove(tempPath, ignored);
-            fail("failed to write output file: " + pathToUtf8(tempPath));
-        }
+    // Exclusive-create a unique sibling temp file so a user's own <target>.tmp is never
+    // truncated and concurrent writers do not share a name (docs/data-models.md 17.1).
+    std::filesystem::path tempPath;
+    std::FILE* file = nullptr;
+    for (int attempt = 1; attempt <= 32; ++attempt) {
+        std::filesystem::path tempName = path.filename();
+        tempName += ".";
+        tempName += std::to_string(attempt);
+        tempName += ".tmp";
+        tempPath = path.parent_path() / tempName;
+#ifdef _WIN32
+        file = _wfopen(tempPath.c_str(), L"wbx");
+#else
+        file = std::fopen(tempPath.c_str(), "wbx");
+#endif
+        if (file != nullptr) break;
+    }
+    if (file == nullptr) fail("cannot open output file: " + pathToUtf8(tempPath));
+
+    bool wrote = std::fwrite(text.data(), 1, text.size(), file) == text.size();
+    if (wrote && std::fflush(file) != 0) wrote = false;
+    if (std::fclose(file) != 0) wrote = false;
+    if (!wrote) {
+        std::error_code ignored;
+        std::filesystem::remove(tempPath, ignored);
+        fail("failed to write output file: " + pathToUtf8(tempPath));
     }
 
     std::error_code error;
     std::filesystem::rename(tempPath, path, error);
     if (error) {
-        // Windows rename does not replace an existing file.
-        std::error_code removeError;
-        std::filesystem::remove(path, removeError);
-        error.clear();
-        std::filesystem::rename(tempPath, path, error);
-        if (error) {
-            std::error_code ignored;
-            std::filesystem::remove(tempPath, ignored);
-            fail("failed to replace output file: " + pathToUtf8(path));
+        // Remove only this call's temp file; the previous target stays in place.
+        std::error_code ignored;
+        std::filesystem::remove(tempPath, ignored);
+        std::error_code typeError;
+        if (std::filesystem::is_directory(path, typeError)) {
+            fail("output path is a directory: " + pathToUtf8(path));
         }
+        fail("failed to replace output file: " + pathToUtf8(path));
     }
 }
 

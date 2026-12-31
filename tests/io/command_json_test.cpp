@@ -1904,3 +1904,43 @@ TEST_CASE(commandJsonLoadFileRejectsDirectory) {
     CHECK(message == "Command JSON: cannot open file: " + dir.string());
     CHECK(std::filesystem::is_directory(dir));
 }
+
+TEST_CASE(commandJsonRejectsRawNulByte) {
+    const std::string valid =
+        wrap(R"({"op":"set_track_name","args":{"trackId":"t1","name":"B"}})");
+    const auto parseError = [](const std::string& text) -> std::string {
+        try {
+            (void)CommandJson::parse(text);
+        } catch (const CommandJsonError& error) {
+            return error.what();
+        }
+        return "<no error>";
+    };
+    CHECK(parseError(valid) == "<no error>");
+    CHECK(parseError(valid + "\n") == "<no error>");
+    CHECK(parseError(valid + " \t\n") == "<no error>");
+
+    std::string nulSuffix = valid;
+    nulSuffix.push_back('\0');
+    CHECK(parseError(nulSuffix) == "Command JSON: invalid JSON: raw NUL byte in input");
+    std::string nulGarbage = valid;
+    nulGarbage.push_back('\0');
+    nulGarbage += "garbage";
+    CHECK(parseError(nulGarbage) == "Command JSON: invalid JSON: raw NUL byte in input");
+    // A raw NUL in the middle of an otherwise valid document is rejected too.
+    CHECK(parseError(std::string("{\"schema\":1,") + '\0' + "\"baseVersion\":0,\"commands\":[]}") ==
+          "Command JSON: invalid JSON: raw NUL byte in input");
+
+    // Plain trailing garbage keeps nlohmann's existing invalid JSON message.
+    const std::string garbage = parseError(valid + "garbage");
+    CHECK(garbage.rfind("Command JSON: invalid JSON: ", 0) == 0);
+    CHECK(garbage != "Command JSON: invalid JSON: raw NUL byte in input");
+
+    // A \u0000 escape in a name is valid JSON text and parses to a real NUL character.
+    const CommandBatch batch = CommandJson::parse(
+        wrap(R"({"op":"set_track_name","args":{"trackId":"t1","name":"a\u0000b"}})"));
+    CHECK(batch.commands.size() == 1U);
+    const auto* setName = std::get_if<SetTrackNameCommand>(&batch.commands[0]);
+    CHECK(setName != nullptr);
+    CHECK(setName->name == std::string("a\0b", 3));
+}

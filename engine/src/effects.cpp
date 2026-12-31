@@ -161,16 +161,30 @@ void EffectProcessor::prepare(const core::Effect& effect, int sampleRate,
                 normalized.a2 = coefs.a2 / coefs.a0;
                 normalized.identity = false;
             };
+            // Non-identity bands only: gain 0 bands are exact passthrough without coefficients,
+            // while a nonzero band at f >= Fs/2 folds w0 and moves the RBJ poles outside the
+            // unit circle (docs/data-models.md 17.7). 2 * freq avoids division rounding, and
+            // the multiply-first check keeps the reported band low -> mid -> high.
+            const auto requireBandFrequency = [&](const char* name, double gainDb, double freqHz) {
+                if (gainDb != 0.0 && 2.0 * freqHz >= fs) {
+                    throw std::invalid_argument(prefix + "effect '" + effect.id +
+                                                "' parameter '" + name +
+                                                "' is out of range for sampleRate");
+                }
+            };
             const double lowGainDb = requireParameter(effect, "lowGainDb");
-            store(0, lowShelfCoefs(lowGainDb, requireParameter(effect, "lowFreqHz"), fs),
-                  lowGainDb == 0.0);
+            const double lowFreqHz = requireParameter(effect, "lowFreqHz");
+            requireBandFrequency("lowFreqHz", lowGainDb, lowFreqHz);
+            store(0, lowShelfCoefs(lowGainDb, lowFreqHz, fs), lowGainDb == 0.0);
             const double midGainDb = requireParameter(effect, "midGainDb");
-            store(1, peakCoefs(midGainDb, requireParameter(effect, "midFreqHz"),
-                               requireParameter(effect, "midQ"), fs),
+            const double midFreqHz = requireParameter(effect, "midFreqHz");
+            requireBandFrequency("midFreqHz", midGainDb, midFreqHz);
+            store(1, peakCoefs(midGainDb, midFreqHz, requireParameter(effect, "midQ"), fs),
                   midGainDb == 0.0);
             const double highGainDb = requireParameter(effect, "highGainDb");
-            store(2, highShelfCoefs(highGainDb, requireParameter(effect, "highFreqHz"), fs),
-                  highGainDb == 0.0);
+            const double highFreqHz = requireParameter(effect, "highFreqHz");
+            requireBandFrequency("highFreqHz", highGainDb, highFreqHz);
+            store(2, highShelfCoefs(highGainDb, highFreqHz, fs), highGainDb == 0.0);
             break;
         }
         case core::EffectKind::Compressor: {
@@ -236,6 +250,10 @@ void EffectProcessor::prepare(const core::Effect& effect, int sampleRate,
 }
 
 void EffectProcessor::reset() noexcept {
+    // A bypassed effect is still at its prepared initial state: process() returns without
+    // touching state, so zeroing its buffers is a pure no-op. Skipping it keeps locate()
+    // on chains of bypassed effects within the realtime budget (docs/data-models.md 17.11).
+    if (bypassed_) return;
     for (auto& bandStates : eqState_) {
         for (auto& state : bandStates) state = BiquadState{};
     }

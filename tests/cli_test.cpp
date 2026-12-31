@@ -3607,6 +3607,305 @@ TEST_CASE(cliRunPlayReportsErrorsWithoutSummary) {
     CHECK(startFailStats.stopCalls == 1);
 }
 
+namespace {
+
+// UTF-8 argument text for a path, so non-ASCII CLI paths survive pathFromUtf8 on any code page.
+std::string cliUtf8Arg(const std::filesystem::path& path) {
+    const std::u8string utf8 = path.u8string();
+    return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+}
+
+// Counts entries in `dir` whose name is "<base>.<digits>.tmp" (numbered temp files).
+// Numbered temp files present beside `base` ("<base>.<digits>.tmp"); the user's own
+// preset <base>.tmp does not match because it has no numeric segment.
+std::vector<std::string> cliNumberedTempNames(const std::filesystem::path& dir,
+                                              const std::string& base) {
+    std::vector<std::string> names;
+    const std::string prefix = base + ".";
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        const std::string name = entry.path().filename().string();
+        if (name.size() <= prefix.size() + 4U) continue;
+        if (name.compare(0, prefix.size(), prefix) != 0) continue;
+        if (name.compare(name.size() - 4U, 4U, ".tmp") != 0) continue;
+        const std::string middle = name.substr(prefix.size(), name.size() - prefix.size() - 4U);
+        bool digits = !middle.empty();
+        for (const char ch : middle) {
+            if (ch < '0' || ch > '9') digits = false;
+        }
+        if (digits) names.push_back(name);
+    }
+    for (std::size_t i = 1; i < names.size(); ++i) {
+        for (std::size_t j = i; j > 0 && names[j] < names[j - 1]; --j) {
+            std::swap(names[j], names[j - 1]);
+        }
+    }
+    return names;
+}
+
+std::size_t cliEntryCount(const std::filesystem::path& dir) {
+    std::size_t count = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        (void)entry;
+        ++count;
+    }
+    return count;
+}
+
+}  // namespace
+
+// FR-1 (docs/requirements.md v0.9.2, docs/data-models.md 17.1): the CLI write entries
+// (json2midi -> writeBytesAtomically, render -> WavWriter::save, edit/midi2json ->
+// ProjectJson::save) skip pre-existing user .tmp files, leave no numbered temp file
+// behind, replace an existing target and keep directory targets intact.
+TEST_CASE(cliAtomicWritesKeepUserTmpFiles) {
+    const auto dir = tempDir() / "atomic_writes";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir);
+
+    const auto projectPath = dir / "atomic_project.json";
+    daw::io::ProjectJson::save(makeRenderExampleProject(), projectPath);
+    const auto commandsPath = dir / "atomic_commands.json";
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[]})");
+
+    // json2midi success: existing target replaced, preset .tmp files kept, no numbered temp.
+    const auto midiDir = dir / "json2midi_out";
+    std::filesystem::create_directories(midiDir);
+    const auto midiOut = midiDir / "out.mid";
+    writeText(midiOut, "old midi");
+    writeText(midiDir / "out.mid.tmp", "keep me");
+    writeText(midiDir / "out.mid.1.tmp", "keep me 1");
+    const CapturedOutput jsonToMidiRun = runCliCapturingBoth(
+        {"daw_cli", "json2midi", projectPath.string(), midiOut.string()});
+    CHECK(jsonToMidiRun.exitCode == 0);
+    CHECK(jsonToMidiRun.stderrText.empty());
+    CHECK(readText(midiOut).rfind("MThd", 0) == 0);
+    CHECK(readText(midiDir / "out.mid.tmp") == "keep me");
+    CHECK(readText(midiDir / "out.mid.1.tmp") == "keep me 1");
+    CHECK(!std::filesystem::exists(midiDir / "out.mid.2.tmp"));
+    CHECK(cliNumberedTempNames(midiDir, "out.mid") == std::vector<std::string>{"out.mid.1.tmp"});
+    CHECK(cliEntryCount(midiDir) == 3U);
+
+    // json2midi directory target: fails before any temp file; directory and presets intact.
+    const auto midiDirTarget = dir / "json2midi_dir_target";
+    std::filesystem::create_directories(midiDirTarget);
+    writeText(dir / "json2midi_dir_target.tmp", "keep me");
+    writeText(dir / "json2midi_dir_target.1.tmp", "keep me 1");
+    const CapturedOutput jsonToMidiDir = runCliCapturingBoth(
+        {"daw_cli", "json2midi", projectPath.string(), midiDirTarget.string()});
+    CHECK(jsonToMidiDir.exitCode == 1);
+    CHECK(jsonToMidiDir.stderrText ==
+          "error: output path is a directory: " + midiDirTarget.string() + "\n");
+    CHECK(std::filesystem::is_directory(midiDirTarget));
+    CHECK(std::filesystem::is_empty(midiDirTarget));
+    CHECK(readText(dir / "json2midi_dir_target.tmp") == "keep me");
+    CHECK(readText(dir / "json2midi_dir_target.1.tmp") == "keep me 1");
+    CHECK(cliNumberedTempNames(dir, "json2midi_dir_target") == std::vector<std::string>{"json2midi_dir_target.1.tmp"});
+
+    // json2midi missing parent: all 32 attempts fail; nothing is created.
+    const auto midiMissing = dir / "no_such_midi_dir" / "out.mid";
+    const CapturedOutput jsonToMidiMissing = runCliCapturingBoth(
+        {"daw_cli", "json2midi", projectPath.string(), midiMissing.string()});
+    CHECK(jsonToMidiMissing.exitCode == 1);
+    CHECK(jsonToMidiMissing.stderrText ==
+          "error: cannot open output file: " + midiMissing.string() + ".32.tmp\n");
+    CHECK(!std::filesystem::exists(dir / "no_such_midi_dir"));
+
+    // render success: existing WAV replaced, preset .tmp files kept, no numbered temp.
+    const auto wavDir = dir / "render_out";
+    std::filesystem::create_directories(wavDir);
+    const auto wavOut = wavDir / "out.wav";
+    writeText(wavOut, "old wav");
+    writeText(wavDir / "out.wav.tmp", "keep me");
+    writeText(wavDir / "out.wav.1.tmp", "keep me 1");
+    const CapturedOutput renderRun = runCliCapturingBoth(
+        {"daw_cli", "render", projectPath.string(), wavOut.string()});
+    CHECK(renderRun.exitCode == 0);
+    CHECK(renderRun.stderrText.empty());
+    CHECK(readBytes(wavOut).size() == 57644U);
+    CHECK(readText(wavDir / "out.wav.tmp") == "keep me");
+    CHECK(readText(wavDir / "out.wav.1.tmp") == "keep me 1");
+    CHECK(!std::filesystem::exists(wavDir / "out.wav.2.tmp"));
+    CHECK(cliNumberedTempNames(wavDir, "out.wav") == std::vector<std::string>{"out.wav.1.tmp"});
+    CHECK(cliEntryCount(wavDir) == 3U);
+
+    // render directory target and missing parent keep pre-existing temp files.
+    const auto wavDirTarget = dir / "render_dir_target";
+    std::filesystem::create_directories(wavDirTarget);
+    writeText(dir / "render_dir_target.tmp", "keep me");
+    const CapturedOutput renderDir = runCliCapturingBoth(
+        {"daw_cli", "render", projectPath.string(), wavDirTarget.string()});
+    CHECK(renderDir.exitCode == 1);
+    CHECK(renderDir.stderrText ==
+          "error: WavWriter: output path is a directory: " + wavDirTarget.string() + "\n");
+    CHECK(std::filesystem::is_directory(wavDirTarget));
+    CHECK(std::filesystem::is_empty(wavDirTarget));
+    CHECK(readText(dir / "render_dir_target.tmp") == "keep me");
+    CHECK(cliNumberedTempNames(dir, "render_dir_target").empty());
+    const auto wavMissing = dir / "no_such_wav_dir" / "out.wav";
+    const CapturedOutput renderMissing = runCliCapturingBoth(
+        {"daw_cli", "render", projectPath.string(), wavMissing.string()});
+    CHECK(renderMissing.exitCode == 1);
+    CHECK(renderMissing.stderrText ==
+          "error: WavWriter: cannot open output file: " + wavMissing.string() + ".32.tmp\n");
+    CHECK(!std::filesystem::exists(dir / "no_such_wav_dir"));
+
+    // edit success: existing target replaced, preset .tmp files kept, no numbered temp.
+    const auto editDir = dir / "edit_out";
+    std::filesystem::create_directories(editDir);
+    const auto editOut = editDir / "out.json";
+    writeText(editOut, "old json");
+    writeText(editDir / "out.json.tmp", "keep me");
+    writeText(editDir / "out.json.1.tmp", "keep me 1");
+    const CapturedOutput editRun = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), editOut.string()});
+    CHECK(editRun.exitCode == 0);
+    CHECK(editRun.stderrText.empty());
+    CHECK(readText(editOut) == daw::io::ProjectJson::serialize(makeRenderExampleProject()));
+    CHECK(readText(editDir / "out.json.tmp") == "keep me");
+    CHECK(readText(editDir / "out.json.1.tmp") == "keep me 1");
+    CHECK(!std::filesystem::exists(editDir / "out.json.2.tmp"));
+    CHECK(cliNumberedTempNames(editDir, "out.json") == std::vector<std::string>{"out.json.1.tmp"});
+    CHECK(cliEntryCount(editDir) == 3U);
+
+    const auto editDirTarget = dir / "edit_dir_target";
+    std::filesystem::create_directories(editDirTarget);
+    writeText(dir / "edit_dir_target.tmp", "keep me");
+    const CapturedOutput editDirRun = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), commandsPath.string(), editDirTarget.string()});
+    CHECK(editDirRun.exitCode == 1);
+    CHECK(editDirRun.stderrText ==
+          "error: Project JSON: output path is a directory: " + editDirTarget.string() + "\n");
+    CHECK(std::filesystem::is_directory(editDirTarget));
+    CHECK(std::filesystem::is_empty(editDirTarget));
+    CHECK(readText(dir / "edit_dir_target.tmp") == "keep me");
+    CHECK(cliNumberedTempNames(dir, "edit_dir_target").empty());
+
+    // midi2json success: preset .tmp files kept, no numbered temp left behind.
+    const auto m2jDir = dir / "midi2json_out";
+    std::filesystem::create_directories(m2jDir);
+    const auto m2jOut = m2jDir / "out.json";
+    writeText(m2jDir / "out.json.tmp", "keep me");
+    writeText(m2jDir / "out.json.1.tmp", "keep me 1");
+    const CapturedOutput m2jRun = runCliCapturingBoth(
+        {"daw_cli", "midi2json", birdMidiPath().string(), m2jOut.string()});
+    CHECK(m2jRun.exitCode == 0);
+    CHECK(readText(m2jOut).find("\"version\": 5,") != std::string::npos);
+    CHECK(readText(m2jDir / "out.json.tmp") == "keep me");
+    CHECK(readText(m2jDir / "out.json.1.tmp") == "keep me 1");
+    CHECK(!std::filesystem::exists(m2jDir / "out.json.2.tmp"));
+    CHECK(cliNumberedTempNames(m2jDir, "out.json") == std::vector<std::string>{"out.json.1.tmp"});
+    CHECK(cliEntryCount(m2jDir) == 3U);
+
+    // Non-ASCII target names exercise the Windows wide-path exclusive open.
+    const std::filesystem::path nonAsciiJson =
+        dir / std::filesystem::path(std::u8string(u8"鸟之诗.json"));
+    const CapturedOutput nonAsciiM2j = runCliCapturingBoth(
+        {"daw_cli", "midi2json", birdMidiPath().string(), cliUtf8Arg(nonAsciiJson)});
+    CHECK(nonAsciiM2j.exitCode == 0);
+    CHECK(std::filesystem::exists(nonAsciiJson));
+    const std::filesystem::path nonAsciiWav =
+        dir / std::filesystem::path(std::u8string(u8"鸟之诗.wav"));
+    const CapturedOutput nonAsciiRender = runCliCapturingBoth(
+        {"daw_cli", "render", projectPath.string(), cliUtf8Arg(nonAsciiWav)});
+    CHECK(nonAsciiRender.exitCode == 0);
+    CHECK(readBytes(nonAsciiWav).size() == 57644U);
+    const std::filesystem::path nonAsciiMidi =
+        dir / std::filesystem::path(std::u8string(u8"鸟之诗.mid"));
+    const CapturedOutput nonAsciiJ2m = runCliCapturingBoth(
+        {"daw_cli", "json2midi", projectPath.string(), cliUtf8Arg(nonAsciiMidi)});
+    CHECK(nonAsciiJ2m.exitCode == 0);
+    CHECK(readText(nonAsciiMidi).rfind("MThd", 0) == 0);
+}
+
+// FR-6 (docs/requirements.md v0.9.2, docs/data-models.md 17.6): a raw NUL byte in a
+// project, command or query file fails with the layer's invalid JSON message and never
+// runs commands or writes output.
+TEST_CASE(cliRejectsRawNulBytesInProjectCommandAndQueryFiles) {
+    const auto dir = tempDir() / "raw_nul_inputs";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir);
+
+    const std::string validProject = daw::io::ProjectJson::serialize(makeProject());
+    const auto nulProject = dir / "nul_project.json";
+    writeText(nulProject, validProject + std::string(1, '\0'));
+    const auto nulGarbageProject = dir / "nul_garbage_project.json";
+    writeText(nulGarbageProject, validProject + std::string(1, '\0') + "garbage");
+
+    const std::string projectNulError =
+        "error: Project JSON: invalid JSON: raw NUL byte in input\n";
+
+    // show: exit 1, stderr starts with the Project JSON invalid JSON prefix.
+    for (const auto& input : {nulProject, nulGarbageProject}) {
+        const CapturedOutput showRun = runCliCapturingBoth({"daw_cli", "show", input.string()});
+        CHECK(showRun.exitCode == 1);
+        CHECK(showRun.stdoutText.empty());
+        CHECK(showRun.stderrText.rfind("error: Project JSON: invalid JSON:", 0) == 0);
+        CHECK(showRun.stderrText == projectNulError);
+    }
+
+    // json2midi (the Project JSON export path): exit 1, no output written.
+    const auto midiOut = dir / "nul_out.mid";
+    std::filesystem::remove(midiOut);
+    const CapturedOutput j2mRun = runCliCapturingBoth(
+        {"daw_cli", "json2midi", nulProject.string(), midiOut.string()});
+    CHECK(j2mRun.exitCode == 1);
+    CHECK(j2mRun.stdoutText.empty());
+    CHECK(j2mRun.stderrText == projectNulError);
+    CHECK(!std::filesystem::exists(midiOut));
+
+    // edit with a NUL project: exit 1, no output written.
+    const auto commandsPath = dir / "valid_commands.json";
+    writeText(commandsPath, R"({"schema":1,"baseVersion":0,"commands":[]})");
+    const auto editOut = dir / "nul_edit_out.json";
+    std::filesystem::remove(editOut);
+    const CapturedOutput editProjectRun = runCliCapturingBoth(
+        {"daw_cli", "edit", nulProject.string(), commandsPath.string(), editOut.string()});
+    CHECK(editProjectRun.exitCode == 1);
+    CHECK(editProjectRun.stdoutText.empty());
+    CHECK(editProjectRun.stderrText == projectNulError);
+    CHECK(!std::filesystem::exists(editOut));
+
+    // edit with a NUL command file: exit 1, no command executes, no output written.
+    const auto projectPath = dir / "valid_project.json";
+    daw::io::ProjectJson::save(makeProject(), projectPath);
+    const auto nulCommands = dir / "nul_commands.json";
+    writeText(nulCommands,
+              std::string(R"({"schema":1,"baseVersion":0,"commands":[)"
+                          R"({"op":"set_track_name","args":{"trackId":"t1","name":"X"}}]})") +
+                  std::string(1, '\0') + "garbage");
+    const CapturedOutput editCommandsRun = runCliCapturingBoth(
+        {"daw_cli", "edit", projectPath.string(), nulCommands.string(), editOut.string()});
+    CHECK(editCommandsRun.exitCode == 1);
+    CHECK(editCommandsRun.stdoutText.empty());
+    CHECK(editCommandsRun.stderrText ==
+          "error: Command JSON: invalid JSON: raw NUL byte in input\n");
+    CHECK(!std::filesystem::exists(editOut));
+    // The input project was not modified either.
+    CHECK(readText(projectPath) == daw::io::ProjectJson::serialize(makeProject()));
+
+    // query with a NUL query file: exit 1, exact Query JSON message, no stdout.
+    const auto nulQuery = dir / "nul_query.json";
+    writeText(nulQuery,
+              std::string(R"({"schema":1,"queries":[{"op":"get_project_summary"}]})") +
+                  std::string(1, '\0'));
+    const CapturedOutput queryRun = runCliCapturingBoth(
+        {"daw_cli", "query", projectPath.string(), nulQuery.string()});
+    CHECK(queryRun.exitCode == 1);
+    CHECK(queryRun.stdoutText.empty());
+    CHECK(queryRun.stderrText == "error: Query JSON: invalid JSON: raw NUL byte in input\n");
+
+    // Plain trailing garbage still reports nlohmann's existing invalid JSON message.
+    const auto garbageProject = dir / "garbage_project.json";
+    writeText(garbageProject, validProject + "garbage");
+    const CapturedOutput garbageRun =
+        runCliCapturingBoth({"daw_cli", "show", garbageProject.string()});
+    CHECK(garbageRun.exitCode == 1);
+    CHECK(garbageRun.stderrText.rfind("error: Project JSON: invalid JSON: ", 0) == 0);
+    CHECK(garbageRun.stderrText != projectNulError);
+}
+
 TEST_CASE(cliMidiToJsonReplacesNonUtf8TrackNameWithWarning) {
     const auto dir = tempDir();
     const auto midiPath = dir / "gbk_track_name.mid";

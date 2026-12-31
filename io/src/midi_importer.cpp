@@ -398,7 +398,8 @@ std::vector<std::uint8_t> encodeTrack(std::vector<OutEvent>& events) {
 Tick clipContentLength(const core::Clip& clip) {
     Tick end = 0;
     for (const auto& note : clip.notes) end = std::max(end, note.startTick + note.durationTicks);
-    for (const auto& control : clip.controlEvents) end = std::max(end, control.tick);
+    // Each control event occupies [tick, tick + 1) so it stays inside the half-open clip window.
+    for (const auto& control : clip.controlEvents) end = std::max(end, control.tick + 1);
     return end;
 }
 

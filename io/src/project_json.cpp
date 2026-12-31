@@ -818,7 +818,8 @@ core::Project migrateV1(const ordered_json& root) {
         }
         for (const auto& control : controls) {
             clipStart = std::min(clipStart, control.tick);
-            contentEnd = std::max(contentEnd, control.tick);
+            // Each control event occupies [tick, tick + 1) so it stays inside the half-open clip window.
+            contentEnd = std::max(contentEnd, control.tick + 1);
         }
         std::int64_t lengthTicks = contentEnd - clipStart;
         if (lengthTicks == 0) lengthTicks = 1;

@@ -39,6 +39,7 @@ add_executable(daw_tests
     io/wav_reader_test.cpp
     cli_test.cpp
     platform/audio_device_test.cpp
+    platform/aaudio_device_test.cpp
 )
 
 target_include_directories(daw_tests PRIVATE

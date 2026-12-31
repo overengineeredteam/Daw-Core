@@ -792,3 +792,30 @@ TEST_CASE(queryJsonRunListTracksAndGetTrackIncludeEffects) {
           std::string::npos);
     CHECK(multiText.find("f1") == std::string::npos);
 }
+
+TEST_CASE(queryJsonRejectsRawNulByte) {
+    const Project project = makeProject();
+    const std::string valid = wrapQueries(R"({"op":"get_track","args":{"trackId":"t1"}})");
+    CHECK(queryError(valid, project).empty());
+    CHECK(queryError(valid + "\n", project).empty());
+    CHECK(queryError(valid + " \t\n", project).empty());
+
+    std::string nulSuffix = valid;
+    nulSuffix.push_back('\0');
+    CHECK(queryError(nulSuffix, project) == "Query JSON: invalid JSON: raw NUL byte in input");
+    std::string nulGarbage = valid;
+    nulGarbage.push_back('\0');
+    nulGarbage += "garbage";
+    CHECK(queryError(nulGarbage, project) == "Query JSON: invalid JSON: raw NUL byte in input");
+
+    // Plain trailing garbage keeps nlohmann's existing invalid JSON message.
+    const std::string garbage = queryError(valid + "garbage", project);
+    CHECK(garbage.rfind("Query JSON: invalid JSON: ", 0) == 0);
+    CHECK(garbage != "Query JSON: invalid JSON: raw NUL byte in input");
+
+    // A \u0000 escape in an ignored args field still parses; the query runs normally.
+    const std::string escaped =
+        wrapQueries(R"({"op":"get_project_summary","args":{"note":"a\u0000b"}})");
+    CHECK(QueryJson::run(project, escaped) ==
+          "[" + QueryJson::summary(summarizeProject(project)) + "]");
+}

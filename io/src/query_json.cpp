@@ -378,6 +378,11 @@ std::string QueryJson::timeline(const core::TimelineView& timeline) {
 }
 
 std::string QueryJson::run(const core::Project& project, std::string_view queryJson) {
+    // nlohmann treats a raw 0x00 as end of input; RFC 8259 forbids unescaped control
+    // characters, so reject any raw NUL before the parser runs (docs/data-models.md 17.6).
+    if (queryJson.find('\0') != std::string_view::npos) {
+        fail("invalid JSON: raw NUL byte in input");
+    }
     ordered_json root;
     try {
         root = ordered_json::parse(queryJson.begin(), queryJson.end());

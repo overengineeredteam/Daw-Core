@@ -19,13 +19,13 @@
 ## 决策 2：音频后端选 NDK 自带 AAudio（API 26+），不引入 Oboe；AAudio C API 以可注入函数表暴露
 
 - 用 `<aaudio/AAudio.h>`（NDK 自带、API 26 起可用）：`AaudioApi` 结构体把 AAudio C 函数指针与常量放进 `platform/include/daw/platform/aaudio_device.hpp`（不含 NDK 头，任何平台可编译）；`platform/src/aaudio_device.cpp` 的 `AaudioDevice` 只用函数表（所有平台编译，可单测）；`platform/src/audio_device_aaudio.cpp` 只在 `ANDROID` 编译，包含 `<aaudio/AAudio.h>`、用 `static_assert` 核对常量数值、包装真实函数表并实现 `createDefaultAudioDevice()`。
-- 理由：Oboe 是新第三方依赖（Apache-2.0，需 vendored 或 FetchContent），按红线 10 需负责人批准；本仓库目标 API 是 android-36（API 26 足够）；AAudio 是 NDK 自带的 C API，零依赖。把函数表抽出来使 `AaudioDevice` 的逻辑（格式校验、回调分块、错误回调、`stop()` 等待、重建）可以在 Windows/Linux 上用假 AAudio 实现测试，弥补本机无 Android 设备的空缺。
+- 理由：Oboe 是新第三方依赖（Apache-2.0，需 vendored 或 FetchContent），按红线 10 需负责人批准；AAudio 是 NDK 自带的 C API（API 26 起可用，满足本仓库对 Android 音频后端的最低要求），零依赖。把函数表抽出来使 `AaudioDevice` 的逻辑（格式校验、回调分块、错误回调、`stop()` 等待、重建）可以在 Windows/Linux 上用假 AAudio 实现测试，弥补本机无 Android 设备的空缺。
 - 被否方案：Oboe（新依赖，批准成本与 vendor 维护成本；其 `onErrorAfterClose` 的自动重建也可以用 AAudio 错误回调 + 壳/调用方 `stop()` 再重建等价实现）；在 `platform` 里直接调用 AAudio 符号且只在 Android 编译（则 90% 逻辑无法在开发机上单测，也没有 Linux CI 覆盖）；用 `AudioTrack`（Java API，需 JNI，违反 `platform` 只依赖标准库与 OS API 的边界）。
 
 ## 决策 3：AAudio 数据回调按 `bufferFrames_` 分块调用宿主回调；错误回调只置 `running()` 为 false
 
 - AAudio 数据回调的 `numFrames` 由 AAudio 决定，可能大于启动时查询的 `bufferFrames_`；10.2 冻结契约是「宿主回调每次 `frames` 满足 `1 <= frames <= info().bufferFrames`」。`AaudioDevice` 在数据回调内把 `numFrames` 按 `bufferFrames_` 分块循环调用宿主回调（直接传 `audioData + offset`），保持 10.2 契约不变，`PlaybackSession::render` 无需改动。
-- 错误回调内只 `error_.store(error)`、`running_.store(false)`；不调用 `AAudioStream_requestStop`/`AAudioStream_close`/`AAudioStream_waitForStateChange`（AAudio 文档禁止在错误回调里调用这些）。`stop()` 在控制线程执行：禁用回调 → `requestStop` → 轮询状态到 `STOPPED`/`CLOSED` → 等在飞回调计数归零 → `streamClose`；幂等、`noexcept`。
+- 错误回调内只 `error_.store(error)`、`running_.store(false)`；不调用 `AAudioStream_requestStop`/`AAudioStream_close`/`AAudioStream_waitForStateChange`（AAudio 文档禁止在错误回调里调用这些）。`stop()` 在控制线程执行：禁用回调 → `requestStop` → 轮询状态到 `STOPPED`/`CLOSED` → 等在飞回调计数归零（无上界）→ `streamClose`；幂等、`noexcept`。AAudio 只对 MMAP 流保证 `streamClose` 返回后不再回调，legacy 流不保证，因此在飞计数是必需的退出屏障，不能加超时。
 - 理由：AAudio 文档明确规定错误回调里只能调用 `get*` 与 `convertResultToText`，停止/关闭要由另一个线程完成（即控制线程的 `stop()`）；分块保证 `AaudioDevice` 对上层满足与 WASAPI 完全相同的回调帧数契约，上层零改动。
 - 被否方案：在数据回调里把 `numFrames` 一次性交给宿主回调（违反 10.2 的 `frames <= bufferFrames` 冻结契约，`PlaybackSession::render` 的补零/分段逻辑以 `blockSize` 为界，无法处理超长 `frames`）；把 `bufferFrames_` 设为 AAudio 的 `getFramesPerDataCallback`（AAudio 可能返回 `AAUDIO_UNSPECIFIED` 或与 `getBufferSizeInFrames` 不一致）；在错误回调里直接 `requestStop`（未定义行为/被 AAudio 禁止）。
 
@@ -50,7 +50,7 @@
 
 ## 决策 7：生命周期约定为壳的调用契约（库不自动暂停/恢复/重建）
 
-- 18.5 写明：设备断连/错误回调后库只置 `running()` 为 false，壳在控制线程 `session->stop()` → `device->stop()` → 销毁 → 重建；焦点丢失/打断时壳主动停止并记录 `positionFrames()`，恢复时 `locateFrame` 重建；前后台切换壳负责（前台服务、`PARTIAL_WAKE_LOCK` 或暂停）；每次 `Editor::version()` 变化后壳调用 `AutoSave::write`，启动时 `AutoSave::read` 恢复并 `remove` 槽。
+- 18.5 写明：设备断连/错误回调后库只置 `running()` 为 false，壳在控制线程按 10.6 的唯一顺序 `device->stop()`（等待回调退出）→ `session->stop()`（可选）→ 销毁会话与设备 → 再重建；焦点丢失/打断时壳主动按同一顺序停止并记录 `positionFrames()`，恢复时 `locateFrame` 重建；前后台切换壳负责（前台服务、`PARTIAL_WAKE_LOCK` 或暂停）；每次 `Editor::version()` 变化后壳调用 `AutoSave::write`，启动时 `AutoSave::read` 恢复并 `remove` 槽。
 - 理由：本仓库没有 Android 生命周期 API 与壳；`platform` 只依赖标准库与 OS API（红线 9），不能引入 Android 回调或 `jobject`。约定文本 + 可测试的库侧保证（幂等 `stop()`、错误回调后安全、设备可重建）是把壳与库解耦的最小契约。
 - 被否方案：在 `platform` 提供 Android `AWindow`/`AAssetManager` 风格的接口（需要 Android 头文件，Windows/Linux CI 无法编译）；由库内部起线程监听焦点（无 Android API，且把生命周期决策藏进库，与「壳负责生命周期」的边界冲突）。
 
@@ -63,5 +63,5 @@
 ## 影响
 
 - 文档：`docs/requirements.md` 增加 v0.10.0 节（FR-1..FR-5、NFR、退出标准说明、约束）；`docs/data-models.md` 增加第 18 节（18.0–18.8）；本 ADR；`docs/backlog.md` 增加 v0.10.0 表（A-1..A-5）；`docs/roadmap.md` 当前状态；`CLAUDE.md` 当前状态与 NDK 命令；`README.md` 当前版本与 ADR-0011 链接。
-- 既有断言更新清单：如 `tests/cli_test.cpp` 有对 `printUsage` 全文的断言，追加 `autosave` 两行（实现时核对并列入 PR 描述）；其余既有断言不改。
+- 既有断言更新清单：无（已核查 `tests/cli_test.cpp` 与验收套件没有对 `printUsage` 全文的断言）；其余既有断言不改。
 - 环境：`CLAUDE.md` 记录 `ANDROID_HOME`（本机 `D:\dev\android-sdk`）与 `android-arm64` preset 命令；CI 不变。

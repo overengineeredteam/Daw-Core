@@ -1308,4 +1308,204 @@ TEST_CASE(effectProcessorMovePreservesState) {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// v0.9.2 FR-7: eq band frequencies validated against the render sample rate
+
+TEST_CASE(effectProcessorEqRejectsBandFrequenciesAtOrAboveNyquist) {
+    const auto accepts = [](EffectProcessor& processor, const Effect& effect, int sampleRate,
+                            const std::string& prefix) {
+        try {
+            processor.prepare(effect, sampleRate, prefix);
+        } catch (const std::invalid_argument&) {
+            return false;
+        }
+        return true;
+    };
+
+    // 16 kHz: Fs/2 = 8000. A non-identity high shelf at 12000 Hz (inside the static
+    // 1000..16000 table) is rejected with the sample-rate message and the caller's prefix.
+    {
+        Effect effect = makeEffect("f2", EffectKind::Eq);
+        setParam(effect, "highFreqHz", 12000.0);
+        setParam(effect, "highGainDb", 6.0);
+        EffectProcessor processor;
+        CHECK(thrownMessage([&] { processor.prepare(effect, 16000, "RenderSnapshot: "); }) ==
+              "RenderSnapshot: effect 'f2' parameter 'highFreqHz' is out of range for sampleRate");
+        // The message uses the prefix passed to prepare().
+        CHECK(thrownMessage([&] { processor.prepare(effect, 16000, "X: "); }) ==
+              "X: effect 'f2' parameter 'highFreqHz' is out of range for sampleRate");
+        // Exact boundary Fs/2 (8000) and just above are rejected; 7999 is accepted.
+        setParam(effect, "highFreqHz", 8000.0);
+        CHECK(thrownMessage([&] { processor.prepare(effect, 16000, "RenderSnapshot: "); }) ==
+              "RenderSnapshot: effect 'f2' parameter 'highFreqHz' is out of range for sampleRate");
+        setParam(effect, "highFreqHz", 8001.0);
+        CHECK(thrownMessage([&] { processor.prepare(effect, 16000, "RenderSnapshot: "); }) ==
+              "RenderSnapshot: effect 'f2' parameter 'highFreqHz' is out of range for sampleRate");
+        setParam(effect, "highFreqHz", 7999.0);
+        CHECK(accepts(processor, effect, 16000, "RenderSnapshot: "));
+        // 48 kHz: every legal static frequency is below 24000, so the static max passes.
+        setParam(effect, "highFreqHz", 16000.0);
+        CHECK(accepts(processor, effect, 48000, "RenderSnapshot: "));
+        // ... while 16 kHz still rejects the static max when the band is active.
+        CHECK(!accepts(processor, effect, 16000, "RenderSnapshot: "));
+    }
+    // midFreqHz at 16 kHz: 8000 (Fs/2) rejected, 7999 accepted.
+    {
+        Effect effect = makeEffect("f2", EffectKind::Eq);
+        setParam(effect, "midFreqHz", 8000.0);
+        setParam(effect, "midGainDb", 4.0);
+        EffectProcessor processor;
+        CHECK(thrownMessage([&] { processor.prepare(effect, 16000, "RenderSnapshot: "); }) ==
+              "RenderSnapshot: effect 'f2' parameter 'midFreqHz' is out of range for sampleRate");
+        setParam(effect, "midFreqHz", 7999.0);
+        CHECK(accepts(processor, effect, 16000, "RenderSnapshot: "));
+    }
+    // lowFreqHz static max 2000 is below 16 kHz Nyquist (accepted) and violates at 4 kHz.
+    {
+        Effect effect = makeEffect("f2", EffectKind::Eq);
+        setParam(effect, "lowFreqHz", 2000.0);
+        setParam(effect, "lowGainDb", 4.0);
+        EffectProcessor processor;
+        CHECK(accepts(processor, effect, 16000, "RenderSnapshot: "));
+        CHECK(thrownMessage([&] { processor.prepare(effect, 4000, "RenderSnapshot: "); }) ==
+              "RenderSnapshot: effect 'f2' parameter 'lowFreqHz' is out of range for sampleRate");
+        setParam(effect, "lowFreqHz", 1999.0);
+        CHECK(accepts(processor, effect, 4000, "RenderSnapshot: "));
+    }
+    // Multiple violators report low before mid before high.
+    {
+        Effect effect = makeEffect("f2", EffectKind::Eq);
+        setParam(effect, "lowFreqHz", 500.0);
+        setParam(effect, "lowGainDb", 3.0);
+        setParam(effect, "midFreqHz", 1000.0);
+        setParam(effect, "midGainDb", 3.0);
+        setParam(effect, "highFreqHz", 6000.0);
+        setParam(effect, "highGainDb", 3.0);
+        EffectProcessor processor;
+        // 1 kHz: all three bands violate; low is reported first.
+        CHECK(thrownMessage([&] { processor.prepare(effect, 1000, "RenderSnapshot: "); }) ==
+              "RenderSnapshot: effect 'f2' parameter 'lowFreqHz' is out of range for sampleRate");
+        // 1.5 kHz: low (500) passes while mid (1000 >= 750) and high (6000) violate; mid wins.
+        CHECK(thrownMessage([&] { processor.prepare(effect, 1500, "RenderSnapshot: "); }) ==
+              "RenderSnapshot: effect 'f2' parameter 'midFreqHz' is out of range for sampleRate");
+        // 4 kHz: low (500) and mid (1000) pass; high (6000) violates.
+        CHECK(thrownMessage([&] { processor.prepare(effect, 4000, "RenderSnapshot: "); }) ==
+              "RenderSnapshot: effect 'f2' parameter 'highFreqHz' is out of range for sampleRate");
+        // 8 kHz: low and mid pass, high (6000 > 4000) violates.
+        CHECK(thrownMessage([&] { processor.prepare(effect, 8000, "RenderSnapshot: "); }) ==
+              "RenderSnapshot: effect 'f2' parameter 'highFreqHz' is out of range for sampleRate");
+        // 16 kHz: all three pass.
+        CHECK(accepts(processor, effect, 16000, "RenderSnapshot: "));
+    }
+    // Mid exactly at Fs/2 while low passes: 500 Hz low and 1000 Hz mid at 2000 Hz.
+    {
+        Effect effect = makeEffect("f2", EffectKind::Eq);
+        setParam(effect, "lowFreqHz", 500.0);
+        setParam(effect, "lowGainDb", 3.0);
+        setParam(effect, "midFreqHz", 1000.0);
+        setParam(effect, "midGainDb", 3.0);
+        setParam(effect, "highFreqHz", 6000.0);
+        setParam(effect, "highGainDb", 3.0);
+        EffectProcessor processor;
+        CHECK(thrownMessage([&] { processor.prepare(effect, 2000, "RenderSnapshot: "); }) ==
+              "RenderSnapshot: effect 'f2' parameter 'midFreqHz' is out of range for sampleRate");
+    }
+    // Identity bands (gain 0) are never frequency-checked, even above Fs/2.
+    {
+        Effect effect = makeEffect("f2", EffectKind::Eq);
+        setParam(effect, "highFreqHz", 12000.0);
+        setParam(effect, "highGainDb", 0.0);
+        EffectProcessor processor;
+        CHECK(accepts(processor, effect, 16000, "RenderSnapshot: "));
+        setParam(effect, "highFreqHz", 16000.0);  // static max still passes while identity
+        CHECK(accepts(processor, effect, 16000, "RenderSnapshot: "));
+        setParam(effect, "midFreqHz", 8000.0);  // mid stays identity (default gain 0)
+        CHECK(accepts(processor, effect, 16000, "RenderSnapshot: "));
+        // Enabling the band makes the same frequency violate.
+        setParam(effect, "highGainDb", 1.0);
+        CHECK(thrownMessage([&] { processor.prepare(effect, 16000, "RenderSnapshot: "); }) ==
+              "RenderSnapshot: effect 'f2' parameter 'highFreqHz' is out of range for sampleRate");
+    }
+    // Three zero gains: any legal static frequency passes, even all three above Fs/2.
+    {
+        Effect effect = makeEffect("f2", EffectKind::Eq);
+        setParam(effect, "lowFreqHz", 2000.0);
+        setParam(effect, "midFreqHz", 1000.0);
+        setParam(effect, "highFreqHz", 6000.0);
+        EffectProcessor processor;
+        CHECK(accepts(processor, effect, 1000, "RenderSnapshot: "));
+    }
+    // The static 15.2 table still runs first: highFreqHz above 16000 reports the existing
+    // "out of range" message, not the sample-rate one, and any static error anywhere in
+    // the table wins over a sample-rate violation.
+    {
+        Effect effect = makeEffect("f2", EffectKind::Eq);
+        setParam(effect, "highFreqHz", 20000.0);
+        setParam(effect, "highGainDb", 6.0);
+        EffectProcessor processor;
+        CHECK(thrownMessage([&] { processor.prepare(effect, 16000, "RenderSnapshot: "); }) ==
+              "RenderSnapshot: effect 'f2' parameter 'highFreqHz' is out of range");
+        setParam(effect, "highFreqHz", 12000.0);
+        setParam(effect, "lowGainDb", 30.0);
+        CHECK(thrownMessage([&] { processor.prepare(effect, 16000, "RenderSnapshot: "); }) ==
+              "RenderSnapshot: effect 'f2' parameter 'lowGainDb' is out of range");
+        // Same precedence with the static error on a different band from the violation.
+        setParam(effect, "lowGainDb", 0.0);
+        setParam(effect, "midFreqHz", 20000.0);
+        setParam(effect, "midGainDb", 3.0);
+        CHECK(thrownMessage([&] { processor.prepare(effect, 16000, "RenderSnapshot: "); }) ==
+              "RenderSnapshot: effect 'f2' parameter 'midFreqHz' is out of range");
+    }
+    // A failed sample-rate prepare keeps the previously prepared configuration.
+    {
+        Effect valid = makeEffect("f2", EffectKind::Eq);
+        setParam(valid, "midGainDb", 3.0);
+        EffectProcessor processor;
+        processor.prepare(valid, kSampleRate, "RenderSnapshot: ");
+        EffectProcessor reference;
+        reference.prepare(valid, kSampleRate, "RenderSnapshot: ");
+
+        Effect bad = makeEffect("f2", EffectKind::Eq);
+        setParam(bad, "highFreqHz", 12000.0);
+        setParam(bad, "highGainDb", 6.0);
+        CHECK(thrownMessage([&] { processor.prepare(bad, 16000, "RenderSnapshot: "); }) ==
+              "RenderSnapshot: effect 'f2' parameter 'highFreqHz' is out of range for sampleRate");
+        CHECK(processor.kind() == EffectKind::Eq);
+        CHECK(!processor.bypassed());
+        for (double sample : testSignal(200)) {
+            double left = sample, right = -sample;
+            double refLeft = sample, refRight = -sample;
+            processor.process(left, right);
+            reference.process(refLeft, refRight);
+            CHECK(left == refLeft);
+            CHECK(right == refRight);
+        }
+    }
+}
+
+TEST_CASE(eqAt16kHighShelfImpulseStaysFinite) {
+    // Regression for issue #128 item 7: at 16 kHz, highFreqHz = 12000 was inside the
+    // static table and the RBJ coefficients overflowed to non-finite output by sample 829.
+    // A valid 16 kHz high shelf (7000 Hz < Fs/2) must stay finite and bounded for a unit
+    // impulse.
+    Effect effect = makeEffect("f2", EffectKind::Eq);
+    setParam(effect, "highFreqHz", 7000.0);
+    setParam(effect, "highGainDb", 6.0);
+    EffectProcessor processor;
+    processor.prepare(effect, 16000, "RenderSnapshot: ");
+
+    double peak = 0.0;
+    bool finite = true;
+    for (int i = 0; i < 4096; ++i) {
+        double left = i == 0 ? 0.1 : 0.0;
+        double right = left;
+        processor.process(left, right);
+        finite = finite && std::isfinite(left) && std::isfinite(right);
+        peak = std::max({peak, std::fabs(left), std::fabs(right)});
+    }
+    CHECK(finite);
+    CHECK(peak < 10.0);
+    CHECK(peak > 0.05);
+}
 }  // namespace

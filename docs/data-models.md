@@ -2344,7 +2344,7 @@ issue #111 各条的逐条结论见 `docs/requirements.md` v0.9.1 节「对 issu
 | 位置 | 原冻结条款 | v0.9.2 起 |
 |---|---|---|
 | 16.4 写出目录规则（`ProjectJson::save`/`writeBytesAtomically`/`WavWriter::save`） | 在创建 `.tmp` 之前检查 `is_directory`；三处各自实现 | 三处统一：先查目录（三处都在创建临时文件前），再以独占创建方式写唯一临时文件（17.1）；`WavWriter::save` 也改为创建临时文件前检查目录（不再在 `rename` 失败后检查） |
-| 3.3 / v0.1.0 FR-3 原子写 | 「先写临时文件再原子替换」 | 临时文件名必须唯一且独占创建（`<目标文件名>.<N>.tmp`，`N` 从 1 递增、`fopen(..., "wbx")`），只清理本次创建的文件；替换不先删除旧目标（17.1） |
+| 3.3 / v0.1.0 FR-3 原子写 | 「先写临时文件再原子替换」 | 临时文件名必须唯一且独占创建（`<目标文件名>.<N>.tmp`，`N` 从 1 递增，Windows `_wfopen(..., L"wbx")`、其他平台 `std::fopen(..., "wbx")`；`std::filesystem::path` 拼接临时路径），只清理本次创建的文件；替换不先删除旧目标（17.1） |
 | 14.3 相对路径基准（`audioSources[].path`） | 「相对路径相对工程 JSON 文件目录解析」 | 补：`edit` 与 `session save` 跨目录另存时，落盘的 `path` 重算为相对新输出目录的路径（绝对路径不变、同目录不改、基准为原工程文件目录）（17.2） |
 | 1.5 `FF 03` Track Name / v0.1.0 FR-2 轨道名 | 「文本，放进 `SmfTrack.name`」；无名字用 `"Track N"` | `SmfReader` 仍保留原始字节；`importSmf` 对非法 UTF-8 轨道名替换为默认名 `Track <N>` 并写 warning `SMF track <N>: non-UTF-8 track name replaced with "Track <N>"`（17.3） |
 | `editor.hpp` 事务语义 / NFR-6 | 「任何命令失败 leave project, version and both stacks untouched」 | 扩展到历史栈分配失败：`executeBatch`/`undo`/`redo` 任何抛出（含 `std::bad_alloc`）后状态完全不变；先完成可抛的历史存储再提交（17.4） |
@@ -2365,7 +2365,7 @@ issue #111 各条的逐条结论见 `docs/requirements.md` v0.9.1 节「对 issu
 三处写入口（`io/src/project_json.cpp` 的 `ProjectJson::save`、`io/src/wav_writer.cpp` 的 `WavWriter::save`、`cli/cli_app.cpp` 的 `writeBytesAtomically`）使用同一规则（各自实现，不抽公共 helper）：
 
 1. **目录检查**（三处都在创建临时文件之前）：`std::error_code ec; if (std::filesystem::is_directory(path, ec))` → 抛各入口既有「output path is a directory: <path>」消息（`ProjectJsonError("Project JSON: ...")`、`std::runtime_error("WavWriter: ...")`、`std::runtime_error("...")`），不创建任何临时文件、不改动目录。`WavWriter::save` 由「`rename` 失败后再检查目录」改为与其余两处相同的「创建临时文件前检查」。
-2. **独占创建唯一临时文件**：临时路径为 `<目标文件名>.<N>.tmp`（与目标同目录；`<目标文件名>` 取 `path.filename()` 的 UTF-8 文本），`N` 从 1 递增到 32；每次用 `std::fopen(tempPath, "wbx")` 尝试（文件已存在则失败、不截断）；成功后把该 `FILE*` 包装或直接写入（`std::fwrite` + `std::fflush` + `std::fclose`，写失败检测 `fwrite`/`fflush`/`fclose` 的返回）。32 次都失败 → 抛既有「cannot open output file: <tempPath>」类消息（`tempPath` 为最后尝试路径）。命名只依赖目标路径与目录现状，不用随机数、不引入新依赖；预先存在的 `<目标>.tmp` 不受影响，并发写同一目标的两次调用会拿到不同临时文件。
+2. **独占创建唯一临时文件**：`tempPath = path.parent_path() / (path.filename() + "." + std::to_string(N) + ".tmp")`（`std::filesystem::path` 拼接，不经窄字符串转换），`N` 从 1 递增到 32；独占打开：Windows 用 `_wfopen(tempPath.c_str(), L"wbx")`（`std::filesystem::path` 在 Windows 上 `c_str()` 为 `wchar_t*`，非 ASCII 路径安全），其他平台用 `std::fopen(tempPath.c_str(), "wbx")`（`"wbx"` 为 C11 独占创建模式，文件已存在则失败、不截断）；写入用 `std::fwrite` + `std::fflush` + `std::fclose` 并检查返回值。32 次都失败 → 抛既有「cannot open output file: <tempPath>」类消息（`tempPath` 为最后尝试路径）。命名只依赖目标路径与目录现状，不用随机数、不引入新依赖；预先存在的 `<目标>.tmp` 不受影响，并发写同一目标的两次调用会拿到不同临时文件。
 3. **写失败**：只删除本次创建的那一个临时文件（`std::filesystem::remove(tempPath, ec)`），抛既有「failed to write output file: <tempPath>」类消息；不触碰目标与任何其他 `.tmp`。
 4. **替换**：`std::filesystem::rename(tempPath, path, ec)`；成功即完成（POSIX 与 Windows `MOVEFILE_REPLACE_EXISTING` 都能直接替换已存在的普通文件）。失败时：
    - 目标在检查后变成目录（`is_directory(path, ec2)` 为真）→ 删除本次临时文件，抛 `output path is a directory: <path>`（各入口前缀同上），不删除目录；
@@ -2375,9 +2375,9 @@ issue #111 各条的逐条结论见 `docs/requirements.md` v0.9.1 节「对 issu
 ### 17.2 跨目录另存时的音频源路径重算（14.3 修订）
 
 - `Project.audioSources[].path` 的解析基准始终是「工程 JSON 文件所在目录」（14.3）。为了在该基准变化（`edit <in> <commands> <out>` 或 `session save <out>` 把工程写到不同目录）后仍指向同一批源文件，CLI 在写盘前重算相对路径：
-  - 旧基准 `oldBase`：`edit` 为输入工程文件 `in` 的父目录；`session save` 为创建会话时 `session <project.json>` 的父目录（`runSession` 公开签名不变，由 `run()` 传入内部上下文；直接调用公开 `runSession` 时 `oldBase` 为空，按进程当前目录）；新基准 `newBase`：输出路径 `out` 的父目录（为空按进程当前目录）。两者都以 `std::filesystem::path` 的绝对化（`std::filesystem::absolute` 或 `lexically_normal` 后比较）判断是否相同；相同则不改任何路径。
-  - 对每个 `AudioSource.path`：若 `std::filesystem::path(stored).is_absolute()` 为真 → 不改；否则 `abs = oldBase / stored`（`lexically_normal`），`rel = abs.lexically_relative(newBase)`；若 `rel` 为空或等于 `"."` → 保留原字符串；否则把 `path` 设为 `rel` 的 UTF-8 文本（`generic_string` 形式，使用 `/` 分隔——JSON 路径字符串按 UTF-8 文本处理，解析时 `pathFromUtf8` 两平台都能接受 `/` 与 `\`）。
-  - 重算在 `loadProject`/编辑之后、`ProjectJson::save` 之前作用于内存中的工程副本；保存成功即生效（`session` 中后续 `save` 以新 `newBase` 为准）；保存失败不改变内存工程（`ProjectJson::save` 失败前不改工程，重算作用于局部副本或先校验后提交，实现须保证 `session` 保存失败后内存工程与 `audioSources` 仍为原值）。
+  - 旧基准 `oldBase`：`edit` 为输入工程文件 `in` 的父目录；`session save` 为会话的当前基准——初始为创建会话时 `session <project.json>` 的父目录（`runSession` 公开签名不变，由 `run()` 传入内部上下文）；**直接调用公开 `runSession`（无工程文件路径）时跳过重算、不改任何 `path`**。新基准 `newBase`：输出路径 `out` 的父目录（为空按进程当前目录）。两边都以 `std::filesystem::absolute(base).lexically_normal()` 规范化后按 `std::filesystem::path` 比较；相同则不改任何路径（相对/绝对写法不同的同一目录也算相同）。
+  - 对每个 `AudioSource.path`：若 `std::filesystem::path(stored).is_absolute()` 为真 → 不改；否则 `abs = (oldAbs / stored).lexically_normal()`，`rel = abs.lexically_relative(newAbs)`；`rel` 为空（不同盘符等）→ 写 `abs.generic_string()`（`/` 分隔的 UTF-8 文本）；`rel == "."` → 保留原字符串；否则把 `path` 设为 `rel.generic_string()`。写入的是内存工程的一个副本，不改 `Project` 原对象。
+  - 重算在 `loadProject`/编辑之后、`ProjectJson::save` 之前作用于一个**局部工程副本**（不修改 `Editor` 手中的 `Project`——架构红线 1：文档对象只经命令修改，且没有任何命令能改 `audioSources[].path`）：`ProjectJson::save(copy, out)`；保存成功后，会话的当前基准更新为 `newBase`（后续再次 `save` 以新基准为旧基准重算，内存工程的 `audioSources[].path` 保持原字符串不变）；保存失败时当前基准与内存工程均不变。
 - `render`/`play`/`session play` 的源解析规则、`session` 相对路径按进程 CWD（v0.8.0 FR-5）不变。
 
 ### 17.3 SMF 非 UTF-8 轨道名（1.5 修订）
@@ -2389,7 +2389,7 @@ issue #111 各条的逐条结论见 `docs/requirements.md` v0.9.1 节「对 issu
 ### 17.4 `Editor` 历史栈分配失败时状态不变（`editor.hpp` 事务语义）
 
 - `executeBatch`：命令在局部 `Project result = project_` 上执行（执行失败丢弃 `result`，`project_` 不变，既有行为）；成功后若 `undoLimit_ > 0`，先把事务前的 `project_` 拷贝入 `undo_`（`undo_.push_back(project_)`，可能抛 `std::bad_alloc`；抛错时 `project_`、`version_`、两栈均未改）；入栈成功后提交：`project_ = std::move(result)`、`++version_`、`redo_.clear()`（无论 `undoLimit_` 是否为 0，成功事务都清空 `redo_`，v0.2.0 FR-2）、按 `undoLimit_` 裁剪 `undo_`（`pop_front` 不抛）；提交段全部不抛。
-- `undo`：`undo_` 为空返回 false；先把当前 `project_` 拷贝入 `redo_`（`redo_.push_back(project_)`，可能抛 `std::bad_alloc`；抛错时 `project_`、`version_`、两栈均未改）；入栈成功后提交：先算 `nextId = std::max(project_.nextId, redo_.back().nextId)`，再 `project_ = std::move(undo_.back())`、`undo_.pop_back()`、`project_.nextId = nextId`、`++version_`（全部不抛）。
+- `undo`：`undo_` 为空返回 false；先把当前 `project_` 拷贝入 `redo_`（`redo_.push_back(project_)`，可能抛 `std::bad_alloc`；抛错时 `project_`、`version_`、两栈均未改）；入栈成功后提交：先算 `nextId = std::max(undo_.back().nextId, project_.nextId)`（恢复目标与当前工程的较大值，`project_` 此时仍是 pre-undo），再 `project_ = std::move(undo_.back())`、`undo_.pop_back()`、`project_.nextId = nextId`、`++version_`（全部不抛）。
 - `redo`：`redo_` 为空返回 false；读旧 `nextId = std::max(project_.nextId, redo_.back().nextId)`；若 `undoLimit_ > 0` 先把当前 `project_` 拷贝入 `undo_`（可能抛；`undoLimit_ == 0` 时不入栈、不分配）；入栈成功后提交：`project_ = std::move(redo_.back())`、`redo_.pop_back()`、`project_.nextId = nextId`、`++version_`（全部不抛）。
 - 成功路径的语义（版本 +1、栈内容、`nextId = max` 规则、redo 清空时机、`undoLimit_ == 0` 时成功事务仍清空 `redo_`）不变。
 
@@ -2454,7 +2454,7 @@ issue #111 各条的逐条结论见 `docs/requirements.md` v0.9.1 节「对 issu
 ### 17.14 已确认的设计点（2026-12-31 冻结）
 
 1. v0.9.2 修 12 项（FR-1..FR-12）：7 项契约违背直接修（FR-1、FR-4、FR-5、FR-6、FR-10、FR-11、FR-12），FR-3 为契约违背并补编码规则，4 项规格缺口先补规格再同步实现（FR-2、FR-7、FR-8、FR-9）；issue #128 第 13/14/16 项为冻结设计取舍不改，第 15 项只补往返保证范围文档（ADR-0010 决策 1、决策 6）。
-2. 三处原子写各自实现但行为一致：独占创建 `<目标文件名>.<N>.tmp`（`N` 1..32，`fopen "wbx"`）、失败只清理自己创建的文件、替换不先 `remove(path)`、目录检查在创建临时文件之前（ADR-0010 决策 2）。
+2. 三处原子写各自实现但行为一致：独占创建 `<目标文件名>.<N>.tmp`（`N` 1..32，Windows `_wfopen(..., L"wbx")`、其他平台 `fopen(..., "wbx")`；`std::filesystem::path` 拼接）、失败只清理自己创建的文件、替换不先 `remove(path)`、目录检查在创建临时文件之前（ADR-0010 决策 2）。
 3. 跨目录另存（`edit`/`session save`）重算 `audioSources[].path` 相对新输出目录；绝对路径不变、同目录不改；`runSession` 公开签名不变（ADR-0010 决策 3）。
 4. 非 UTF-8 轨道名在 `importSmf` 替换为默认名并写 warning（不转码）；`SmfReader` 解析层保留原始字节（ADR-0010 决策 4）。
 5. `Editor` 三个入口先完成可抛的历史存储再提交状态（包含 `std::bad_alloc`）；`allocateId` 在 `nextId == 0xFFFFFFFF` 拒绝分配（ADR-0010 决策 5）。

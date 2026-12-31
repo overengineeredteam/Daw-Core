@@ -37,7 +37,7 @@
 
 - `edit <in> <commands> <out>` 与 `session save <out>` 在写盘前把相对 `audioSources[].path` 从旧基准（输入工程父目录 / 会话 `session <project.json>` 的工程父目录）重算为相对新输出父目录的路径：两边基准先 `std::filesystem::absolute(...).lexically_normal()` 比较，相同则不改；否则 `rel = (oldAbs / stored).lexically_normal().lexically_relative(newAbs)`，`rel` 为空时退化为 `abs.generic_string()`，用 `/` 分隔的 UTF-8 文本写回；绝对路径不变；`rel` 为空或 `"."` 保留原字符串；直接调用公开 `runSession`（无工程路径）时跳过重算。
 - `runSession` 公开签名（v0.5.0 冻结）保持不变：`run()` 把原工程路径放进内部会话上下文，公开 `runSession` 重载保持原签名（无路径 → 跳过重算，v0.8.0 FR-5 的会话相对路径按 CWD 解析不变）；测试可通过 `run()` 或内部重载覆盖。
-- 保存失败不改变内存工程：重算作用于局部副本或先校验再提交；`session` 中 `save` 成功后内存工程使用新路径（后续再 `save` 以新基准为旧基准）。
+- 重算只作用于传入 `ProjectJson::save` 的局部副本，不修改 `Editor` 手中的 `Project`（架构红线 1：文档对象只经命令修改，没有命令能改 `audioSources[].path`）；`session` 中 `save` 成功后把会话的当前基准更新为 `newBase`（后续再 `save` 以新基准为旧基准重算），内存工程不变；保存失败时当前基准与内存工程均不变。
 - 理由：14.3 的基准定义本身不变，缺的是「基准变化时如何保持引用同一源」；重算使 `edit`/`session save` 的落盘结果与在目标目录里直接编辑一致，且不改变 `render`/`play` 的解析规则（与 v0.9.1 已判为设计的 P1-8a `session` 相对路径按 CWD 不冲突——另存只改落盘文件里的 `path` 字符串）。
 - 被否方案：`ProjectJson::save` 增加 `oldBase` 参数并重算（改 `io` API 与既有调用者，且 `save` 是纯序列化写出、不应依赖基准目录）；另存时拒绝跨目录（破坏现有工作流）；用 `weakly_canonical` 真实文件系统解析（需要文件存在、可抛 IO 错误，且与原路径字符串可能不相等）。
 
@@ -50,7 +50,7 @@
 
 ## 决策 5：`Editor` 强异常安全 + `allocateId` 上限修正
 
-- `Editor::executeBatch`/`undo`/`redo`：先完成可能抛出的历史存储（undo/redo 栈 `push_back`），再提交 `project_`/`version_`/栈切换；任何抛出（含 `std::bad_alloc`）后 `project()`、`version()`、`undoDepth()`、`redoDepth()` 与调用前完全一致。实现用局部 `Project result`/`current` 备份、失败时移回。
+- `Editor::executeBatch`/`undo`/`redo`：先把当前工程拷贝入目标历史栈（`undo_`/`redo_` 的 `push_back`，可能抛 `std::bad_alloc`），成功后再以不抛出的移动/标量赋值提交 `project_`/`version_`/栈切换；任何抛出（含 `std::bad_alloc`）后 `project()`、`version()`、`undoDepth()`、`redoDepth()` 与调用前完全一致（不需要失败时移回）。`undo` 的 `nextId = max(恢复目标 nextId, 当前工程 nextId)`，`redo` 同样取两者较大值。
 - `allocateId`：`nextId >= kMaxIdSequence`（`0xFFFFFFFF`）时抛 `std::out_of_range("ID sequence exhausted")`、不改 `nextId`；可分配最大序号 `0xFFFFFFFE`，分配后 `nextId == 0xFFFFFFFF` 合法可保存。`Validator` 规则不变。
 - 理由：`editor.hpp` 注释已承诺失败不改状态，NFR-6 要求失败无副作用；`allocateId` 差一使 `nextId` 越界，违背 8.3「上限 `0xFFFFFFFF`（序号耗尽时分配失败）」。`tests/allocation_hook.hpp` 的逐点注入验证强异常安全（v0.9.1 FR-2 同法）。
 - 被否方案：只在文档写「历史栈分配失败不保证」（违背既有契约注释与 NFR-6）；`nextId == kMaxIdSequence` 允许分配 `0xFFFFFFFF` 并把 `nextId` 留在 `0xFFFFFFFF`（ID 序列会重复）；把 `kMaxIdSequence` 扩到 `uint64_t`（改 schema 数值范围与校验消息，属规格变更）。
@@ -85,4 +85,4 @@
 ## 影响
 
 - 文档：`docs/requirements.md` 增加 v0.9.2 节（FR-1..FR-12、回应表、NFR、约束与既有断言更新清单）；`docs/data-models.md` 增加第 17 节（17.0–17.14）；本 ADR；`docs/backlog.md` 增加 v0.9.2 表（X-1..X-8）；`docs/roadmap.md` 当前状态；`CLAUDE.md` 当前状态；`README.md` 当前版本与 ADR-0010 链接、往返保证范围说明。
-- 既有断言更新清单（规格修订导致，其他既有断言不改）：`tests/io/project_json_test.cpp` 的 `allocateId(nextId = kMaxIdSequence)` 断言（改为抛 `std::out_of_range`）、`v1MigrationShiftsRelativeTicksAndClampsLength` 的 `lengthTicks == 600` → `601`；`tests/acceptance/acceptance_test.cpp` 的 `controls-only clip length is 0 when span is 0` → `1` 与 `control-only clip length 400` → `401`；`TempoMap` 半帧舍入修正若影响既有断言，核对后列入 PR 描述。
+- 既有断言更新清单（规格修订导致，其他既有断言不改）：`tests/io/project_json_test.cpp` 的 `allocateId(nextId = kMaxIdSequence)` 断言（改为抛 `std::out_of_range`）、`v1MigrationShiftsRelativeTicksAndClampsLength` 的 `lengthTicks == 600` → `601`；`tests/acceptance/acceptance_test.cpp` 的 `testPitchBendCombinationExhaustive` `controls-only clip length is 0 when span is 0` → `1`、`testV1MigrationEdgeCases` `control-only clip length 400` → `401`、`testAllControlEventsMapping` `clip length 1020` → `1021`、`testJsonShape` `clip lengthTicks` `960` → `961`；`TempoMap` 半帧舍入修正若影响既有断言，核对后列入 PR 描述。

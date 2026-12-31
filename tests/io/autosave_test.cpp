@@ -390,6 +390,8 @@ TEST_CASE(autosaveReadValidatesVersion) {
     // Large in-range integers report the value in the unsupported-version message.
     CHECK(readSlotTextError(dir, slotWith("\"daw.autosave\"", "9223372036854775807")) ==
           "AutoSave: unsupported version 9223372036854775807");
+    CHECK(readSlotTextError(dir, slotWith("\"daw.autosave\"", "18446744073709551615")) ==
+          "AutoSave: unsupported version 18446744073709551615");
 }
 
 TEST_CASE(autosaveReadValidatesGeneration) {

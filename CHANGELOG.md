@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `core`：`Editor` 历史栈分配失败强异常安全（`editor.cpp`）：`executeBatch` 先在局部工程上执行命令，成功后先把事务前工程拷贝入 `undo_`（可能抛 `std::bad_alloc`，抛错时 `project`/`version`/两栈均未改），再以不抛出的移动/标量赋值提交 `project`、`version`、清空 `redo_`（无论 `undoLimit` 是否为 0）与裁剪 `undo_`；`undo`/`redo` 先把当前工程拷贝入目标栈（`undo` 入 `redo_`、`redo` 入 `undo_`，`undoLimit_ == 0` 时不分配），成功后再移动恢复工程并按 `max(恢复目标 nextId, 当前工程 nextId)` 设置 `nextId`；私有 `pushUndo` 移除，公开 API 不变；`document.cpp` 的 `allocateId` 在 `nextId >= kMaxIdSequence` 时抛 `std::out_of_range("ID sequence exhausted")` 且不改 `nextId`（最大可分配序号 `0xFFFFFFFE`，`nextId == 0xFFFFFFFF` 合法可保存）（`docs/data-models.md` 17.4、17.5）。
+
+- `tests`：`tests/core/editor_test.cpp` 追加 `editorHistoryAllocationFailureLeavesStateUnchanged`（`failAllocationsAfter` 对 `executeBatch`/`undo`/`redo` 逐分配点注入，`project() == 原工程`、`version`/两栈深度不变，之后继续编辑结果与对照一致）、`editorZeroUndoLimitExecuteBatchClearsRedo`、`editorZeroUndoLimitConstructorExecuteBatchClearsRedo`；`tests/core/document_test.cpp` 追加 `documentAllocateIdRejectsAtMaxIdSequence`、`documentExhaustedIdSequenceRollsBackEditorBatch`；`tests/io/project_json_test.cpp` 更新 `allocateId` 上限断言（`nextId = kMaxIdSequence - 1` 分配 `t4294967294`、`nextId == kMaxIdSequence`、再分配抛 `std::out_of_range`）（814 测试）。
+
 ## v0.9.1 - 2026-12-30
 
 ### Fixed

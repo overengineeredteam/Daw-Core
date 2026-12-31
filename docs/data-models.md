@@ -2498,7 +2498,7 @@ issue #111 各条的逐条结论见 `docs/requirements.md` v0.9.1 节「对 issu
   - 流状态：`kAaudioStateOpen = 2`、`kAaudioStateStarting = 3`、`kAaudioStateStarted = 4`、`kAaudioStateStopping = 9`、`kAaudioStateStopped = 10`、`kAaudioStateClosing = 11`、`kAaudioStateClosed = 12`（其余状态值与 NDK 头一致，不在本版本使用）；
   - 回调结果：`kAaudioCallbackContinue = 0`、`kAaudioCallbackStop = 1`；
   - `kAaudioUnspecified = 0`。
-- `struct AaudioApi`（函数指针表；每个字段都可以为空，但 18.2 列出的「必填」字段为空的表会被 `createAaudioAudioDevice` 拒绝）：
+- `struct AaudioApi`（函数指针表；每个字段都可以为空，但 18.1 列出的「必填」字段为空的表会被 `createAaudioAudioDevice` 拒绝）：
 
 | 字段（英文） | 等价 AAudio 函数 | 签名 |
 |---|---|---|
@@ -2561,7 +2561,7 @@ issue #111 各条的逐条结论见 `docs/requirements.md` v0.9.1 节「对 issu
   4. `api.streamClose(stream)`（忽略返回值；把流指针置空，之后不再调用该流的任何函数）；
   5. `stopping_`/`running_` 保持 false；`stop` 之后析构不再访问流。
   析构函数调用 `stop()`（若尚未 `stop`）。
-- **设备断连/重建**：错误回调后设备对象仍持有已关闭前的流；调用方按 18.5 与 10.6 的唯一顺序 `device->stop()`（幂等、安全，等待回调退出）→ `session->stop()`（可选）→ 销毁会话与设备 → 重新调用 `createDefaultAudioDevice()` 或 `createAaudioAudioDevice(api)` 得到一个新的独立设备实例。同一 `AaudioApi` 函数表可以被任意多个设备复用（函数表只读、无状态；假实现测试在函数表拉起的模拟流上区分句柄）。
+- **设备断连/重建**：错误回调后设备对象仍持有已关闭前的流；调用方按 18.5 与 10.6 的对象生命周期约束：`device->stop()`（幂等、安全，等待回调退出）必须返回后才能销毁会话与设备（`session->stop()` 可选，在其前后皆可），然后重新调用 `createDefaultAudioDevice()` 或 `createAaudioAudioDevice(api)` 得到一个新的独立设备实例。同一 `AaudioApi` 函数表可以被任意多个设备复用（函数表只读、无状态；假实现测试在函数表拉起的模拟流上区分句柄）。
 - 与 WASAPI（10.2）的差异记录：WASAPI 每块最多 `bufferFrames` 帧由接口本身保证（`GetCurrentPadding`/事件驱动），AAudio 数据回调的 `numFrames` 由 AAudio 决定可大可小，所以 `AaudioDevice` 在回调里按 `bufferFrames_` 分块以保证 10.2「宿主回调每次 `frames <= info().bufferFrames`」的契约。
 
 ### 18.3 自动保存槽文件格式（`io::AutoSave`）
@@ -2608,13 +2608,13 @@ issue #111 各条的逐条结论见 `docs/requirements.md` v0.9.1 节「对 issu
 
 Android 壳（不在本仓库）负责应用生命周期、音频焦点、权限与前台服务；本仓库库侧提供下列约定，壳必须按此调用：
 
-1. **设备错误/断连**（AAudio 错误回调，例如 `AAUDIO_ERROR_DISCONNECTED`）：`AaudioDevice` 只把 `running()` 置 false，不在错误回调里停止或关闭流（AAudio 文档禁止）。壳在控制线程观察到 `device->running()` 为 false 后，按 10.6 的唯一顺序停止并销毁：`device->stop()`（等待回调退出、关闭流，幂等）→ `session->stop()`（可选；此后会话即将销毁）→ 销毁 `PlaybackSession` 与设备（先确保 `device->stop()` 已返回，再销毁 `session`，因为设备回调的 `context` 指向会话）。需要继续播放时重新 `createDefaultAudioDevice()` 得到新设备、重新构造 `PlaybackSession`，可先 `locateFrame(上次 positionFrames())` 恢复位置再 `play()`。库不自动重建设备/会话。CLI 的 `play` 等待循环观察 `device->running()`；`session` 在每条命令前清理已退出设备（17.9），不主动重建。
+1. **设备错误/断连**（AAudio 错误回调，例如 `AAUDIO_ERROR_DISCONNECTED`）：`AaudioDevice` 只把 `running()` 置 false，不在错误回调里停止或关闭流（AAudio 文档禁止）。壳在控制线程观察到 `device->running()` 为 false 后，按 10.6 的对象生命周期约束停止并销毁：`device->stop()`（等待回调退出、关闭流，幂等）必须返回后才能销毁 `PlaybackSession` 与设备（因为设备回调的 `context` 指向会话）；`session->stop()` 可选，在 `device->stop()` 之前或之后皆可（如 CLI 的 `play` 先 `session.stop()` 再 `device->stop()`，`session` 的 `stopPlayback()` 先 `device->stop()` 再销毁会话）。需要继续播放时重新 `createDefaultAudioDevice()` 得到新设备、重新构造 `PlaybackSession`，可先 `locateFrame(上次 positionFrames())` 恢复位置再 `play()`。库不自动重建设备/会话。CLI 的 `play` 等待循环观察 `device->running()`；`session` 在每条命令前清理已退出设备（17.9），不主动重建。
 2. **音频焦点丢失/打断（电话、其他应用）**：AAudio 可能使流暂停或断开并触发错误回调。壳应把当前播放视为已停止：记录 `session->positionFrames()`，然后按 (1) 的同一顺序 `device->stop()` → `session->stop()` → 销毁会话与设备；若库仍显示 `running() == true`（焦点丢失未导致错误回调），壳也主动调用上述停止流程，不依赖库自动变 false。焦点恢复后按 (1) 的方式重建设备与会话并 `locateFrame` 到记录位置。
 3. **前后台切换**：库不感知前后台、不自动暂停/恢复播放。后台继续播放由壳负责（启动前台服务、持有 `PARTIAL_WAKE_LOCK`、保证进程不被回收）；壳切到后台并选择暂停时按 (2) 停止；切回前台继续时按 (1) 恢复。`daw-core` 无 Android 生命周期 API。
 4. **进程被杀与恢复**：壳在每次成功编辑（`Editor::version()` 变化）后调用 `AutoSave::write(slot, editor.project())`（槽路径与时机由壳决定；建议 `<project>.autosave` 或壳的私有目录；SAF 场景用 `ProjectJson::toBytes`/`fromBytes` 经壳的字节存储）；下次启动时若 `AutoSave::exists(slot)` 且 `AutoSave::read(slot)` 成功，壳向用户提供恢复；恢复后以槽内工程构造 `Editor` 继续编辑，`AutoSave::remove(slot)` 清除已恢复的槽。磁盘写槽失败时 `AutoSave::write` 抛 `AutoSaveError`，壳应向用户提示（旧槽保留）。
 5. 库侧保证（由 18.2/18.3 与测试覆盖）：`stop()` 幂等且 `noexcept`、返回后宿主回调不再被调用；错误回调后 `stop()`/析构安全；`createAaudioAudioDevice(api)` 用同一函数表可重复调用得到彼此独立的设备实例（假函数表单测覆盖；Android 的 `createDefaultAudioDevice()` 适配层由 `android-arm64` 交叉编译验证，Windows 的 WASAPI 实现保持既有测试）；`AutoSave::read` 只接受完整有效的工程文档。
 
-### 18.6 CLI `autosave` 命令（11.5 / v0.10.0 修订）
+### 18.6 CLI `autosave` 命令（11.4 / v0.10.0 补充）
 
 | 命令 | 行为 | 输出 |
 |---|---|---|

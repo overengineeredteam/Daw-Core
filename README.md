@@ -83,4 +83,4 @@ build/dev/bin/daw_cli.exe play project.json --seconds 5   # 实时播放（Windo
 
 ## 技术方向
 
-C++20 · CMake · Ninja · GCC（开发期）· 后续 Android NDK / Oboe。核心不依赖 JUCE。
+C++20 · CMake · Ninja · GCC（开发期）· Android NDK（AAudio，见 ADR-0011）。核心不依赖 JUCE。

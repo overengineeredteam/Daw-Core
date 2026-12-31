@@ -50,7 +50,7 @@
 
 ## 决策 7：生命周期约定为壳的调用契约（库不自动暂停/恢复/重建）
 
-- 18.5 写明：设备断连/错误回调后库只置 `running()` 为 false，壳在控制线程按 10.6 的唯一顺序 `device->stop()`（等待回调退出）→ `session->stop()`（可选）→ 销毁会话与设备 → 再重建；焦点丢失/打断时壳主动按同一顺序停止并记录 `positionFrames()`，恢复时 `locateFrame` 重建；前后台切换壳负责（前台服务、`PARTIAL_WAKE_LOCK` 或暂停）；每次 `Editor::version()` 变化后壳调用 `AutoSave::write`，启动时 `AutoSave::read` 恢复并 `remove` 槽。
+- 18.5 写明：设备断连/错误回调后库只置 `running()` 为 false，壳在控制线程按 10.6 的对象生命周期约束停止：`device->stop()`（等待回调退出）必须返回后才能销毁会话与设备（`session->stop()` 可选，在其前后皆可），再重建；焦点丢失/打断时壳主动按同一顺序停止并记录 `positionFrames()`，恢复时 `locateFrame` 重建；前后台切换壳负责（前台服务、`PARTIAL_WAKE_LOCK` 或暂停）；每次 `Editor::version()` 变化后壳调用 `AutoSave::write`，启动时 `AutoSave::read` 恢复并 `remove` 槽。
 - 理由：本仓库没有 Android 生命周期 API 与壳；`platform` 只依赖标准库与 OS API（红线 9），不能引入 Android 回调或 `jobject`。约定文本 + 可测试的库侧保证（幂等 `stop()`、错误回调后安全、设备可重建）是把壳与库解耦的最小契约。
 - 被否方案：在 `platform` 提供 Android `AWindow`/`AAssetManager` 风格的接口（需要 Android 头文件，Windows/Linux CI 无法编译）；由库内部起线程监听焦点（无 Android API，且把生命周期决策藏进库，与「壳负责生命周期」的边界冲突）。
 

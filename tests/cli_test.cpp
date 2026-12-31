@@ -7,6 +7,7 @@
 #include "daw/core/document.hpp"
 #include "daw/core/editor.hpp"
 #include "daw/core/query.hpp"
+#include "daw/io/autosave.hpp"
 #include "daw/io/project_json.hpp"
 #include "daw/io/query_json.hpp"
 #include "daw/io/smf_reader.hpp"
@@ -4484,4 +4485,372 @@ TEST_CASE(cliSessionDeviceExitDoesNotPublishSnapshotOnEdit) {
           "applied: tracks=1 notes=1 controlEvents=0 created=\n"
           "undo: ok\n"
           "redo: ok\n");
+}
+
+// ---------------------------------------------------------------------------------------
+// v0.10.0 FR-3 (docs/data-models.md 18.6): `daw_cli autosave save <project.json> <slot>` and
+// `daw_cli autosave recover <slot> <out.json>`.
+// ---------------------------------------------------------------------------------------
+
+namespace {
+
+// Hand-written slot text with raw JSON fragments for the fixed top-level keys (18.3 order).
+std::string autosaveSlotText(const std::string& format = "\"daw.autosave\"",
+                             const std::string& version = "1",
+                             const std::string& generation = "1",
+                             const std::string& savedAt = "1798761600",
+                             const std::string& project = "\"x\"") {
+    return "{\"format\":" + format + ",\"version\":" + version + ",\"generation\":" +
+           generation + ",\"savedAtEpochSeconds\":" + savedAt + ",\"project\":" + project + "}";
+}
+
+// Minimal JSON string escaping for embedding a project text as the slot's `project` field.
+std::string autosaveSlotString(const std::string& text) {
+    std::string out = "\"";
+    for (const char ch : text) {
+        switch (ch) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default: out.push_back(ch); break;
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE(cliAutosaveSaveWritesGenerationAndIncrements) {
+    const auto dir = tempDir() / "autosave_save";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir);
+    const auto projectPath = dir / "project.json";
+    const auto slotPath = dir / "project.autosave";
+    daw::io::ProjectJson::save(makeProject(), projectPath);
+
+    const CapturedOutput first =
+        runCliCapturingBoth({"daw_cli", "autosave", "save", projectPath.string(), slotPath.string()});
+    CHECK(first.exitCode == 0);
+    CHECK(first.stdoutText == "autosave: generation=1\n");
+    CHECK(first.stderrText.empty());
+    CHECK(std::filesystem::exists(slotPath));
+    CHECK(daw::io::AutoSave::read(slotPath).info.generation == 1U);
+
+    // A changed project text saved into the same slot bumps the generation to 2.
+    const daw::core::Project changed = makeAudioClipProject("take.wav");
+    daw::io::ProjectJson::save(changed, projectPath);
+    const CapturedOutput second =
+        runCliCapturingBoth({"daw_cli", "autosave", "save", projectPath.string(), slotPath.string()});
+    CHECK(second.exitCode == 0);
+    CHECK(second.stdoutText == "autosave: generation=2\n");
+    CHECK(second.stderrText.empty());
+    const daw::io::AutoSaveLoad loaded = daw::io::AutoSave::read(slotPath);
+    CHECK(loaded.info.generation == 2U);
+    CHECK(loaded.project.audioSources.size() == 1U);
+    CHECK(loaded.project.audioSources[0].path == "take.wav");
+}
+
+TEST_CASE(cliAutosaveSaveKeepsMigrationNoticeAndRejectsFailures) {
+    const auto dir = tempDir() / "autosave_save_errors";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir);
+
+    // A v1 project still migrates through loadProject: the notice goes to stderr, the slot gets v5.
+    const auto v1Path = dir / "v1.json";
+    writeText(v1Path, v1ProjectText());
+    const auto v1Slot = dir / "v1.autosave";
+    const CapturedOutput migrated =
+        runCliCapturingBoth({"daw_cli", "autosave", "save", v1Path.string(), v1Slot.string()});
+    CHECK(migrated.exitCode == 0);
+    CHECK(migrated.stdoutText == "autosave: generation=1\n");
+    CHECK(migrated.stderrText == kMigrationNotice);
+
+    // Bad JSON reaches loadProject first: Project JSON error, no slot created.
+    const auto badPath = dir / "bad.json";
+    writeText(badPath, "{ not valid json");
+    const auto badSlot = dir / "bad.autosave";
+    const CapturedOutput badRun =
+        runCliCapturingBoth({"daw_cli", "autosave", "save", badPath.string(), badSlot.string()});
+    CHECK(badRun.exitCode == 1);
+    CHECK(badRun.stdoutText.empty());
+    CHECK(badRun.stderrText.rfind("error: Project JSON: ", 0) == 0);
+    CHECK(!std::filesystem::exists(badSlot));
+
+    // Structurally valid JSON that fails project validation: same Project JSON prefix, no slot.
+    const auto invalidPath = dir / "invalid_project.json";
+    const auto validText = daw::io::ProjectJson::serialize(makeProject());
+    const std::string panField = "\"pan\": 0.0";
+    const auto panPos = validText.find(panField);
+    CHECK(panPos != std::string::npos);
+    std::string invalidText = validText;
+    invalidText.replace(panPos, panField.size(), "\"pan\": 2.0");
+    writeText(invalidPath, invalidText);
+    const auto invalidSlot = dir / "invalid.autosave";
+    const CapturedOutput invalidRun = runCliCapturingBoth(
+        {"daw_cli", "autosave", "save", invalidPath.string(), invalidSlot.string()});
+    CHECK(invalidRun.exitCode == 1);
+    CHECK(invalidRun.stdoutText.empty());
+    CHECK(invalidRun.stderrText ==
+          "error: Project JSON: track pan out of range at /tracks/0/pan\n");
+    CHECK(!std::filesystem::exists(invalidSlot));
+
+    // A failed save leaves an existing slot untouched (still generation 1, same text).
+    const auto keepSlot = dir / "keep.autosave";
+    const auto validPath = dir / "valid.json";
+    daw::io::ProjectJson::save(makeProject(), validPath);
+    const CapturedOutput okRun =
+        runCliCapturingBoth({"daw_cli", "autosave", "save", validPath.string(), keepSlot.string()});
+    CHECK(okRun.exitCode == 0);
+    const std::string slotBefore = readText(keepSlot);
+    const CapturedOutput failedOverwrite =
+        runCliCapturingBoth({"daw_cli", "autosave", "save", invalidPath.string(), keepSlot.string()});
+    CHECK(failedOverwrite.exitCode == 1);
+    CHECK(failedOverwrite.stdoutText.empty());
+    CHECK(failedOverwrite.stderrText.rfind("error: Project JSON: ", 0) == 0);
+    CHECK(readText(keepSlot) == slotBefore);
+    CHECK(daw::io::AutoSave::read(keepSlot).info.generation == 1U);
+
+    // Missing project file: Project JSON cannot open, no slot created.
+    const auto missingProject = dir / "missing.json";
+    const auto missingSlot = dir / "missing.autosave";
+    const CapturedOutput missingRun = runCliCapturingBoth(
+        {"daw_cli", "autosave", "save", missingProject.string(), missingSlot.string()});
+    CHECK(missingRun.exitCode == 1);
+    CHECK(missingRun.stdoutText.empty());
+    CHECK(missingRun.stderrText ==
+          "error: Project JSON: cannot open file: " + missingProject.string() + "\n");
+    CHECK(!std::filesystem::exists(missingSlot));
+
+    // Slot path is a directory: AutoSave's directory message, directory stays empty.
+    const auto slotDir = dir / "slot_dir";
+    std::filesystem::create_directories(slotDir);
+    const CapturedOutput dirRun =
+        runCliCapturingBoth({"daw_cli", "autosave", "save", validPath.string(), slotDir.string()});
+    CHECK(dirRun.exitCode == 1);
+    CHECK(dirRun.stdoutText.empty());
+    CHECK(dirRun.stderrText ==
+          "error: AutoSave: output path is a directory: " + slotDir.string() + "\n");
+    CHECK(std::filesystem::is_directory(slotDir));
+    CHECK(std::filesystem::is_empty(slotDir));
+}
+
+TEST_CASE(cliAutosaveRecoverRestoresProjectAndKeepsRelativeAudioPaths) {
+    const auto dir = tempDir() / "autosave_recover";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir / "a");
+    std::filesystem::create_directories(dir / "b");
+
+    // Audio-clip fixture: 1 track, 0 notes, 0 control events, one relative source "take.wav".
+    const auto projectPath = dir / "a" / "project.json";
+    daw::io::ProjectJson::save(makeProject(), projectPath);
+    const auto slotPath = dir / "project.autosave";
+    CHECK(runCliCapturingBoth({"daw_cli", "autosave", "save", projectPath.string(), slotPath.string()})
+              .exitCode == 0);
+    // Change the project text and save again so the recovered slot is generation 2.
+    const daw::core::Project second = makeAudioClipProject("take.wav");
+    daw::io::ProjectJson::save(second, projectPath);
+    const CapturedOutput saved = runCliCapturingBoth(
+        {"daw_cli", "autosave", "save", projectPath.string(), slotPath.string()});
+    CHECK(saved.exitCode == 0);
+    CHECK(saved.stdoutText == "autosave: generation=2\n");
+
+    // Recovery into another directory keeps the relative audioSources[].path as stored
+    // (no 17.2 rebase, unlike edit): it resolves against out.json's directory.
+    const auto outPath = dir / "b" / "out.json";
+    const CapturedOutput recovered = runCliCapturingBoth(
+        {"daw_cli", "autosave", "recover", slotPath.string(), outPath.string()});
+    CHECK(recovered.exitCode == 0);
+    CHECK(recovered.stdoutText == "recovered: generation=2 tracks=1 notes=0 controlEvents=0\n");
+    CHECK(recovered.stderrText.empty());
+    CHECK(readText(outPath) == readText(projectPath));
+    CHECK(audioSourcePathOf(outPath) == "take.wav");
+
+    // The recovered file passes `show`.
+    const CapturedOutput shown =
+        runCliCapturingBoth({"daw_cli", "show", outPath.string()});
+    CHECK(shown.exitCode == 0);
+    CHECK(shown.stderrText.empty());
+    CHECK(shown.stdoutText == "ppq=960 tracks=1 clips=1 notes=0 controlEvents=0\n");
+
+    // Recovery of the note/control-event fixture: exact counts, identical text, show and edit.
+    const auto notesProject = dir / "a" / "notes_project.json";
+    daw::io::ProjectJson::save(makeProject(), notesProject);
+    const auto notesSlot = dir / "notes.autosave";
+    CHECK(runCliCapturingBoth(
+              {"daw_cli", "autosave", "save", notesProject.string(), notesSlot.string()})
+              .exitCode == 0);
+    const auto notesOut = dir / "b" / "notes_out.json";
+    const CapturedOutput notesRecovered = runCliCapturingBoth(
+        {"daw_cli", "autosave", "recover", notesSlot.string(), notesOut.string()});
+    CHECK(notesRecovered.exitCode == 0);
+    CHECK(notesRecovered.stdoutText ==
+          "recovered: generation=1 tracks=1 notes=2 controlEvents=2\n");
+    CHECK(notesRecovered.stderrText.empty());
+    CHECK(readText(notesOut) == readText(notesProject));
+    const CapturedOutput notesShown =
+        runCliCapturingBoth({"daw_cli", "show", notesOut.string()});
+    CHECK(notesShown.exitCode == 0);
+    CHECK(notesShown.stderrText.empty());
+    CHECK(notesShown.stdoutText ==
+          "ppq=960 tracks=1 clips=1 notes=2 controlEvents=2\n");
+
+    const auto batchPath = dir / "rename.json";
+    writeText(batchPath, kRenameAudioTrackBatch);
+    const auto editedOut = dir / "b" / "edited.json";
+    const CapturedOutput edited = runCliCapturingBoth(
+        {"daw_cli", "edit", notesOut.string(), batchPath.string(), editedOut.string()});
+    CHECK(edited.exitCode == 0);
+    CHECK(edited.stderrText.empty());
+    CHECK(daw::io::ProjectJson::load(editedOut).tracks[0].name == "Renamed");
+}
+
+TEST_CASE(cliAutosaveRecoverRejectsMissingDirectoryAndCorruptSlots) {
+    const auto dir = tempDir() / "autosave_recover_errors";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir);
+    const auto outPath = dir / "out.json";
+
+    // Missing slot: cannot open, no output.
+    const auto missingSlot = dir / "missing.autosave";
+    const CapturedOutput missingRun = runCliCapturingBoth(
+        {"daw_cli", "autosave", "recover", missingSlot.string(), outPath.string()});
+    CHECK(missingRun.exitCode == 1);
+    CHECK(missingRun.stdoutText.empty());
+    CHECK(missingRun.stderrText ==
+          "error: AutoSave: cannot open file: " + missingSlot.string() + "\n");
+    CHECK(!std::filesystem::exists(outPath));
+
+    // Slot path is a directory: same cannot-open message, no output.
+    const auto slotDir = dir / "slot_dir";
+    std::filesystem::create_directories(slotDir);
+    const CapturedOutput dirRun = runCliCapturingBoth(
+        {"daw_cli", "autosave", "recover", slotDir.string(), outPath.string()});
+    CHECK(dirRun.exitCode == 1);
+    CHECK(dirRun.stdoutText.empty());
+    CHECK(dirRun.stderrText ==
+          "error: AutoSave: cannot open file: " + slotDir.string() + "\n");
+    CHECK(!std::filesystem::exists(outPath));
+
+    // Corrupt slots: each error message is the AutoSave message with the `error: ` prefix and
+    // no output is written.
+    const auto expectCorrupt = [&](const std::string& name, const std::string& slotText,
+                                   const std::string& expectedStderr, bool exact) {
+        const auto slot = dir / (name + ".autosave");
+        writeText(slot, slotText);
+        const auto out = dir / (name + "_out.json");
+        std::filesystem::remove(out);
+        const CapturedOutput run =
+            runCliCapturingBoth({"daw_cli", "autosave", "recover", slot.string(), out.string()});
+        CHECK(run.exitCode == 1);
+        CHECK(run.stdoutText.empty());
+        if (exact) {
+            CHECK(run.stderrText == expectedStderr);
+        } else {
+            CHECK(run.stderrText.rfind(expectedStderr, 0) == 0);
+        }
+        CHECK(!std::filesystem::exists(out));
+    };
+    expectCorrupt("bad_json", "not json",
+                  "error: AutoSave: invalid JSON: ", false);
+    expectCorrupt("non_object", "[1,2,3]",
+                  "error: AutoSave: root must be an object\n", true);
+    expectCorrupt("missing_format", "{\"version\":1}",
+                  "error: AutoSave: format is required at /format\n", true);
+    expectCorrupt("bad_format", autosaveSlotText("\"other\""),
+                  "error: AutoSave: unsupported format\n", true);
+    expectCorrupt("bad_version", autosaveSlotText("\"daw.autosave\"", "2"),
+                  "error: AutoSave: unsupported version 2\n", true);
+    expectCorrupt("zero_generation", autosaveSlotText("\"daw.autosave\"", "1", "0"),
+                  "error: AutoSave: generation must be at least 1 at /generation\n", true);
+    expectCorrupt("bad_project_field", autosaveSlotText("\"daw.autosave\"", "1", "1", "0", "1"),
+                  "error: AutoSave: project must be a string at /project\n", true);
+    expectCorrupt("invalid_project",
+                  autosaveSlotText("\"daw.autosave\"", "1", "1", "0", autosaveSlotString("[]")),
+                  "error: AutoSave: invalid project: Project JSON: root must be an object\n", true);
+    expectCorrupt("invalid_project_json",
+                  autosaveSlotText("\"daw.autosave\"", "1", "1", "0",
+                                   autosaveSlotString("{bad")),
+                  "error: AutoSave: invalid project: Project JSON: invalid JSON: ", false);
+}
+
+TEST_CASE(cliAutosaveRecoverRejectsDirectoryOutput) {
+    const auto dir = tempDir() / "autosave_recover_outdir";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir);
+    const auto projectPath = dir / "project.json";
+    daw::io::ProjectJson::save(makeProject(), projectPath);
+    const auto slotPath = dir / "project.autosave";
+    CHECK(runCliCapturingBoth({"daw_cli", "autosave", "save", projectPath.string(), slotPath.string()})
+              .exitCode == 0);
+    const auto outDir = dir / "out_dir";
+    std::filesystem::create_directories(outDir);
+
+    const CapturedOutput run = runCliCapturingBoth(
+        {"daw_cli", "autosave", "recover", slotPath.string(), outDir.string()});
+    CHECK(run.exitCode == 1);
+    CHECK(run.stdoutText.empty());
+    CHECK(run.stderrText ==
+          "error: Project JSON: output path is a directory: " + outDir.string() + "\n");
+    CHECK(std::filesystem::is_directory(outDir));
+    CHECK(std::filesystem::is_empty(outDir));
+}
+
+TEST_CASE(cliAutosaveRejectsBadArguments) {
+    const std::string usageLine = "  daw_cli autosave save <project.json> <slot>\n"
+                                  "  daw_cli autosave recover <slot> <out.json>\n";
+    {
+        const CapturedOutput run = runCliCapturingBoth({"daw_cli", "autosave"});
+        CHECK(run.exitCode == 2);
+        CHECK(run.stdoutText.empty());
+        CHECK(run.stderrText.find("usage:") != std::string::npos);
+        CHECK(run.stderrText.find(usageLine) != std::string::npos);
+    }
+    {
+        // Subcommand check runs before the argument count: 3, 5 and 6 args with an unknown
+        // subcommand all report the unknown subcommand first.
+        for (const std::vector<std::string>& args :
+             {std::vector<std::string>{"daw_cli", "autosave", "bogus"},
+              std::vector<std::string>{"daw_cli", "autosave", "bogus", "a", "b"},
+              std::vector<std::string>{"daw_cli", "autosave", "bogus", "a", "b", "c"}}) {
+            const CapturedOutput run = runCliCapturingBoth(args);
+            CHECK(run.exitCode == 2);
+            CHECK(run.stdoutText.empty());
+            CHECK(run.stderrText.rfind("unknown command: bogus\n", 0) == 0);
+            CHECK(run.stderrText.find("usage:") != std::string::npos);
+        }
+    }
+    {
+        // Wrong argument counts for known subcommands: 3, 4 and 6 args all print usage.
+        for (const std::vector<std::string>& args :
+             {std::vector<std::string>{"daw_cli", "autosave", "save"},
+              std::vector<std::string>{"daw_cli", "autosave", "save", "a"},
+              std::vector<std::string>{"daw_cli", "autosave", "save", "a", "b", "c"},
+              std::vector<std::string>{"daw_cli", "autosave", "recover"},
+              std::vector<std::string>{"daw_cli", "autosave", "recover", "a"},
+              std::vector<std::string>{"daw_cli", "autosave", "recover", "a", "b", "c"}}) {
+            const CapturedOutput run = runCliCapturingBoth(args);
+            CHECK(run.exitCode == 2);
+            CHECK(run.stdoutText.empty());
+            CHECK(run.stderrText.find("usage:") != std::string::npos);
+            CHECK(run.stderrText.find("unknown command") == std::string::npos);
+        }
+    }
+    {
+        // The two autosave lines follow the session line in the usage text.
+        const CapturedOutput run = runCliCapturingBoth({"daw_cli"});
+        CHECK(run.exitCode == 2);
+        CHECK(run.stdoutText.empty());
+        const std::string sessionLine = "  daw_cli session <project.json>\n";
+        const auto sessionPos = run.stderrText.find(sessionLine);
+        CHECK(sessionPos != std::string::npos);
+        CHECK(run.stderrText.find(usageLine) == sessionPos + sessionLine.size());
+    }
 }

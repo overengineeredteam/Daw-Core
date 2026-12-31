@@ -1891,3 +1891,80 @@ TEST_CASE(v3ProjectJsonReadRejectsRawNulByte) {
     const LoadResult loaded = ProjectJson::read(escaped);
     CHECK(loaded.project.tracks[0].name == std::string("Pia\0no", 6));
 }
+
+TEST_CASE(v3ProjectJsonToBytesMatchesSerialize) {
+    const Project project = makeProject();
+    const std::string text = ProjectJson::serialize(project);
+    const std::vector<std::uint8_t> bytes = ProjectJson::toBytes(project);
+    CHECK(bytes.size() == text.size());
+    CHECK(std::string(bytes.begin(), bytes.end()) == text);
+    CHECK(!bytes.empty());
+    // UTF-8 bytes with trailing newline and no BOM.
+    CHECK(bytes.back() == static_cast<std::uint8_t>('\n'));
+    CHECK(text.rfind("{", 0) == 0);
+
+    // Invalid projects throw the same ProjectJsonError and produce no bytes.
+    Project invalid = makeProject();
+    invalid.tracks[0].pan = 2.0;
+    CHECK(projectError([&] { (void)ProjectJson::toBytes(invalid); }) ==
+          projectError([&] { (void)ProjectJson::serialize(invalid); }));
+    CHECK(projectError([&] { (void)ProjectJson::toBytes(invalid); }).rfind("Project JSON: ", 0) == 0);
+}
+
+TEST_CASE(v3ProjectJsonFromBytesMatchesRead) {
+    const Project project = makeProject();
+    const std::vector<std::uint8_t> bytes = ProjectJson::toBytes(project);
+    CHECK(ProjectJson::fromBytes(bytes) == project);
+
+    auto fromBytesError = [](const std::vector<std::uint8_t>& input) {
+        try {
+            (void)ProjectJson::fromBytes(input);
+        } catch (const ProjectJsonError& error) {
+            return std::string(error.what());
+        }
+        return std::string("<no error>");
+    };
+    auto readError = [](const std::string& input) {
+        try {
+            (void)ProjectJson::read(input);
+        } catch (const ProjectJsonError& error) {
+            return std::string(error.what());
+        }
+        return std::string("<no error>");
+    };
+
+    // Empty array: same message as read("").
+    CHECK(fromBytesError({}) == readError(""));
+    CHECK(fromBytesError({}).rfind("Project JSON: invalid JSON: ", 0) == 0);
+
+    // Invalid JSON text.
+    const std::string badJson = "not json";
+    CHECK(fromBytesError(std::vector<std::uint8_t>(badJson.begin(), badJson.end())) == readError(badJson));
+
+    // Raw 0x00 byte is rejected before parsing.
+    std::vector<std::uint8_t> withNul(bytes.begin(), bytes.end());
+    withNul.push_back(0);
+    const std::string nulText = std::string(bytes.begin(), bytes.end()) + '\0';
+    CHECK(fromBytesError(withNul) == "Project JSON: invalid JSON: raw NUL byte in input");
+    CHECK(fromBytesError(withNul) == readError(nulText));
+
+    // Invalid UTF-8 byte sequence inside a string value.
+    std::string invalidUtf8 = ProjectJson::serialize(project);
+    const std::string plainName = "\"name\": \"Piano\"";
+    const auto pos = invalidUtf8.find(plainName);
+    CHECK(pos != std::string::npos);
+    invalidUtf8.replace(pos, plainName.size(), "\"name\": \"Pia\xFFno\"");
+    const std::vector<std::uint8_t> invalidUtf8Bytes(invalidUtf8.begin(), invalidUtf8.end());
+    CHECK(fromBytesError(invalidUtf8Bytes) == readError(invalidUtf8));
+    CHECK(fromBytesError(invalidUtf8Bytes).rfind("Project JSON: invalid JSON: ", 0) == 0);
+
+    // Escaped 0x00 is plain ASCII in the text and still parses; the name round-trips.
+    std::string escaped = ProjectJson::serialize(project);
+    const auto namePos = escaped.find(plainName);
+    CHECK(namePos != std::string::npos);
+    escaped.replace(namePos, plainName.size(), "\"name\": \"Pia\\u0000no\"");
+    const std::vector<std::uint8_t> escapedBytes(escaped.begin(), escaped.end());
+    const Project loaded = ProjectJson::fromBytes(escapedBytes);
+    CHECK(loaded.tracks[0].name == std::string("Pia\0no", 6));
+    CHECK(ProjectJson::fromBytes(ProjectJson::toBytes(loaded)) == loaded);
+}

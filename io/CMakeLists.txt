@@ -2,6 +2,7 @@ add_library(daw_io STATIC
     src/smf_reader.cpp
     src/midi_importer.cpp
     src/project_json.cpp
+    src/autosave.cpp
     src/command_json.cpp
     src/query_json.cpp
     src/wav_writer.cpp

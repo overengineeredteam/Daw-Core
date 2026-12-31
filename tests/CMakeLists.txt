@@ -28,6 +28,7 @@ add_executable(daw_tests
     io/smf_reader_test.cpp
     io/midi_importer_test.cpp
     io/project_json_test.cpp
+    io/autosave_test.cpp
     io/project_json_v3_test.cpp
     io/project_json_v4_test.cpp
     io/project_json_v5_test.cpp

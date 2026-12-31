@@ -30,7 +30,7 @@
 - `Project` ↔ `daw.project` JSON v5（读取 v1–v4 时自动迁移为 v5）；v5 含 Clip（MIDI 与音频 clip）、稳定 ID、混音字段、instrument、效果插入链 `effects`、automation lane、marker、音频源 `audioSources`
 - `Project` → SMF format 1 导出（`ExportReport`）
 - CLI：`daw_cli midi2json <in.mid> <out.json>`、`daw_cli json2midi <in.json> <out.mid>`；另有 `edit`/`show`/`notes`/`controls`/`automation`/`query`/`session`、离线渲染 `render <project.json> <out.wav>` 与实时播放 `play <project.json> [--seconds N]`
-- 往返一致性：`MIDI → JSON → MIDI → JSON`、`JSON → MIDI → JSON` 语义逐字段相等
+- 往返一致性：`MIDI → JSON → MIDI → JSON`、`JSON → MIDI → JSON` 语义逐字段相等（`JSON → MIDI → JSON` 的无损保证以同一轨道同一通道同一音高的音符不嵌套/重叠为约束；SMF 普通 `NoteOff` 不带音符实例 ID，超出该约束时不做逐字段相等保证，见 `docs/data-models.md` 17.13）
 
 ## 构建与测试
 

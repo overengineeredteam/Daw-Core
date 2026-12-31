@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.10.0 - 2027-01-01
+
+### Added
+
+- `platform`：Android AAudio 音频后端（v0.10.0 FR-1，`docs/data-models.md` 18.1–18.2）：新公开头 `platform/include/daw/platform/aaudio_device.hpp` 定义不含 NDK 头的 `AaudioApi` 函数表（21 个函数指针字段：必填 20 个、可选 `convertResultToText`；AAudio 常量含 `kAaudioOk`/`kAaudioErrorBase`/`kAaudioErrorDisconnected`/方向/格式/共享模式/性能模式/流状态/回调结果）与 `createAaudioAudioDevice(const AaudioApi&)`；`platform/src/aaudio_device.cpp` 实现 `AaudioDevice`（所有平台编译）：构造设置 OUTPUT/SHARED/PCM_FLOAT/2 声道/设备默认采样率/LOW_LATENCY 并校验 `getSampleRate > 0`、声道 2、`PCM_FLOAT`（否则 `aaudio: device format is not float32 stereo`），错误消息 `aaudio: <operation> failed[: <text>]`（`<operation>` 仅 `createStreamBuilder`/`openStream`/`requestStart`）；`start` once-only 与 WASAPI 同序（先判标记再置位再查空回调），`bufferFrames_` 初始化为 `max(1, llround(0.02 × sampleRate))` 并在 `requestStart` 前用 `getBufferSizeInFrames` 更新；数据回调按 `bufferFrames_` 分块（`1 <= chunk <= bufferFrames_`），停止/出错时补零返回 `kAaudioCallbackStop`；错误回调只置 `running()` 为 false；`stop()` 幂等 `noexcept`：`requestStop` → 轮询状态至 `STOPPED`/`CLOSED`/`STOPPING` → 无上界等在飞回调归零 → `streamClose` 后不再调用该流；析构自动 `stop()`；`platform/src/audio_device_aaudio.cpp`（仅 `ANDROID`）把 `<aaudio/AAudio.h>` 包装为 `AaudioApi`，`static_assert` 核对常量并实现 `createDefaultAudioDevice()`；`platform/CMakeLists.txt` 的 `ANDROID` 分支链接 `aaudio`，Windows/Linux 仅追加 `aaudio_device.cpp`。
+- `io`：自动保存槽与工程字节入口（v0.10.0 FR-2，18.3–18.4）：新 `io/include/daw/io/autosave.hpp`、`io/src/autosave.cpp`（`AutoSaveError`、`AutoSaveInfo`、`AutoSaveLoad`、`AutoSave::write/read/exists/remove`，`kVersion = 1`）；槽为 UTF-8 JSON，顶层键序 `format`（`"daw.autosave"`）/`version`（1）/`generation`（≥1，成功写入自增，`UINT64_MAX` 溢出报 `AutoSave: generation overflow`）/`savedAtEpochSeconds`（夹零的非负整数）/`project`（`ProjectJson::serialize` 文本）；`write` 先经 `ProjectJson::serialize` 校验（非法工程抛 `ProjectJsonError` 不改槽）并按 17.1 规则本地实现独占临时文件原子写；`read` 按 18.3 唯一错误目录逐条校验（NUL/JSON/顶层对象/五键缺失、类型、值域/`project` 内非法工程）；`exists`/`remove` 不抛，`remove` 仅删普通文件；`ProjectJson::toBytes`/`fromBytes` 与 `serialize`/`read` 同实现同字节；`io/CMakeLists.txt` 加入源。
+- `cli`：`daw_cli autosave save <project.json> <slot>`（stdout `autosave: generation=<g>`）与 `daw_cli autosave recover <slot> <out.json>`（stdout `recovered: generation=<g> tracks=<t> notes=<n> controlEvents=<e>`，不按 17.2 重算相对音频源路径），`printUsage` 追加两行，命令行解析顺序 `args.size()<3` → 未知子命令 → `args.size()!=5` 均退出码 2（v0.10.0 FR-3，18.6）。
+- CMake：`CMakePresets.json` 增加 `android-arm64` configure/build preset（`$env{ANDROID_HOME}/ndk/28.2.13676358/build/cmake/android.toolchain.cmake`、`arm64-v8a`、`android-26`、`c++_static`、Ninja、Debug）；顶层 `CMakeLists.txt` 在 `ANDROID` 时跳过 `cli/` 与 `tests/`（v0.10.0 FR-5，18.7）；不改 CI。
+
+### Changed
+
+- 文档：`docs/requirements.md` v0.10.0 节（FR-1..FR-5、退出标准说明）、`docs/data-models.md` 第 18 节（18.0–18.8）、`docs/decisions/0011-android-audio-decisions.md`（8 条决策）、`docs/backlog.md` A-1..A-5、`docs/roadmap.md` 当前状态、`CLAUDE.md`（NDK 命令与 `ANDROID_HOME`、尚未实现项、历史）、`README.md`；生命周期约定（18.5）写入 `audio_device.hpp`/`aaudio_device.hpp` 注释（v0.10.0 FR-4）。`docs/requirements.md` FR-2 的 `AutoSave::remove` 措辞与 `is_regular_file` 跟随符号链接语义对齐。
+
+### Tests
+
+- `tests/platform/fake_aaudio_api.hpp` 与 `tests/platform/aaudio_device_test.cpp`（23 个用例）：构造参数与顺序、格式校验、失败消息、必填字段、`start` once-only 与 `getBufferSizeInFrames` 顺序、数据回调分块与补零、错误回调、`stop()` 顺序/幂等/在飞回调等待/关闭后零调用、同表重建等。
+- `tests/io/autosave_test.cpp`（23 个用例）与 `tests/io/project_json_test.cpp` 追加字节入口用例：槽往返、代际号、键序、损坏槽逐条精确消息（含浮点/超界/NUL/字段顺序）、目录槽、原子写、`remove` 符号链接语义、恢复后继续编辑、`toBytes`/`fromBytes`。
+- `tests/cli_test.cpp` 追加 6 个用例；独立黑盒验收套件追加 `testV010`（分组 `v0.10.0 android audio and autosave`，checks 3206→3259、failures 0）。
+- 全部测试 856→910 个；`android-arm64` 开发机交叉编译（NDK 28.2.13676358）产出四个静态库、无警告、无 `cli`/`tests`。
+
 ## v0.9.2 - 2026-12-31
 
 ### Fixed

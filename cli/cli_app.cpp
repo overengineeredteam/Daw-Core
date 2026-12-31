@@ -778,6 +778,15 @@ int runSessionWithProjectPath(daw::core::Editor& editor, std::istream& in, std::
         std::string argument;
         if (!parseSessionLine(line, name, argument)) continue;
 
+        // The device thread can exit on its own (running() turns false, docs/data-models.md
+        // 10.2). Clean up silently before this command so it runs under `inactive`
+        // semantics; session loop/metronome config stays in playback.config
+        // (docs/data-models.md 17.9). device->stop() before destroying the session, as in
+        // stopPlayback().
+        if (playback.isActive() && playback.device != nullptr && !playback.device->running()) {
+            playback.stopPlayback();
+        }
+
         if (name == "quit" || name == "exit") {
             playback.stopPlayback();
             return 0;

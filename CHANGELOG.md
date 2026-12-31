@@ -28,6 +28,12 @@
 
 - `tests`：`tests/cli_test.cpp` 追加 `cliEditCrossDirectorySaveRebasesAudioSourcePaths`、`cliEditSameDirectorySaveKeepsAudioSourcePaths`、`cliEditSourcePathResolvingToNewBaseKeepsOriginalString`、`cliEditTargetDirectoryWithoutSourceStillResolvesToOriginalSource`、`cliEditAbsoluteAudioSourcePathIsUnchanged`、`cliSessionSaveRebasesAudioSourcePathsAcrossDirectories`（6 个用例，含跨目录渲染 PCM 逐字节相等与首样本 +1000、同目录/等价写法不变、绝对路径不变、`session` 连续 `save` 与失败不改基准、内存工程 `path` 不变）。
 
+- `cli`：`session` 在设备线程退出后自动清理（`cli_app.cpp`）：`runSessionWithProjectPath` 在每条非空命令（`parseSessionLine` 返回 true 之后、分派之前，含 `quit`/`exit`）前检查 `playback.isActive() && playback.device != nullptr && !playback.device->running()`，为真则 `playback.stopPlayback()`（`device->stop()`、销毁会话与设备、`active = false`；不输出 `stopped`，保留 `SessionPlaybackConfig` 的 loop/metronome 配置）；之后命令按 `inactive` 语义处理，`play` 重新调用设备工厂（`docs/data-models.md` 17.9）。
+
+- `core`：`TempoMap` 精确累计（`tempo_map.cpp`/`tempo_map.hpp`）：改为 64 位整数「微秒·tick」单位 `startUnits`/`U`（`U ≤ kMaxTick × 0xFFFFFF < 2^52`），`tick < 0` 夹 0、`tick > kMaxTick` 夹 `kMaxTick`；`framesForTick = q·sampleRate + (2·r·sampleRate + D)/(2·D)`（`U = q·D + r`，`D = 960 000 000`，仅 uint64，无 128 位/浮点舍入，半离零）；`secondsForTick = double(U)/double(D)`（误差 ≤ 0.5 ULP）；`framesPerTick`/`tickForSeconds` 契约不变（`tickForSeconds` 用 `startUnits` 导出的 `startSeconds` 查找段）；等价分段（插入同速事件）对所有 tick 结果完全一致（`docs/data-models.md` 17.10）。
+
+- `tests`：`tests/cli_test.cpp` 追加 `cliSessionDeviceExitCleansUpBeforeNextCommand`、`cliSessionDeviceExitDoesNotPublishSnapshotOnEdit`；`tests/core/tempo_map_test.cpp` 追加 `tempoMapEquivalentSegmentsAreExactAtHalfFrame`、`tempoMapEquivalentSegmentsMatchExactOracleOnGrid`、`tempoMapMultiSegmentMatchesExactOracle`、`tempoMapClampsPastMaxTick`、`tempoMapHalfFrameBoundariesRoundUp`。
+
 - `io`：导入器与 v1 迁移的 clip `lengthTicks` 覆盖最后一条控制事件（`midi_importer.cpp` 的 `clipContentLength`、`project_json.cpp` 的 `migrateV1`）：控制事件占 `[tick, tick+1)`，`lengthTicks = min(max(音符结束跨度, 最后控制事件相对 tick + 1), kMaxTick - clipStart)`（零跨度取 1、上限截断不变；仅含音符轨道结果不变；`buildRenderSnapshot`/`Renderer` 窗口语义不变）；末尾 CC64 松踏板不再落在半开窗口右端点之外（`docs/data-models.md` 17.8）。
 
 - `tests`：`tests/io/midi_importer_test.cpp` 追加 `importerClipLengthCoversTrailingControlEvent`（pedal 字节 → `lengthTicks == 961`、事件含 tick 960 CC64=0、`renderOffline` 26400 帧、往返相等）、`importerClipLengthForControlOnlyAndMixedContent`；`tests/io/project_json_test.cpp` 的 `v1MigrationShiftsRelativeTicksAndClampsLength` `lengthTicks` 600 → 601；`tests/io/roundtrip_test.cpp` 的 `makeRichProject` 夹具 `pianoClip.lengthTicks` 960 → 961。

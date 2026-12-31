@@ -4381,3 +4381,107 @@ TEST_CASE(cliMidiToJsonReplacesNonUtf8TrackNameWithWarning) {
     CHECK(shown.stdoutText.find("tracks=1") != std::string::npos);
     CHECK(shown.stdoutText == "ppq=960 tracks=1 clips=1 notes=1 controlEvents=0\n");
 }
+
+namespace {
+
+// Device whose audio thread "exits on an error" immediately: start() succeeds, running()
+// reports false right away, and the render callback is never invoked. Stop counts live in
+// DeviceStats because runSession destroys the device before the test can read it.
+class DeviceExitingAfterStart final : public daw::platform::AudioDevice {
+public:
+    explicit DeviceExitingAfterStart(DeviceStats* stats) : stats_(stats) {}
+
+    daw::platform::AudioDeviceInfo info() const noexcept override {
+        return daw::platform::AudioDeviceInfo{48000, 2, 512};
+    }
+    bool running() const noexcept override { return false; }
+    void start(daw::platform::AudioRenderCallback callback, void* context) override {
+        if (callback == nullptr) throw std::runtime_error("DeviceExitingAfterStart: null callback");
+        (void)context;
+        ++stats_->startCalls;
+    }
+    void stop() noexcept override { ++stats_->stopCalls; }
+
+private:
+    DeviceStats* stats_;
+};
+
+struct ExitingDeviceFactory {
+    std::vector<DeviceStats> stats;
+    int calls = 0;
+
+    daw::cli::AudioDeviceFactory make() {
+        return [this]() -> std::unique_ptr<daw::platform::AudioDevice> {
+            ++calls;
+            stats.emplace_back();
+            return std::make_unique<DeviceExitingAfterStart>(&stats.back());
+        };
+    }
+};
+
+const char* kStatusLine =
+    "version=0 undoDepth=0 redoDepth=0 tracks=1 clips=1 notes=1 controlEvents=0\n";
+
+}  // namespace
+
+TEST_CASE(cliSessionDeviceExitCleansUpBeforeNextCommand) {
+    ExitingDeviceFactory factory;
+    // Lines: 0 loop 0 1920, 1 metronome on, 2 play, 3 status, 4 play, 5 stop, 6 play, 7 quit.
+    // The device never reports running, so every line after a play first cleans up silently
+    // (docs/data-models.md 17.9): status is inactive, the second play starts a new device,
+    // stop reports not playing, and the loop/metronome config survives each cleanup.
+    const PlaybackRun run = runPlayback(makePlaybackProject(),
+                                       "loop 0 1920\n"
+                                       "metronome on\n"
+                                       "play\n"
+                                       "status\n"
+                                       "play\n"
+                                       "stop\n"
+                                       "play\n"
+                                       "quit\n",
+                                       factory.make());
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(factory.calls == 3);
+    CHECK(factory.stats.size() == 3U);
+    for (const DeviceStats& stats : factory.stats) {
+        CHECK(stats.startCalls == 1);
+        CHECK(stats.stopCalls >= 1);
+    }
+    CHECK(run.outText ==
+          std::string("loop: on 0..1920\n") +
+              "metronome: on\n" +
+              "playing: frames=14400 sampleRate=48000\n" +
+              kStatusLine +
+              "playback: inactive loop=on 0..1920 metronome=on\n" +
+              "playing: frames=14400 sampleRate=48000\n" +
+              "not playing\n" +
+              "playing: frames=14400 sampleRate=48000\n");
+}
+
+TEST_CASE(cliSessionDeviceExitDoesNotPublishSnapshotOnEdit) {
+    const auto dir = tempDir();
+    const auto batchPath = writePlaybackBatch(
+        dir, "session_device_exit_batch.json", 0,
+        R"({"op":"set_track_name","args":{"trackId":"t1","name":"Renamed"}})" + std::string());
+    ExitingDeviceFactory factory;
+    // 0 play, 1 batch (device has exited: edit applies but no snapshot: updated),
+    // 2 undo (same), 3 redo (same), 4 quit.
+    const PlaybackRun run = runPlayback(makePlaybackProject(),
+                                       "play\n"
+                                       "batch " + batchPath.string() + "\n"
+                                       "undo\n"
+                                       "redo\n"
+                                       "quit\n",
+                                       factory.make());
+    CHECK(run.exitCode == 0);
+    CHECK(run.errText.empty());
+    CHECK(factory.calls == 1);
+    CHECK(factory.stats.size() == 1U);
+    CHECK(factory.stats[0].stopCalls >= 1);
+    CHECK(run.outText ==
+          "playing: frames=14400 sampleRate=48000\n"
+          "applied: tracks=1 notes=1 controlEvents=0 created=\n"
+          "undo: ok\n"
+          "redo: ok\n");
+}

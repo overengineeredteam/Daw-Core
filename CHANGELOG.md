@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `engine`：`eq` 按采样率校验非恒等频段频率（`effects.cpp` 的 `EffectProcessor::prepare`）：对 `lowGainDb`/`midGainDb`/`highGainDb` 不为 0 的频段按 low → mid → high 顺序检查 `2.0 * freqHz >= sampleRate`，不满足抛 `std::invalid_argument(prefix + "effect '<id>' parameter '<name>' is out of range for sampleRate")`（`<name>` 为 `lowFreqHz`/`midFreqHz`/`highFreqHz`）；恒等段（gain 为 0）不检查；15.2 静态参数表与 `validateEffectParameters`/`buildRenderSnapshot` 不变，静态表范围错误仍在采样率检查之前；失败保留旧 prepared 状态（`docs/data-models.md` 17.7）。
+
+- `engine`：旁路效果不参与 `locate` 的重置开销（`effects.cpp` 的 `EffectProcessor::reset()`）：`bypassed_ == true` 时直接返回（旁路效果照常不更新状态，状态恒为 `prepare` 后的初值），`enabled == true` 的清零语义不变；`reset()` 仍 `noexcept`、零分配（`docs/data-models.md` 17.11）。
+
+- `tests`：`tests/engine/render_snapshot_effects_test.cpp` 追加 `effectProcessorEqRejectsBandFrequenciesAtOrAboveNyquist`（16 kHz 高架 12000 拒绝与精确消息、8000/8001 拒绝、7999 与 48 kHz 16000 通过、中/低频段边界、多违规 low→mid→high 顺序、恒等段与全零 gain 通过、静态表错误仍在先、失败保留旧输出）与 `eqAt16kHighShelfImpulseStaysFinite`（16 kHz 合法高架单位脉冲 4096 帧有限且峰值 < 10）；`tests/engine/renderer_effects_test.cpp` 追加 `rendererPrepareRejectsEqBandsAtNyquistAndKeepsPriorState`、`rendererLocateBypassedEffectsMatchEmptyChain`、`rendererLocateBypassedChainDoesNotAllocate`、`rendererLocateBypassedDelayChainStaysWithinBudget`（8 个旁路 delay 1000 次 `locate` < 200 ms）、`rendererLocateStillResetsEnabledDelay`；`tests/engine/renderer_locate_test.cpp` 追加 `locateBypassedEffectsMatchEmptyChain`、`locateBypassedDelayChainWithinBudget`、`locateEnabledDelayStillResetsState`（819 测试）。
+
 ## v0.9.1 - 2026-12-30
 
 ### Fixed

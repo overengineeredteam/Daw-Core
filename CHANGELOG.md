@@ -22,7 +22,7 @@
 
 - `io`：SMF 非 UTF-8 轨道名与通道消息数据字节校验（`midi_importer.cpp`、`smf_reader.cpp`）：`importSmf` 以 RFC 3629 严格规则校验 `FF 03` 轨道名，非空但非法 UTF-8 时替换为默认名 `Track <N>` 并追加 warning `SMF track <N>: non-UTF-8 track name replaced with "Track <N>"`（`SmfReader` 保留原始字节，不转码；空名默认名不写 warning）；`SmfReader` 的 `readDataByte` 对通道消息 `data1`/`data2`（显式状态与 running status 共用、两字节与单字节）读到 `>= 0x80` 抛 `SmfParseError("SMF: data byte out of range: 0xNN")`（两位小写十六进制；元事件/SysEx/系统消息/VLQ 不检查）（`docs/data-models.md` 17.3、17.12）。
 
-- `tests`：`tests/io/midi_importer_test.cpp` 追加 `importerKeepsValidUtf8TrackNames`、`importerReplacesNonUtf8TrackNamesWithDefaultAndWarning`、`importerEmptyTrackNameUsesDefaultWithoutWarning`、`importerUsesSourceTrackNumberForReplacedNames`；`tests/io/smf_reader_test.cpp` 追加 `smfReaderRejectsOutOfRangeDataBytes`、`smfReaderRejectsOutOfRangeDataBytesWithRunningStatus`、`smfReaderAllowsHighBytesInNonChannelData`；`tests/cli_test.cpp` 追加 `cliMidiToJsonReplacesNonUtf8TrackNameWithWarning`。
+- `tests`：`tests/io/midi_importer_test.cpp` 追加 `importerKeepsValidUtf8TrackNames`、`importerReplacesNonUtf8TrackNamesWithDefaultAndWarning`、`importerEmptyTrackNameUsesDefaultWithoutWarning`、`importerUsesSourceTrackNumberForReplacedNames`；`tests/io/smf_reader_test.cpp` 追加 `smfReaderRejectsOutOfRangeChannelDataBytes`、`smfReaderRejectsOutOfRangeDataBytesWithRunningStatus`、`smfReaderAllowsHighBytesInNonChannelData`；`tests/cli_test.cpp` 追加 `cliMidiToJsonReplacesNonUtf8TrackNameWithWarning`。
 
 ## v0.9.1 - 2026-12-30
 
